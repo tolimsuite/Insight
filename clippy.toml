@@ -1,0 +1,2 @@
+# Clippy uses this MSRV to avoid suggesting newer standard-library APIs.
+msrv = "1.85"

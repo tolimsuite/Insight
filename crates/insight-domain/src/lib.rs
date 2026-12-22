@@ -1,0 +1,11 @@
+//! Core domain model for Insight.
+//!
+//! This crate is pure: it must not depend on persistence, HTTP, WebSocket,
+//! runtime or other infrastructure crates.
+
+pub mod alert;
+pub mod event;
+pub mod ports;
+pub mod room;
+pub mod session;
+pub mod snapshot;

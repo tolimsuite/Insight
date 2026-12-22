@@ -1,0 +1,9 @@
+//! Application use cases for Insight.
+//!
+//! This crate orchestrates domain objects and port traits. It must not depend
+//! on transport or concrete infrastructure crates.
+
+pub mod alerts;
+pub mod monitoring;
+pub mod query;
+pub mod targets;

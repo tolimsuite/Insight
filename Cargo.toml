@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/insight-apps",
+    "apps/insight-worker",
+    "crates/insight-application",
+    "crates/insight-communal",
+    "crates/insight-control",
+    "crates/insight-domain",
+    "crates/insight-shared",
+    "crates/insight-scheduler",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[workspace.dependencies]
+insight-application = { path = "crates/insight-application" }
+insight-communal = { path = "crates/insight-communal" }
+insight-control = { path = "crates/insight-control" }
+insight-domain = { path = "crates/insight-domain" }
+insight-shared = { path = "crates/insight-shared" }
+insight-scheduler = { path = "crates/insight-scheduler" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Skeleton crates declare their intended layer dependencies before code exists.
+# Remove this override once the first use cases start using them.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
