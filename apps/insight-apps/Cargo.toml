@@ -15,3 +15,7 @@ insight-control.workspace = true
 insight-domain.workspace = true
 insight-shared.workspace = true
 insight-scheduler.workspace = true
+anyhow.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true

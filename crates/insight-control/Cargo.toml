@@ -11,3 +11,11 @@ workspace = true
 [dependencies]
 insight-application.workspace = true
 insight-shared.workspace = true
+axum.workspace = true
+serde.workspace = true
+tower-http.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+tower.workspace = true
