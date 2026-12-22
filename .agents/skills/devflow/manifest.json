@@ -1,0 +1,66 @@
+{
+  "export_date": "2026-10-12",
+  "source": "https://github.com/wanghecv/devflow-agent-skills",
+  "skills": [
+    {
+      "name": "devflow",
+      "sha256": "62440099d75921f50310b1e1984a0c109732996dd44d8962fcfb80935e0935c0"
+    },
+    {
+      "name": "devflow-architecture",
+      "sha256": "9541e521993d607a6c357835f3d24838a2a66fce204f2a0611e22d723413a4ef"
+    },
+    {
+      "name": "devflow-backend-dev",
+      "sha256": "8f29747d4aea270e4f4e55b2c494d39ade032276e0ee57934d4ed49c44505c5d"
+    },
+    {
+      "name": "devflow-code-conventions",
+      "sha256": "2aa3c2ff12f16462639a01b15ef95edb305211d2d27f1d5d615bb4809bf22f2a"
+    },
+    {
+      "name": "devflow-database",
+      "sha256": "c1b014b230a85d467a73e0cf9517030a4ba5b7bdd20ee691bfdf7b1bf016d804"
+    },
+    {
+      "name": "devflow-deployment",
+      "sha256": "31c101e158fea07d6be8a427e44f37dd9aeb4f96832ae496ecfafe6dfc908ca0"
+    },
+    {
+      "name": "devflow-design-style",
+      "sha256": "4302debc972138af936a35d94dfbbc9968cc63a3f45191a0eb4bbd6ca21568ce"
+    },
+    {
+      "name": "devflow-docs",
+      "sha256": "4a757016baeb68d9e841e83482d8eb7dcb7a93f7d74ad93d5c1229282ed254a3"
+    },
+    {
+      "name": "devflow-frontend-dev",
+      "sha256": "474b73ca99e6381fa7ecb72c54338e35c0d54556e523cbfe3b4910a55bc71d02"
+    },
+    {
+      "name": "devflow-prd",
+      "sha256": "7f2371d60edb7f62eaa7c15a2b4d1f610b71cf3a3e51636b0ca59ede6b6cd15e"
+    },
+    {
+      "name": "devflow-product-definition",
+      "sha256": "66d80091691d7d7515fa1a42b180aa2bf6eae223b778a6128f8107fd51516a0d"
+    },
+    {
+      "name": "devflow-prototype",
+      "sha256": "b557b411d559df860bfc6311a4ac71a50d68a94f5072fa9821e92d23d97e1baf"
+    },
+    {
+      "name": "devflow-requirements",
+      "sha256": "ad5a4a7a74b5aa003ff85d042f246c99b4a523c6011d30fe0fab43d3ee40eed9"
+    },
+    {
+      "name": "devflow-tech-stack",
+      "sha256": "1b5332edf4fc8d2e5db46234a87ac878d38638a14022c6df05af1e069ed7e654"
+    },
+    {
+      "name": "devflow-testing",
+      "sha256": "6e2c79c2de9c5509dc1f7dc2bc2d6e729d18f097aeae86f633d87cc826d6974e"
+    }
+  ]
+}

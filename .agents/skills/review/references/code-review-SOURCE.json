@@ -1,0 +1,34 @@
+{
+  "catalog_id": 56,
+  "skill_name": "code-review",
+  "source_url": "https://github.com/mattpocock/skills/tree/74ca5fe077456a0b3b2f5310cf9430999fd0b5fd/skills/engineering/code-review",
+  "repository": "mattpocock/skills",
+  "commit": "74ca5fe077456a0b3b2f5310cf9430999fd0b5fd",
+  "skill_directory": "skills/engineering/code-review",
+  "skill_md_path": "56-code-review/skills/engineering/code-review/SKILL.md",
+  "license": "MIT",
+  "source_archive_sha256": "f7ec9ff61af8b04bb16d0e4c055d709e88edb81c8b58c1842ede2c6f9a9e4daf",
+  "files": [
+    {
+      "path": "LICENSE",
+      "zip_path": "56-code-review/LICENSE",
+      "bytes": 1068,
+      "sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5"
+    },
+    {
+      "path": "skills/engineering/code-review/SKILL.md",
+      "zip_path": "56-code-review/skills/engineering/code-review/SKILL.md",
+      "bytes": 6589,
+      "sha256": "47f4e52c21694def9c7c11cbfbf891ca35eac7a93e395797515be3c8a409ae50"
+    },
+    {
+      "path": "skills/engineering/code-review/agents/openai.yaml",
+      "zip_path": "56-code-review/skills/engineering/code-review/agents/openai.yaml",
+      "bytes": 100,
+      "sha256": "8229ca854e11dc8e6aef2131ee03f31fb1561cf905fab9ccc325180cf3331352"
+    }
+  ],
+  "extra_paths": [],
+  "nested_skill_paths": [],
+  "packaging": "Numbered ZIP and outer directory. Complete target skill directory, reviewed shared dependencies and source legal files preserved byte-for-byte at their original repository-relative paths. No upstream contents modified or removed; no downloaded code executed."
+}
