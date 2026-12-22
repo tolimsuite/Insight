@@ -31,9 +31,27 @@ pub enum DomainError {
     #[error("live session has already ended")]
     SessionAlreadyEnded,
     /// A live session cannot end before it starts.
-    #[error("live session end time must not be before its start time")]
+    #[error("live session end time must not be before its last live observation")]
     InvalidSessionEnd,
     /// An observation belongs before the session it describes.
     #[error("observation time must not be before the live session start time")]
     InvalidObservationTime,
+    /// A snapshot refers to a live session from a different room.
+    #[error("live session does not belong to this room")]
+    RoomSessionMismatch,
+}
+
+impl DomainError {
+    /// Stable machine-readable error code for the API contract.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::Empty { .. } | Self::TooLong { .. } => "FIELD_LENGTH_INVALID",
+            Self::OutOfRange { .. } => "FIELD_OUT_OF_RANGE",
+            Self::InvalidFormat { .. } => "FIELD_FORMAT_INVALID",
+            Self::UnsupportedPlatform(_) => "UNSUPPORTED_PLATFORM",
+            Self::SessionAlreadyEnded => "LIVE_SESSION_ALREADY_ENDED",
+            Self::InvalidSessionEnd => "INVALID_SESSION_END",
+            Self::InvalidObservationTime | Self::RoomSessionMismatch => "INVALID_OBSERVATION",
+        }
+    }
 }

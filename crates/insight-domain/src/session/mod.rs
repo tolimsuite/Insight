@@ -19,6 +19,23 @@ impl LiveStatus {
     pub const fn is_live(self) -> bool {
         matches!(self, Self::Live)
     }
+
+    /// Stable identifier stored in the database and API DTOs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Offline => "offline",
+        }
+    }
+}
+
+/// A live-room status observation returned by a platform probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveRoomObservation {
+    /// Whether the room is live.
+    pub status: LiveStatus,
+    /// Viewer count reported by the platform, when available.
+    pub viewer_count: Option<u32>,
 }
 
 /// A continuous period during which a room was live.
@@ -72,13 +89,10 @@ impl LiveSession {
         if !self.is_open() {
             return Err(DomainError::SessionAlreadyEnded);
         }
-        if ended_at < self.started_at {
+        if ended_at < self.last_seen_live_at {
             return Err(DomainError::InvalidSessionEnd);
         }
         self.ended_at = Some(ended_at);
-        if ended_at > self.last_seen_live_at {
-            self.last_seen_live_at = ended_at;
-        }
         Ok(())
     }
 }
@@ -127,5 +141,20 @@ mod tests {
     fn rejects_end_before_start() {
         let mut session = LiveSession::start(Uuid::now_v7(), ts(1_000));
         assert_eq!(session.end(ts(900)), Err(DomainError::InvalidSessionEnd));
+    }
+
+    #[test]
+    fn rejects_end_before_the_last_live_observation() {
+        let mut session = LiveSession::start(Uuid::now_v7(), ts(1_000));
+        session.touch(ts(1_010)).expect("touch succeeds");
+
+        assert_eq!(session.end(ts(1_005)), Err(DomainError::InvalidSessionEnd));
+        assert!(session.is_open());
+        assert_eq!(session.last_seen_live_at, ts(1_010));
+
+        session
+            .end(ts(1_010))
+            .expect("end at last live observation succeeds");
+        assert_eq!(session.ended_at, Some(ts(1_010)));
     }
 }

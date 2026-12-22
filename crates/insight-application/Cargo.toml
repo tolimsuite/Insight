@@ -9,5 +9,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+async-trait.workspace = true
+chrono.workspace = true
 insight-domain.workspace = true
 insight-shared.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
