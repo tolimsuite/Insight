@@ -16,6 +16,18 @@ These instructions apply to the entire repository.
 - The workspace version is defined once in the root `Cargo.toml` (`[workspace.package]`);
   member crates inherit it. Do not hardcode versions elsewhere.
 
+## Product scope
+
+- Insight monitors live rooms: live status, viewer count, danmaku, 24/7 recording, and person and
+  face recognition.
+- Only Douyin (抖音) is supported in v0. Add another platform only after an explicit decision
+  and a dedicated adapter in `insight-communal`.
+- Recording starts as soon as a room goes live and covers the whole live session.
+- The number of monitored rooms and each room's polling interval are configuration, not
+  hard-coded values.
+- Both the user side and the admin console sign in through BrainID OIDC. The validated
+  `user_type` claim (`user` or `admin`) is the only role source.
+
 ## Workspace
 
 | Path | Responsibility |
@@ -42,11 +54,24 @@ These instructions apply to the entire repository.
 
 ## Current decisions
 
-- Rust edition 2024, MSRV 1.85, workspace version 0.1.0; all are declared in `[workspace.package]`.
+- Rust edition 2024, MSRV 1.95, workspace version 0.1.0; all are declared in `[workspace.package]`.
+- The approved stack and versions are recorded in `.agents/rules/tech-stack.md`. Update that
+  file and `[workspace.dependencies]` together when a decision changes.
 - `unsafe_code = "forbid"` is a workspace lint. Member crates inherit workspace lints with `[lints] workspace = true`.
 - `unused_dependencies` is temporarily allowed in `[workspace.lints.cargo]` because the skeleton declares intended layer dependencies before code exists. Remove that override once real code uses those dependencies.
-- No HTTP/WebSocket framework, persistence store, cache, scheduler runtime, or API prefix has been chosen yet. Record the decision here before adding one.
-- There is no frontend, deployment stack, or CI workflow yet.
+- PostgreSQL is the durable store; schema changes are Liquibase XML changelogs under `migrations/`. SQLx is for queries only; do not use its migration runner.
+- Redis is approved for ephemeral cache and coordination, RabbitMQ is the message broker, and
+  S3-compatible object storage holds recording blobs. See `.agents/rules/redis.md`,
+  `.agents/rules/messaging.md` and `.agents/rules/object-storage.md`.
+- OpenAPI contracts are generated from utoipa annotations by the dedicated
+  `insight-api-docs` crate and committed under `api-docs/openapi/v3_0/`. See
+  `.agents/rules/api-docs.md`.
+- All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
+  Define the prefix once; it is independent of the workspace package version.
+- Video analytics use the approved ONNX Runtime path (`ort`) in Rust for person detection,
+  face detection and streamer face recognition. Do not add a Python sidecar or OpenCV C++
+  bindings in v0.
+- There is no frontend in this repository, no deployment stack, and no CI workflow yet.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.
 
 ## Build and Verification
@@ -60,6 +85,7 @@ These instructions apply to the entire repository.
 
 Read the rules that apply before changing files:
 
+- `.agents/rules/tech-stack.md` before selecting, adding, replacing, or removing a library, framework, runtime, storage, or other infrastructure choice.
 - `.agents/rules/code-style.md` before writing or changing source code.
 - `.agents/rules/dependencies.md` before adding, replacing, or removing a dependency or third-party library.
 - `.agents/rules/defensive-programming.md` before writing or changing production or test code.
@@ -68,6 +94,11 @@ Read the rules that apply before changing files:
 - `.agents/rules/encryption.md` before changing encryption, decryption, hashing, signature, or key-management code.
 - `.agents/rules/web.md` before changing HTTP/WebSocket endpoints or request and response types.
 - `.agents/rules/api-routing.md` before changing API routes, protocol endpoints, gateway routes, or generated URLs.
+- `.agents/rules/vision.md` before changing recording, frame sampling, person/face detection, or model integration.
+- `.agents/rules/redis.md` before changing Redis usage.
+- `.agents/rules/messaging.md` before changing RabbitMQ producers, consumers, or message contracts.
+- `.agents/rules/object-storage.md` before changing recording storage or object-store access.
+- `.agents/rules/api-docs.md` before changing the OpenAPI generator or committed contract.
 - `.agents/rules/database.md` before changing schemas, migrations, storage names, or cache keys.
 - `.agents/rules/error-handling.md` before changing error handling or error responses.
 - `.agents/rules/frontend-ui.md` before changing frontend UI code, components, styles, motion, charts, or UI dependencies (only once a frontend exists).
@@ -87,5 +118,5 @@ Rules are mandatory. When a nested `AGENTS.md` gives more specific instructions,
 - Use the `review` skill for code reviews and pre-commit quality gates.
 - Use the `commit` skill only when the user explicitly asks to commit.
 - Merge pull requests with rebase (or squash) so main stays linear; never create merge commits. Follow `.agents/rules/pull-request.md` for the full merge policy.
-- Commit on a dedicated branch; create one from the current `HEAD` when on the main branch.
+- Commit directly on `main` unless the user asks for a dedicated branch. Check the current branch before staging.
 - Do not add documentation or other unrequested artifacts. The user decides when docs are created.

@@ -3,52 +3,59 @@
 These rules apply whenever code touches authentication, sessions, tokens, permissions, or SSO
 flows.
 
-> Insight has not chosen an authentication or session mechanism yet. Record the choice in
-> `AGENTS.md` before implementing login, sessions, or SSO. The rules below apply once it exists.
+## Approved flow
 
-## Framework Ownership
+- Both the user side and the admin console sign in through BrainID OpenID Connect.
+- Use the `openidconnect` crate and Authorization Code flow with PKCE in `insight-control`.
+- Register two OIDC clients in BrainID: `insight-user` and `insight-admin`. Each client has an
+  explicit redirect URI; validate redirect, callback, and logout targets against that
+  configuration.
+- The only role source is the `user_type` claim in the validated ID token: `user` or `admin`.
+  Missing or unknown values grant no admin access. Never trust roles from query parameters,
+  headers, request bodies, cookies, or local storage.
+- Verify the token signature against BrainID JWKS (cached with bounded refresh), plus issuer,
+  audience, expiry, not-before, and nonce before reading claims. Store state, nonce, and PKCE
+  verifier in the server-side session and consume them once.
+- Use `tower-sessions` 0.15.0 with its PostgreSQL SQLx store 0.16.0 for server-side sessions.
+  Set the session cookie HttpOnly, Secure, SameSite=Lax. Never expose tokens to the browser;
+  exchange the code server-side and store only the identity fields needed for the session
+  (subject, username, user_type).
+- Admin endpoints require `user_type == "admin"`; user endpoints require an authenticated
+  session. Enforce this centrally in `insight-control` middleware, not in individual handlers
+  or by hiding UI.
+- There is no local password login, registration, password reset, or fallback role mechanism.
+- Logout revokes the server-side session; follow BrainID end-session when configured.
 
-- Use one approved authentication and session framework for login state, session and token
-  lifecycle, permission checks, and SSO flows. Do not hand-roll parallel session, cookie, or
-  token mechanisms.
-- Integrate through the framework's official adapter for the project's platform. Do not add a
-  second authentication, session, or SSO framework.
-- Keep every artifact of that framework on the same version, declared once in the single
-  dependency management location.
+## Framework ownership
 
-## Sessions and Tokens
+- Use one approved authentication and session stack for login state, session and token
+  lifecycle, permission checks, and SSO flows. Do not add a second authentication, session, or
+  SSO framework.
+- Keep every artifact of that stack on the same version, declared once in the single dependency
+  management location.
 
-- Configure token name, timeout, activity timeout, concurrency policy, and token style through
-  the framework's configuration. Do not scatter these values as constants in code.
-- Persist sessions through the framework's session store abstraction. Production uses the
-  approved server-side store; local runs and tests may use an in-memory implementation.
+## Sessions and tokens
+
+- Configure session cookie settings, lifetime, activity timeout, and concurrency behaviour
+  through application configuration. Do not scatter these values as constants in code.
+- Persist sessions through the approved server-side store. Local runs and tests may use the
+  in-memory store.
 - Do not put long-lived personal data in session values or token payloads; store identifiers and
   resolve details server-side.
 - Logout and kick-out must revoke server-side state, not only clear the client cookie.
 
 ## Authorization
 
-- Register one interceptor, filter, or equivalent at the transport boundary for route-level
-  rules, and use the framework's authorization annotations or checks on handlers.
-- Permission and role data comes from the project's own authorization model; never trust
-  authorization claims supplied by clients.
-- Deny by default: a protected route must carry an explicit check.
-
-## SSO
-
-- One component owns login state and sessions. Protocol endpoints authenticate by reading or
-  terminating the existing session through dedicated bridges; they never perform a second
-  password login.
-- Protocol tickets and assertions are owned by their protocol modules. Do not enable a second
-  SSO mechanism on top of the session framework without an explicit decision.
-- All redirect, callback, and logout targets are validated against configuration or a client
-  registration allowlist; never echo an unvalidated target back to the client.
-- When cross-system tickets, assertions, or messages are signed or encrypted, use the approved
-  cryptography facade described in `.agents/rules/encryption.md`.
+- Apply authorization once at the transport boundary through shared middleware, not through
+  ad hoc checks scattered across handlers.
+- Permission and role data comes from the validated `user_type` claim via the server-side
+  session; never trust authorization data supplied by clients.
+- Deny by default: a protected route must carry an explicit check. Admin access requires an
+  explicit `admin` role.
 
 ## Review
 
 - Confirm no parallel token or session mechanism was introduced.
 - Confirm protected routes carry an explicit authorization check.
-- Confirm SSO redirect and callback targets are allowlisted.
+- Confirm redirect and callback targets are allowlisted.
 - Confirm session storage and timeouts are configuration, not code paths.

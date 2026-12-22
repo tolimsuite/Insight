@@ -1,20 +1,15 @@
 # API Routing Rules
 
-These rules apply to every HTTP endpoint, protocol endpoint, gateway route, and generated URL.
-
-## Status
-
-No API prefix or version has been fixed yet. Choose one versioned prefix and record it in
-`AGENTS.md` before adding the first business route. The API version is independent of the
-workspace package version in `Cargo.toml`.
+These rules apply to every HTTP endpoint, WebSocket endpoint, protocol endpoint, gateway route,
+and generated URL.
 
 ## Prefix and Versioning
 
-- Every business API route must start with the project's configured API prefix and version.
-- The project version has a single source of truth in the build or version configuration. Do not
-  hardcode the version or the full prefix anywhere else.
-- Derive the complete prefix once as a shared constant and reference that constant from handlers,
-  configuration, and generated URLs.
+- The fixed API prefix is `/apis/insight.tolim.cn/v1`. Every business HTTP and WebSocket route
+  uses it: `/apis/insight.tolim.cn/v1/<path>`.
+- Define the prefix once as a shared constant; handlers, configuration, and generated URLs must
+  reference that constant. Do not repeat the literal path.
+- The prefix is independent of the workspace package version in `Cargo.toml`.
 - Do not expose an unprefixed alias for a business route.
 - Generated URLs — discovery documents, redirects, metadata, callback and logout endpoints, and
   gateway routes — must use the same prefix.

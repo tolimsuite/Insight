@@ -2,8 +2,8 @@
 
 These rules apply to HTTP handlers, request and response types, and their mapping.
 
-HTTP and WebSocket transport lives in `insight-control`; business rules stay in
-`insight-application`.
+The approved HTTP/WebSocket stack is Axum 0.8 with tower-http middleware. Transport lives in
+`insight-control`; business rules stay in `insight-application`.
 
 ## Handler Role
 

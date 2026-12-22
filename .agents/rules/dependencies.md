@@ -4,8 +4,9 @@ These rules apply whenever a dependency or third-party library is added, replace
 
 ## Approved Selection
 
-- The root `Cargo.toml` `[workspace.dependencies]` is the single approved dependency list.
-  Treat that table as the source of truth.
+- The approved stack and versions are recorded in `.agents/rules/tech-stack.md`; the exact
+  versions actually in use live in the root `Cargo.toml` `[workspace.dependencies]`. Update
+  both together.
 - Use one library per concern. Do not add a second library for a capability already provided by
   the standard library, the platform, or an approved dependency.
 - Prefer the approved library even when another library is more familiar.

@@ -39,7 +39,13 @@ git diff --cached --stat
 
 Read the applicable rule files before judging the changes:
 
+- `.agents/rules/tech-stack.md`
 - `.agents/rules/code-style.md`
+- `.agents/rules/vision.md`
+- `.agents/rules/redis.md`
+- `.agents/rules/messaging.md`
+- `.agents/rules/object-storage.md`
+- `.agents/rules/api-docs.md`
 - `.agents/rules/web.md`
 - `.agents/rules/api-routing.md`
 - `.agents/rules/error-handling.md`

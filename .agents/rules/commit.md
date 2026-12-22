@@ -11,14 +11,10 @@ These rules apply whenever an agent stages or commits changes in this repository
 
 ## Branch Workflow
 
-- Commit on one dedicated feature branch per related line of work, never directly on the main
-  branch.
-- Keep using the current feature branch for incremental commits. Do not create a new branch for
-  each commit or sub-task.
+- Commit directly on `main` unless the user explicitly asks for a dedicated branch.
 - Check the current branch with `git branch --show-current` before staging.
-- Create a branch only when starting an unrelated feature or after the current branch is merged,
-  using an explicit branch name such as `feat/<short-subject>` or `refactor/<short-subject>`.
-- Create the branch from the current `HEAD` so existing work moves with it.
+- If the user asks for a branch, use an explicit name such as `feat/<short-subject>` or
+  `refactor/<short-subject>` and create it from the current `HEAD`.
 - Do not rename, delete, or rewrite an existing branch unless the user asks.
 
 ## Commit Shape

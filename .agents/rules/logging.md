@@ -4,8 +4,8 @@ These rules apply whenever code writes a log statement.
 
 ## Facility
 
-- Put the shared logging setup in `insight-shared` (the placeholder is `src/telemetry.rs`).
-  Choose one logging or tracing library and use it through that module; do not add a second.
+- Use `tracing` with `tracing-subscriber`. `insight-shared::telemetry` owns initialization, the
+  env filter, format, and correlation helpers; do not add a second logging library.
 - Do not use `println!`, `eprintln!`, or `dbg!` for logging in application code. The current
   skeleton entry points are placeholders and must move to the shared logging facility as soon
   as real startup code is added.

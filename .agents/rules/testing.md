@@ -11,6 +11,15 @@ Run it after every completed change; skip it only when the user explicitly waive
 Rust unit tests live beside the code in `#[cfg(test)]` modules; crate-level integration tests
 live in a crate's `tests/` directory. The skeleton currently has no tests.
 
+## Approved test tools
+
+- Built-in `cargo test` harness plus `tokio::test`.
+- Parameterized tests: `rstest` 0.29.1.
+- HTTP client tests: `wiremock` 0.6.5; never call live platform APIs in tests.
+- PostgreSQL integration tests: SQLx integration tests against a real Postgres; do not fake
+  database semantics.
+- Do not add another test framework, assertion library, or mocking framework without a decision.
+
 ## Required Coverage
 
 - Add or update tests for every behavior change. A bug fix must include a regression test that

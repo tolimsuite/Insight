@@ -5,6 +5,7 @@ application services, and infrastructure adapters.
 
 ## Error Types
 
+- Use `thiserror` for library error enums; `anyhow` is allowed only at app entry points. Do not expose `anyhow::Error` in library APIs.
 - Keep shared error types in one location: a base domain error carrying a stable `code`, plus the
   concrete unauthorized, forbidden, not-found, conflict, and validation errors when those
   distinctions exist.
