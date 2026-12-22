@@ -9,3 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

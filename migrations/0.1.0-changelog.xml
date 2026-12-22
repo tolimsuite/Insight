@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd
+          http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/pro/liquibase-pro-4.3.xsd">
+    <changeSet id="0.1.0-room-monitoring-core" author="Insight">
+        <createTable tableName="insight_room">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_room"/>
+            </column>
+            <column name="platform" type="VARCHAR(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="platform_room_id" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="display_name" type="VARCHAR(200)"/>
+            <column name="room_url" type="VARCHAR(2048)"/>
+            <column name="enabled" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="poll_interval_secs" type="INTEGER" defaultValueNumeric="30">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_room" columnNames="platform, platform_room_id" constraintName="uq_insight_room_platform_room"/>
+        <createIndex tableName="insight_room" indexName="idx_insight_room_enabled">
+            <column name="enabled"/>
+        </createIndex>
+        <sql>ALTER TABLE insight_room ADD CONSTRAINT ck_insight_room_poll_interval CHECK (poll_interval_secs BETWEEN 1 AND 86400);</sql>
+
+        <createTable tableName="insight_live_session">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_live_session"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_seen_live_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ended_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_live_session" baseColumnNames="room_id"
+                                 constraintName="fk_insight_live_session_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <createIndex tableName="insight_live_session" indexName="idx_insight_live_session_room_started">
+            <column name="room_id"/>
+            <column name="started_at"/>
+        </createIndex>
+        <sql>CREATE UNIQUE INDEX uq_insight_live_session_open_room ON insight_live_session (room_id) WHERE ended_at IS NULL;</sql>
+        <sql>ALTER TABLE insight_live_session ADD CONSTRAINT ck_insight_live_session_time_order CHECK (last_seen_live_at &gt;= started_at AND (ended_at IS NULL OR ended_at &gt;= started_at));</sql>
+
+        <createTable tableName="insight_room_snapshot">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_room_snapshot"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="live_session_id" type="UUID"/>
+            <column name="captured_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="viewer_count" type="INTEGER"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_room_snapshot" baseColumnNames="room_id"
+                                 constraintName="fk_insight_room_snapshot_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_room_snapshot" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_room_snapshot_live_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id"
+                                 onDelete="SET NULL"/>
+        <createIndex tableName="insight_room_snapshot" indexName="idx_insight_room_snapshot_room_captured">
+            <column name="room_id"/>
+            <column name="captured_at"/>
+        </createIndex>
+        <createIndex tableName="insight_room_snapshot" indexName="idx_insight_room_snapshot_live_session">
+            <column name="live_session_id"/>
+        </createIndex>
+        <sql>ALTER TABLE insight_room_snapshot ADD CONSTRAINT ck_insight_room_snapshot_status CHECK (status IN ('live', 'offline'));</sql>
+        <sql>ALTER TABLE insight_room_snapshot ADD CONSTRAINT ck_insight_room_snapshot_viewer_count CHECK (viewer_count IS NULL OR viewer_count &gt;= 0);</sql>
+    </changeSet>
+</databaseChangeLog>
