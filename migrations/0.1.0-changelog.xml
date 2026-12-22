@@ -102,4 +102,33 @@
         <sql>ALTER TABLE insight_room_snapshot ADD CONSTRAINT ck_insight_room_snapshot_status CHECK (status IN ('live', 'offline'));</sql>
         <sql>ALTER TABLE insight_room_snapshot ADD CONSTRAINT ck_insight_room_snapshot_viewer_count CHECK (viewer_count IS NULL OR viewer_count &gt;= 0);</sql>
     </changeSet>
+    <changeSet id="0.1.0-auth-sessions" author="Insight">
+        <createTable tableName="insight_session">
+            <column name="id" type="TEXT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_session"/>
+            </column>
+            <column name="data" type="BYTEA">
+                <constraints nullable="false"/>
+            </column>
+            <column name="expiry_date" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="insight_session" indexName="idx_insight_session_expiry_date">
+            <column name="expiry_date"/>
+        </createIndex>
+    </changeSet>
+    <changeSet id="0.1.0-room-invariants" author="Insight">
+        <sql>ALTER TABLE insight_room ADD CONSTRAINT ck_insight_room_platform CHECK (platform = 'douyin');</sql>
+        <addUniqueConstraint tableName="insight_live_session" columnNames="room_id, id"
+                             constraintName="uq_insight_live_session_room_id_id"/>
+        <dropForeignKeyConstraint baseTableName="insight_room_snapshot"
+                                  constraintName="fk_insight_room_snapshot_live_session"/>
+        <addForeignKeyConstraint baseTableName="insight_room_snapshot" baseColumnNames="room_id, live_session_id"
+                                 constraintName="fk_insight_room_snapshot_room_live_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="room_id, id"/>
+        <sql>ALTER TABLE insight_live_session DROP CONSTRAINT ck_insight_live_session_time_order;</sql>
+        <sql>ALTER TABLE insight_live_session ADD CONSTRAINT ck_insight_live_session_time_order CHECK (last_seen_live_at &gt;= started_at AND (ended_at IS NULL OR ended_at &gt;= last_seen_live_at));</sql>
+        <modifyDataType tableName="insight_room_snapshot" columnName="viewer_count" newDataType="BIGINT"/>
+    </changeSet>
 </databaseChangeLog>
