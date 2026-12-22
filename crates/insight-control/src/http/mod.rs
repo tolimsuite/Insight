@@ -1,8 +1,12 @@
 //! HTTP transport layer.
 //!
-//! DTOs, handlers, routing and WebSocket entry points live below this module.
+//! DTOs, handlers, routing, error mapping and WebSocket entry points live below this module.
 
 pub mod dto;
+mod error;
+mod extract;
 pub mod handlers;
+mod middleware;
 pub mod router;
+pub mod state;
 pub mod ws;
