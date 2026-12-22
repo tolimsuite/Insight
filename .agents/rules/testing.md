@@ -17,7 +17,8 @@ live in a crate's `tests/` directory. The skeleton currently has no tests.
 - Parameterized tests: `rstest` 0.29.1.
 - HTTP client tests: `wiremock` 0.6.5; never call live platform APIs in tests.
 - PostgreSQL integration tests: SQLx integration tests against a real Postgres; do not fake
-  database semantics.
+  database semantics. Set `INSIGHT_TEST_DATABASE_URL` to a Liquibase-migrated database and
+  run the ignored repository tests with `-- --ignored`.
 - Do not add another test framework, assertion library, or mocking framework without a decision.
 
 ## Required Coverage

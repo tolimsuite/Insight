@@ -16,6 +16,8 @@ These rules apply to API documentation and its code generation.
 - `info.title` is `Insight`. Use `servers: [{ "url": "/" }]` and include the fixed
   `/apis/insight.tolim.cn/v1` prefix in every path.
 - Do not edit the generated JSON by hand. Change DTOs, route metadata or the generator instead.
+- utoipa 6 emits OpenAPI 3.1.0 and nullable `type` arrays. The docs crate owns the
+  deterministic normalization to OpenAPI 3.0.1 (nullable schemas and the version string).
 
 ## Validation and drift
 

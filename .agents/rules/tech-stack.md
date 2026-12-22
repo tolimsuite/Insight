@@ -27,7 +27,7 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Scheduling: Tokio time plus JoinSet and CancellationToken, in `insight-scheduler`. Each
   monitored room has its own configurable polling interval. Do not add a cron scheduler.
 - Platform rate limiting: governor 0.10.4. Apply a separate limiter per platform and keep
-  concurrency bounded with a Tokio Semaphore.
+  concurrency bounded with a Tokio Semaphore. Cancellation uses tokio-util 0.7.20.
 - Recording: run FFmpeg as an external subprocess through `tokio::process`; do not embed FFmpeg
   via FFI. Start recording as soon as a monitored room goes live and record continuously for the
   whole live session (24/7 coverage). Split output into configurable-length segments, write to a
@@ -52,6 +52,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   with `info.title = Insight` and every path under the fixed API prefix.
 - Validation: openapi-spec-validator-rs 0.2.4; regenerate in tests and fail on drift from the
   committed file. Do not hand-edit the generated JSON. See `.agents/rules/api-docs.md`.
+- utoipa 6 serializes OpenAPI 3.1.0 and nullable type arrays. `insight-api-docs` normalizes
+  those arrays to OpenAPI 3.0 `nullable: true` and writes the contract as 3.0.1 before
+  validation; keep that conversion in the docs crate.
 
 ## Video analytics
 
@@ -93,7 +96,9 @@ code depends on a new or replacement choice. Versions were checked against crate
 ## Authentication and authorization
 
 - Both the user side and the admin console sign in through BrainID OIDC using the
-  `openidconnect` 4.1.0 crate and Authorization Code flow with PKCE.
+  `openidconnect` 4.1.0 crate and Authorization Code flow with PKCE. Its bundled reqwest 0.12
+  client is used for OIDC discovery and token requests; the Douyin adapter uses reqwest
+  0.13.5.
 - Register two BrainID OIDC clients: `insight-user` and `insight-admin`. Each has an explicit
   redirect URI; never accept a dynamic redirect target.
 - Server-side session: tower-sessions 0.15.0 with tower-sessions-sqlx-store 0.16.0
@@ -110,6 +115,7 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 - Serialization: serde 1.0.230, serde_json 1.0.157.
 - Errors: thiserror 2.0.21 in library crates; anyhow 1.0.105 only at app entry points.
+- Async object-safe ports use async-trait 0.1.92.
 - Time: chrono 0.4.46. Store and transmit UTC timestamps.
 - IDs: uuid 1.29.3, preferring v7 time-ordered IDs for new public identifiers.
 - Configuration: config 0.15.27 plus dotenvy 0.15.7; settings load through
@@ -127,7 +133,8 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Parameterized tests: rstest 0.29.1.
 - HTTP client tests: wiremock 0.6.5.
 - PostgreSQL integration tests: SQLx integration tests against a real Postgres; do not fake
-  database semantics.
+  database semantics. Run ignored repository tests with `INSIGHT_TEST_DATABASE_URL` pointing
+  at a Liquibase-migrated database.
 - Redis / RabbitMQ / object storage integration tests use the real local service or an
   in-memory/filesystem store only where that store's semantics match.
 - Never call live platform APIs in tests.

@@ -38,6 +38,7 @@ These instructions apply to the entire repository.
 | `crates/insight-control` | HTTP / WebSocket interface layer. Transport only; no business rules. |
 | `crates/insight-scheduler` | Background jobs and scheduling. |
 | `crates/insight-shared` | Configuration, tracing, IDs, time and shared error types. |
+| `crates/insight-api-docs` | OpenAPI contract generation and validation. |
 | `apps/insight-apps` | Main entry point. |
 | `apps/insight-worker` | Standalone worker entry point. |
 
@@ -46,7 +47,8 @@ These instructions apply to the entire repository.
 - `insight-domain` has no internal dependencies and must stay free of database, HTTP, WebSocket, runtime and adapter concerns.
 - `insight-application` may depend on `insight-domain` and `insight-shared`.
 - `insight-communal` implements domain ports and may depend on `insight-domain` and `insight-shared`.
-- `insight-control` and `insight-scheduler` may depend on `insight-application` and `insight-shared`.
+- `insight-control` and `insight-scheduler` may depend on `insight-application`, `insight-domain` and `insight-shared`.
+- `insight-api-docs` may depend on `insight-control` and `utoipa`; it contains no business logic.
 - `insight-shared` has no internal dependencies.
 - The app crates are composition roots and may depend on the library crates they wire.
 - Declare third-party dependencies centrally in the root `Cargo.toml` under `[workspace.dependencies]`; member crates reference them with `dep.workspace = true`.
@@ -64,8 +66,15 @@ These instructions apply to the entire repository.
   S3-compatible object storage holds recording blobs. See `.agents/rules/redis.md`,
   `.agents/rules/messaging.md` and `.agents/rules/object-storage.md`.
 - OpenAPI contracts are generated from utoipa annotations by the dedicated
-  `insight-api-docs` crate and committed under `api-docs/openapi/v3_0/`. See
-  `.agents/rules/api-docs.md`.
+  `insight-api-docs` crate and committed under `api-docs/openapi/v3_0/`. The docs crate
+  normalizes utoipa's 3.1 output to the committed 3.0.1 contract. See `.agents/rules/api-docs.md`.
+- Room management is admin-only and lives under `/rooms`. OIDC login starts at
+  `/auth/login/{audience}`; callbacks land at `/auth/callback/{audience}` and the protected
+  `/auth/me` and `/auth/logout` routes use the session. Authentication and admin checks are
+  applied centrally in `insight-control` middleware. See `.agents/rules/authentication-session.md`.
+- The monitoring scheduler polls enabled rooms at each room's configured interval through the
+  Douyin live-status probe. It records snapshots and opens or closes live sessions from the
+  observed state. See `.agents/rules/tech-stack.md`.
 - All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
   Define the prefix once; it is independent of the workspace package version.
 - Video analytics use the approved ONNX Runtime path (`ort`) in Rust for person detection,
@@ -76,7 +85,7 @@ These instructions apply to the entire repository.
 
 ## Build and Verification
 
-- Full verification from the repository root: `./scripts/check.sh` — runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace`.
+- Full verification from the repository root: `./scripts/check.sh` — runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo run --quiet -p insight-api-docs -- verify`.
 - Useful targeted commands: `cargo check --workspace --all-targets`, `cargo test -p <package>`, `cargo run -p insight-apps`, and `cargo run -p insight-worker`.
 - Run the full verification after every completed change; skip it only when the user explicitly waives testing. If it cannot run, say so and do not report the task as complete.
 - A passing test run with 0 tests is not evidence of behavior coverage. Do not claim behavior is verified until tests for it exist and pass.
