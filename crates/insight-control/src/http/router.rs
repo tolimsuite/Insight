@@ -14,20 +14,24 @@ use utoipa_axum::routes;
 
 use crate::http::error::attach_request_context;
 use crate::http::handlers::{
-    __path_analyze_recording_segment, __path_complete_login, __path_create_room,
-    __path_current_user, __path_delete_host_face, __path_delete_room, __path_enroll_host_face,
-    __path_get_analysis_run, __path_get_current_room_status, __path_get_host_face_profile,
+    __path_analyze_recording_segment, __path_backfill_room_analysis, __path_complete_login,
+    __path_create_room, __path_current_user, __path_delete_host_face, __path_delete_room,
+    __path_enroll_host_face, __path_get_analysis_run, __path_get_analysis_summary,
+    __path_get_current_room_status, __path_get_host_face_profile, __path_get_host_live_status,
+    __path_get_inbox_operations, __path_get_outbox_operations,
     __path_get_recording_segment_content, __path_get_room, __path_health,
-    __path_list_analysis_runs, __path_list_recording_run_segments,
-    __path_list_room_danmaku_messages, __path_list_room_live_sessions,
-    __path_list_room_recording_runs, __path_list_room_snapshots, __path_list_rooms, __path_logout,
-    __path_retry_recording_segment, __path_start_login, __path_update_room,
-    analyze_recording_segment, complete_login, create_room, current_user, delete_host_face,
-    delete_room, enroll_host_face, get_analysis_run, get_current_room_status,
-    get_host_face_profile, get_recording_segment_content, get_room, health, list_analysis_runs,
-    list_recording_run_segments, list_room_danmaku_messages, list_room_live_sessions,
-    list_room_recording_runs, list_room_snapshots, list_rooms, logout, retry_recording_segment,
-    route_not_found, start_login, update_room,
+    __path_list_analysis_runs, __path_list_dead_letters, __path_list_host_live_alerts,
+    __path_list_recording_run_segments, __path_list_room_danmaku_messages,
+    __path_list_room_live_sessions, __path_list_room_recording_runs, __path_list_room_snapshots,
+    __path_list_rooms, __path_logout, __path_replay_dead_letters, __path_retry_recording_segment,
+    __path_start_login, __path_update_room, analyze_recording_segment, backfill_room_analysis,
+    complete_login, create_room, current_user, delete_host_face, delete_room, enroll_host_face,
+    get_analysis_run, get_analysis_summary, get_current_room_status, get_host_face_profile,
+    get_host_live_status, get_inbox_operations, get_outbox_operations,
+    get_recording_segment_content, get_room, health, list_analysis_runs, list_dead_letters,
+    list_host_live_alerts, list_recording_run_segments, list_room_danmaku_messages,
+    list_room_live_sessions, list_room_recording_runs, list_room_snapshots, list_rooms, logout,
+    replay_dead_letters, retry_recording_segment, route_not_found, start_login, update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
@@ -87,11 +91,19 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(retry_recording_segment))
         .routes(routes!(list_room_danmaku_messages))
         .routes(routes!(analyze_recording_segment))
+        .routes(routes!(backfill_room_analysis))
         .routes(routes!(list_analysis_runs))
         .routes(routes!(get_analysis_run))
+        .routes(routes!(get_analysis_summary))
         .routes(routes!(get_host_face_profile))
         .routes(routes!(enroll_host_face))
         .routes(routes!(delete_host_face))
+        .routes(routes!(get_host_live_status))
+        .routes(routes!(list_host_live_alerts))
+        .routes(routes!(get_outbox_operations))
+        .routes(routes!(get_inbox_operations))
+        .routes(routes!(list_dead_letters))
+        .routes(routes!(replay_dead_letters))
         .route_layer(middleware::from_fn(require_admin));
 
     OpenApiRouter::new().nest(API_PREFIX, public.merge(authenticated).merge(admin))
@@ -132,19 +144,28 @@ mod tests {
     use tower::ServiceExt;
     use tower_sessions::{MemoryStore, Session};
 
+    use insight_application::alerts::{HostLiveQueryService, HostLiveRepository};
     use insight_application::analytics::{
         AnalyticsError, DetectedFace, FrameAnalysis, FrameExtractor, ModelDescriptor,
         RawVisualDetection, ReferenceFace, SampledFrame, VideoAnalysisOptions,
         VideoAnalysisService, VisionEngine, VisionModels,
     };
     use insight_application::danmaku::DanmakuHub;
+    use insight_application::operations::{
+        DeadLetterOperations, DeadLetterView, EventOperationsError, EventOperationsRepository,
+        EventOperationsService, InboxRecord, InboxStats, OutboxRecord, OutboxStats, ReplayReport,
+    };
     use insight_application::query::{
         DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
     };
     use insight_application::recording::spool_segment_path;
     use insight_application::targets::RoomService;
+    use insight_domain::alert::{
+        HostLiveAlert, HostLiveAlertKind, HostLiveState, HostPresenceState,
+    };
     use insight_domain::analytics::{
-        AnalysisDetection, HostFaceProfile, NormalizedBox, VideoAnalysis,
+        AnalysisDetection, AnalysisSegmentState, AnalysisStatus, HostFaceProfile, NormalizedBox,
+        VideoAnalysis,
     };
     use insight_domain::danmaku::DanmakuMessage;
     use insight_domain::ports::{
@@ -554,6 +575,11 @@ mod tests {
         ) -> Result<Option<Vec<u8>>, RecordingStorageError> {
             Ok(self.state.lock().unwrap().objects.get(object_key).cloned())
         }
+
+        async fn delete_bytes(&self, object_key: &str) -> Result<(), RecordingStorageError> {
+            self.state.lock().unwrap().objects.remove(object_key);
+            Ok(())
+        }
     }
 
     #[derive(Default)]
@@ -625,6 +651,7 @@ mod tests {
         analyses: Vec<VideoAnalysis>,
         detections: Vec<AnalysisDetection>,
         host_faces: HashMap<Uuid, HostFaceProfile>,
+        segment_states: Vec<AnalysisSegmentState>,
     }
 
     #[async_trait]
@@ -734,6 +761,66 @@ mod tests {
                     .then_with(|| left.id.cmp(&right.id))
             });
             Ok(items)
+        }
+
+        async fn list_analysis_segment_states(
+            &self,
+            _room_id: Uuid,
+            from: chrono::DateTime<chrono::Utc>,
+            to: chrono::DateTime<chrono::Utc>,
+        ) -> Result<Vec<AnalysisSegmentState>, RepositoryError> {
+            let mut states: Vec<_> = self
+                .state
+                .lock()
+                .unwrap()
+                .segment_states
+                .iter()
+                .filter(|state| state.started_at < to && state.ended_at > from)
+                .cloned()
+                .collect();
+            states.sort_by(|left, right| {
+                left.started_at
+                    .cmp(&right.started_at)
+                    .then_with(|| left.segment_id.cmp(&right.segment_id))
+            });
+            Ok(states)
+        }
+
+        async fn list_backfill_candidates(
+            &self,
+            _room_id: Uuid,
+            from: chrono::DateTime<chrono::Utc>,
+            to: chrono::DateTime<chrono::Utc>,
+            retry_failed: bool,
+            limit: u32,
+        ) -> Result<Vec<AnalysisSegmentState>, RepositoryError> {
+            let mut candidates: Vec<_> = self
+                .state
+                .lock()
+                .unwrap()
+                .segment_states
+                .iter()
+                .filter(|state| state.started_at < to && state.ended_at > from)
+                .filter(|state| match state.latest_status {
+                    None => true,
+                    Some(AnalysisStatus::Failed) => retry_failed,
+                    Some(AnalysisStatus::Running | AnalysisStatus::Completed) => false,
+                })
+                .cloned()
+                .collect();
+            candidates.sort_by(|left, right| {
+                left.started_at
+                    .cmp(&right.started_at)
+                    .then_with(|| left.segment_id.cmp(&right.segment_id))
+            });
+            candidates.truncate(limit as usize);
+            Ok(candidates)
+        }
+    }
+
+    impl FakeAnalyticsRepository {
+        fn set_segment_states(&self, states: Vec<AnalysisSegmentState>) {
+            self.state.lock().unwrap().segment_states = states;
         }
     }
 
@@ -865,6 +952,7 @@ mod tests {
         recording: Arc<FakeRecordingRepository>,
         danmaku: Arc<FakeDanmakuRepository>,
         spool_root: PathBuf,
+        analytics: Option<Arc<FakeAnalyticsRepository>>,
     }
 
     async fn set_session_identity(session: &Session, user_type: UserType) {
@@ -902,6 +990,22 @@ mod tests {
     }
 
     fn test_app_with_optional_analytics(with_analytics: bool) -> (Router, TestHandles) {
+        test_app_with_optional_operations(with_analytics, None, None)
+    }
+
+    fn test_app_with_operations(operations: Arc<EventOperationsService>) -> (Router, TestHandles) {
+        test_app_with_optional_operations(false, Some(operations), None)
+    }
+
+    fn test_app_with_host_live(host_live: Arc<dyn HostLiveRepository>) -> (Router, TestHandles) {
+        test_app_with_optional_operations(false, None, Some(host_live))
+    }
+
+    fn test_app_with_optional_operations(
+        with_analytics: bool,
+        operations: Option<Arc<EventOperationsService>>,
+        host_live_repository: Option<Arc<dyn HostLiveRepository>>,
+    ) -> (Router, TestHandles) {
         let repository: Arc<dyn RoomRepository> = Arc::new(FakeRoomRepository::default());
         let rooms = Arc::new(RoomService::new(repository));
         let monitoring_store = Arc::new(FakeMonitoringRepository::default());
@@ -928,10 +1032,10 @@ mod tests {
         let danmaku_read: Arc<dyn DanmakuReadRepository> = danmaku_store.clone();
         let danmaku_queries = Arc::new(DanmakuQueryService::new(rooms.clone(), danmaku_read));
         let danmaku_hub = Arc::new(DanmakuHub::new(32));
-        let analytics = if with_analytics {
-            let analytics_store = Arc::new(FakeAnalyticsRepository::default());
+        let analytics_store = with_analytics.then(|| Arc::new(FakeAnalyticsRepository::default()));
+        let analytics = if let Some(analytics_store) = &analytics_store {
             let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
-            let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store;
+            let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store.clone();
             Some(Arc::new(VideoAnalysisService::new(
                 rooms.clone(),
                 recording_read,
@@ -949,6 +1053,8 @@ mod tests {
         } else {
             None
         };
+        let host_live = host_live_repository
+            .map(|repository| Arc::new(HostLiveQueryService::new(rooms.clone(), repository)));
         let state = AppState {
             rooms,
             monitoring,
@@ -957,6 +1063,8 @@ mod tests {
             auth: Arc::new(AuthState::test_state()),
             danmaku_hub: danmaku_hub.clone(),
             analytics,
+            host_live,
+            operations,
         };
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
@@ -976,6 +1084,7 @@ mod tests {
                 recording: recording_store,
                 danmaku: danmaku_store,
                 spool_root,
+                analytics: analytics_store,
             },
         )
     }
@@ -1751,6 +1860,24 @@ mod tests {
             response_json(not_ready).await["code"],
             "RECORDING_SEGMENT_NOT_READY"
         );
+
+        {
+            let mut state = handles.recording.state.lock().unwrap();
+            let stored = state
+                .segments
+                .iter_mut()
+                .find(|segment| segment.id == first.id)
+                .unwrap();
+            stored.status = RecordingSegmentStatus::Deleted;
+            stored.deleted_at = Some(started_at);
+            stored.deletion_attempts = 1;
+        }
+        let expired = send(&app, room_request(Method::GET, &content_uri, &cookie, None)).await;
+        assert_eq!(expired.status(), StatusCode::GONE);
+        assert_eq!(
+            response_json(expired).await["code"],
+            "RECORDING_SEGMENT_EXPIRED"
+        );
     }
 
     #[tokio::test]
@@ -2111,5 +2238,670 @@ mod tests {
             .unwrap();
         assert_eq!(face["similarity"], Value::Null);
         assert_eq!(face["matched"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn analytics_backfill_retries_failed_segments_and_summarizes_host_presence() {
+        let (app, handles) = test_app_with_analytics_services();
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "analysis-backfill1").await;
+        let from = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let to = from + chrono::Duration::seconds(7_200);
+        let run = RecordingRun::start(room_id, Uuid::now_v7(), from);
+        let mut segments = Vec::new();
+        for (sequence, offset) in [10_i64, 20, 30, 40].into_iter().enumerate() {
+            let start = from + chrono::Duration::seconds(offset);
+            let mut segment = RecordingSegment::pending(
+                run.id,
+                sequence as u32,
+                format!("recordings/{}/backfill-{sequence}.ts", run.id),
+                "local".to_string(),
+                "video/mp2t".to_string(),
+                start,
+                start + chrono::Duration::seconds(3),
+            );
+            segment.status = RecordingSegmentStatus::Ready;
+            segment.byte_size = Some(7);
+            segment.uploaded_at = Some(start + chrono::Duration::seconds(4));
+            segments.push(segment);
+        }
+        {
+            let mut state = handles.recording.state.lock().unwrap();
+            state.runs.push(run);
+            for segment in &segments {
+                state
+                    .objects
+                    .insert(segment.object_key.clone(), b"ts-data".to_vec());
+                state.segments.push(segment.clone());
+            }
+        }
+        let analytics_store = handles.analytics.as_ref().expect("analytics is enabled");
+        let states = vec![
+            AnalysisSegmentState {
+                segment_id: segments[0].id,
+                started_at: segments[0].started_at,
+                ended_at: segments[0].ended_at,
+                latest_status: Some(AnalysisStatus::Completed),
+                latest_matched_faces: 1,
+            },
+            AnalysisSegmentState {
+                segment_id: segments[1].id,
+                started_at: segments[1].started_at,
+                ended_at: segments[1].ended_at,
+                latest_status: None,
+                latest_matched_faces: 0,
+            },
+            AnalysisSegmentState {
+                segment_id: segments[2].id,
+                started_at: segments[2].started_at,
+                ended_at: segments[2].ended_at,
+                latest_status: Some(AnalysisStatus::Failed),
+                latest_matched_faces: 0,
+            },
+            AnalysisSegmentState {
+                segment_id: segments[3].id,
+                started_at: segments[3].started_at,
+                ended_at: segments[3].ended_at,
+                latest_status: Some(AnalysisStatus::Running),
+                latest_matched_faces: 0,
+            },
+        ];
+        analytics_store.set_segment_states(states);
+
+        let from_text = from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let to_text = to.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let summary_uri = format!(
+            "{API_PREFIX}/rooms/{id}/analysis-summary?from={from_text}&to={to_text}&bucketSecs=3600"
+        );
+        let summary = send(&app, room_request(Method::GET, &summary_uri, &cookie, None)).await;
+        assert_eq!(summary.status(), StatusCode::OK);
+        let body = response_json(summary).await;
+        assert_eq!(body["roomId"], room_id.to_string());
+        assert_eq!(body["bucketSecs"], 3600);
+        assert_eq!(body["totalSegments"], 4);
+        assert_eq!(body["analyzedSegments"], 1);
+        assert_eq!(body["runningSegments"], 1);
+        assert_eq!(body["failedSegments"], 1);
+        assert_eq!(body["unanalyzedSegments"], 1);
+        assert_eq!(body["hostPresentSegments"], 1);
+        assert_eq!(body["hostPresentSeconds"], 3);
+        assert_eq!(body["buckets"].as_array().unwrap().len(), 2);
+        assert_eq!(body["buckets"][0]["totalSegments"], 4);
+        assert_eq!(body["buckets"][0]["hostPresentSegments"], 1);
+        assert_eq!(body["buckets"][0]["hostPresentSeconds"], 3);
+        assert_eq!(body["buckets"][1]["totalSegments"], 0);
+
+        let backfill_uri = format!("{API_PREFIX}/rooms/{id}/analysis-backfills");
+        let first = send(
+            &app,
+            room_request(
+                Method::POST,
+                &backfill_uri,
+                &cookie,
+                Some(json!({"from": from, "to": to, "limit": 20})),
+            ),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let body = response_json(first).await;
+        assert_eq!(body["retryFailed"], false);
+        assert_eq!(body["selected"], 1);
+        assert_eq!(body["completed"], 1);
+        assert_eq!(body["failed"], 0);
+        assert_eq!(body["limitReached"], false);
+        assert_eq!(body["failures"].as_array().unwrap().len(), 0);
+
+        let mut updated = { analytics_store.state.lock().unwrap().segment_states.clone() };
+        updated[1].latest_status = Some(AnalysisStatus::Completed);
+        analytics_store.set_segment_states(updated);
+        let none_left = send(
+            &app,
+            room_request(
+                Method::POST,
+                &backfill_uri,
+                &cookie,
+                Some(json!({"from": from, "to": to})),
+            ),
+        )
+        .await;
+        assert_eq!(none_left.status(), StatusCode::OK);
+        let body = response_json(none_left).await;
+        assert_eq!(body["selected"], 0);
+        assert_eq!(body["completed"], 0);
+
+        let retry = send(
+            &app,
+            room_request(
+                Method::POST,
+                &backfill_uri,
+                &cookie,
+                Some(json!({"from": from, "to": to, "retryFailed": true})),
+            ),
+        )
+        .await;
+        assert_eq!(retry.status(), StatusCode::OK);
+        let body = response_json(retry).await;
+        assert_eq!(body["retryFailed"], true);
+        assert_eq!(body["selected"], 1);
+        assert_eq!(body["completed"], 1);
+        assert_eq!(body["failed"], 0);
+
+        let invalid_limit = send(
+            &app,
+            room_request(
+                Method::POST,
+                &backfill_uri,
+                &cookie,
+                Some(json!({"from": from, "to": to, "limit": 101})),
+            ),
+        )
+        .await;
+        assert_eq!(invalid_limit.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid_limit).await["code"],
+            "INVALID_ANALYSIS_RANGE"
+        );
+
+        let invalid_range = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/analysis-summary?from={from_text}&to={from_text}"
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(invalid_range.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid_range).await["code"],
+            "INVALID_ANALYSIS_RANGE"
+        );
+    }
+
+    #[derive(Default)]
+    struct FakeHostLiveRepository {
+        state: Mutex<Option<HostLiveState>>,
+        alerts: Mutex<Vec<HostLiveAlert>>,
+    }
+
+    #[async_trait]
+    impl HostLiveRepository for FakeHostLiveRepository {
+        async fn load_state(
+            &self,
+            room_id: Uuid,
+        ) -> Result<Option<HostLiveState>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|state| state.room_id == room_id)
+                .cloned())
+        }
+
+        async fn save_state(&self, state: &HostLiveState) -> Result<(), RepositoryError> {
+            *self.state.lock().unwrap() = Some(state.clone());
+            Ok(())
+        }
+
+        async fn insert_alert(&self, alert: &HostLiveAlert) -> Result<(), RepositoryError> {
+            self.alerts.lock().unwrap().push(alert.clone());
+            Ok(())
+        }
+
+        async fn list_alerts(
+            &self,
+            room_id: Uuid,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<HostLiveAlert>, RepositoryError> {
+            let mut items: Vec<_> = self
+                .alerts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|alert| alert.room_id == room_id)
+                .cloned()
+                .collect();
+            items.sort_by(|left, right| {
+                right
+                    .occurred_at
+                    .cmp(&left.occurred_at)
+                    .then_with(|| right.id.cmp(&left.id))
+            });
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_alerts(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .alerts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|alert| alert.room_id == room_id)
+                .count() as u64)
+        }
+
+        async fn list_due_alerts(
+            &self,
+            now: chrono::DateTime<chrono::Utc>,
+            max_attempts: u32,
+            limit: u32,
+        ) -> Result<Vec<HostLiveAlert>, RepositoryError> {
+            let mut items: Vec<_> = self
+                .alerts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|alert| {
+                    alert.notified_at.is_none()
+                        && alert.next_notification_at.is_some_and(|next| next <= now)
+                        && alert.notification_attempts < max_attempts
+                })
+                .cloned()
+                .collect();
+            items.sort_by_key(|alert| (alert.next_notification_at, alert.occurred_at));
+            items.truncate(limit as usize);
+            Ok(items)
+        }
+
+        async fn update_alert_delivery(
+            &self,
+            alert: &HostLiveAlert,
+        ) -> Result<(), RepositoryError> {
+            let mut alerts = self.alerts.lock().unwrap();
+            let Some(stored) = alerts.iter_mut().find(|stored| stored.id == alert.id) else {
+                return Err(RepositoryError::InvalidData("alert missing".to_string()));
+            };
+            *stored = alert.clone();
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn host_live_routes_require_admin_and_return_current_state_and_alerts() {
+        let repository = Arc::new(FakeHostLiveRepository::default());
+        let (app, _handles) = test_app_with_host_live(repository.clone());
+        let unauthorized = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/rooms/{}/host-live", Uuid::nil()))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "host-live-http1").await;
+        let status_uri = format!("{API_PREFIX}/rooms/{id}/host-live");
+        let response = send(&app, room_request(Method::GET, &status_uri, &cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["roomId"], room_id.to_string());
+        assert_eq!(body["state"], Value::Null);
+
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let session_id = Uuid::now_v7();
+        let state = HostLiveState {
+            room_id,
+            live_session_id: session_id,
+            state: HostPresenceState::HostPresent,
+            consecutive_present: 2,
+            consecutive_absent: 0,
+            last_sample_at: Some(now),
+            last_person_detections: Some(2),
+            last_matched_faces: Some(1),
+            last_error: None,
+            changed_at: Some(now - chrono::Duration::seconds(10)),
+            updated_at: now,
+        };
+        *repository.state.lock().unwrap() = Some(state);
+        let mut older = HostLiveAlert::new(
+            room_id,
+            session_id,
+            HostLiveAlertKind::HostLiveStarted,
+            now - chrono::Duration::seconds(30),
+            "host face confirmed".to_string(),
+            2,
+            1,
+            Some(now - chrono::Duration::seconds(30)),
+        );
+        older.notified_at = Some(now - chrono::Duration::seconds(29));
+        older.notification_attempts = 1;
+        older.next_notification_at = None;
+        let newer = HostLiveAlert::new(
+            room_id,
+            session_id,
+            HostLiveAlertKind::HostLiveEnded,
+            now,
+            "host face absent".to_string(),
+            1,
+            0,
+            Some(now),
+        );
+        repository
+            .alerts
+            .lock()
+            .unwrap()
+            .extend([older.clone(), newer.clone()]);
+
+        let response = send(&app, room_request(Method::GET, &status_uri, &cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["state"], "host_present");
+        assert_eq!(body["liveSessionId"], session_id.to_string());
+        assert_eq!(body["consecutivePresent"], 2);
+        assert_eq!(body["lastMatchedFaces"], 1);
+        assert_eq!(body["lastError"], Value::Null);
+
+        let alerts_uri = format!("{API_PREFIX}/rooms/{id}/host-live-alerts?page=1&size=1");
+        let response = send(&app, room_request(Method::GET, &alerts_uri, &cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["total"], 2);
+        assert_eq!(body["items"].as_array().unwrap().len(), 1);
+        assert_eq!(body["items"][0]["id"], newer.id.to_string());
+        assert_eq!(body["items"][0]["kind"], "host_live_ended");
+        assert_eq!(body["items"][0]["notifiedAt"], Value::Null);
+        assert!(body["items"][0]["nextNotificationAt"].is_string());
+        let second_page = format!("{API_PREFIX}/rooms/{id}/host-live-alerts?page=2&size=1");
+        let response = send(&app, room_request(Method::GET, &second_page, &cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["items"][0]["id"], older.id.to_string());
+        assert_eq!(body["items"][0]["notificationAttempts"], 1);
+        assert!(body["items"][0]["notifiedAt"].is_string());
+
+        let disabled = test_app();
+        let cookie = login_cookie(&disabled, "admin").await;
+        let unavailable = send(
+            &disabled,
+            room_request(Method::GET, &status_uri, &cookie, None),
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response_json(unavailable).await["code"],
+            "HOST_LIVE_DISABLED"
+        );
+    }
+
+    struct FakeEventOperationsRepository {
+        outbox: Vec<OutboxRecord>,
+        inbox: Vec<InboxRecord>,
+        outbox_stats: OutboxStats,
+        inbox_stats: InboxStats,
+        outbox_requests: Mutex<Vec<(u32, u64)>>,
+        inbox_requests: Mutex<Vec<(u32, u64)>>,
+    }
+
+    impl FakeEventOperationsRepository {
+        fn new(
+            outbox: Vec<OutboxRecord>,
+            inbox: Vec<InboxRecord>,
+            outbox_stats: OutboxStats,
+            inbox_stats: InboxStats,
+        ) -> Self {
+            Self {
+                outbox,
+                inbox,
+                outbox_stats,
+                inbox_stats,
+                outbox_requests: Mutex::new(Vec::new()),
+                inbox_requests: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl EventOperationsRepository for FakeEventOperationsRepository {
+        async fn outbox_stats(
+            &self,
+            _now: chrono::DateTime<chrono::Utc>,
+        ) -> Result<OutboxStats, RepositoryError> {
+            Ok(self.outbox_stats)
+        }
+
+        async fn count_outbox(&self) -> Result<u64, RepositoryError> {
+            Ok(self.outbox.len() as u64)
+        }
+
+        async fn list_outbox(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<OutboxRecord>, RepositoryError> {
+            self.outbox_requests.lock().unwrap().push((limit, offset));
+            Ok(self
+                .outbox
+                .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn inbox_stats(&self) -> Result<InboxStats, RepositoryError> {
+            Ok(self.inbox_stats)
+        }
+
+        async fn count_inbox(&self) -> Result<u64, RepositoryError> {
+            Ok(self.inbox.len() as u64)
+        }
+
+        async fn list_inbox(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<InboxRecord>, RepositoryError> {
+            self.inbox_requests.lock().unwrap().push((limit, offset));
+            Ok(self
+                .inbox
+                .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+    }
+
+    struct FakeDeadLetters {
+        views: Vec<DeadLetterView>,
+        report: ReplayReport,
+        list_limits: Mutex<Vec<u16>>,
+        replay_limits: Mutex<Vec<u16>>,
+    }
+
+    #[async_trait]
+    impl DeadLetterOperations for FakeDeadLetters {
+        async fn list_dead_letters(
+            &self,
+            limit: u16,
+        ) -> Result<Vec<DeadLetterView>, EventOperationsError> {
+            self.list_limits.lock().unwrap().push(limit);
+            Ok(self.views.clone())
+        }
+
+        async fn replay_dead_letters(
+            &self,
+            limit: u16,
+        ) -> Result<ReplayReport, EventOperationsError> {
+            self.replay_limits.lock().unwrap().push(limit);
+            Ok(self.report)
+        }
+    }
+
+    #[tokio::test]
+    async fn event_operations_are_admin_only_and_expose_backlog_inbox_and_dlq_replay() {
+        let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        let message_id = Uuid::now_v7();
+        let outbox = OutboxRecord {
+            id: Uuid::now_v7(),
+            message_id,
+            dedup_key: "recording:segment:ready".to_string(),
+            event_type: "insight.recording.segment_ready".to_string(),
+            attempts: 2,
+            available_at: now,
+            claimed_by: Some("relay-test".to_string()),
+            claimed_until: Some(now + chrono::Duration::seconds(30)),
+            last_error: Some("publish timed out".to_string()),
+            published_at: None,
+            created_at: now - chrono::Duration::seconds(100),
+        };
+        let inbox = InboxRecord {
+            consumer_name: "insight.worker.analytics".to_string(),
+            message_id,
+            claimed_at: now,
+            completed_at: None,
+        };
+        let repository = Arc::new(FakeEventOperationsRepository::new(
+            vec![outbox.clone()],
+            vec![inbox.clone()],
+            OutboxStats {
+                pending: 1,
+                scheduled: 2,
+                claimed: 3,
+                published: 4,
+            },
+            InboxStats {
+                in_progress: 1,
+                completed: 5,
+            },
+        ));
+        let dead_message_id = Uuid::now_v7();
+        let dead_letters = Arc::new(FakeDeadLetters {
+            views: vec![DeadLetterView {
+                message_id: Some(dead_message_id),
+                event_type: Some("insight.recording.segment_ready".to_string()),
+                retry_count: 4,
+                redelivered: true,
+                payload: "{\"probe\":true}".to_string(),
+            }],
+            report: ReplayReport {
+                replayed: 2,
+                skipped: 1,
+            },
+            list_limits: Mutex::new(Vec::new()),
+            replay_limits: Mutex::new(Vec::new()),
+        });
+        let service = Arc::new(EventOperationsService::new(
+            repository.clone(),
+            Some(dead_letters.clone()),
+        ));
+        let (app, _handles) = test_app_with_operations(service);
+        let unauthorized = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/operations/outbox"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let cookie = login_cookie(&app, "admin").await;
+
+        let response = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/operations/outbox?page=1&size=1"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["counts"]["pending"], 1);
+        assert_eq!(body["counts"]["scheduled"], 2);
+        assert_eq!(body["counts"]["claimed"], 3);
+        assert_eq!(body["counts"]["published"], 4);
+        assert_eq!(body["total"], 1);
+        assert_eq!(body["page"], 1);
+        assert_eq!(body["size"], 1);
+        assert_eq!(body["items"][0]["messageId"], message_id.to_string());
+        assert_eq!(body["items"][0]["attempts"], 2);
+        assert_eq!(body["items"][0]["lastError"], "publish timed out");
+        assert_eq!(*repository.outbox_requests.lock().unwrap(), vec![(1, 0)]);
+
+        let response = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/operations/inbox?page=1&size=1"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["counts"]["inProgress"], 1);
+        assert_eq!(body["counts"]["completed"], 5);
+        assert_eq!(body["items"][0]["consumerName"], inbox.consumer_name);
+        assert_eq!(body["items"][0]["messageId"], message_id.to_string());
+        assert_eq!(body["items"][0]["completedAt"], Value::Null);
+        assert_eq!(*repository.inbox_requests.lock().unwrap(), vec![(1, 0)]);
+
+        let response = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/operations/dead-letters?limit=500"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["count"], 1);
+        assert_eq!(body["items"][0]["messageId"], dead_message_id.to_string());
+        assert_eq!(body["items"][0]["retryCount"], 4);
+        assert_eq!(body["items"][0]["redelivered"], true);
+        assert_eq!(body["items"][0]["payload"], "{\"probe\":true}");
+        assert_eq!(*dead_letters.list_limits.lock().unwrap(), vec![100]);
+
+        let response = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/operations/dead-letters/replay"),
+                &cookie,
+                Some(json!({"limit": 0})),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["replayed"], 2);
+        assert_eq!(body["skipped"], 1);
+        assert_eq!(*dead_letters.replay_limits.lock().unwrap(), vec![1]);
+
+        let without_broker = Arc::new(EventOperationsService::new(repository, None));
+        let (app, _handles) = test_app_with_operations(without_broker);
+        let cookie = login_cookie(&app, "admin").await;
+        let unavailable = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/operations/dead-letters"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response_json(unavailable).await["code"],
+            "EVENT_BROKER_UNAVAILABLE"
+        );
     }
 }

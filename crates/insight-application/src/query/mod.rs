@@ -52,6 +52,9 @@ pub enum RecordingQueryError {
     /// A pending unmounted state does not allow reading the segment content.
     #[error("recording segment is not ready")]
     SegmentNotReady,
+    /// The segment exceeded its retention window and is being or has been deleted.
+    #[error("recording segment expired and was deleted")]
+    SegmentExpired,
     /// Only a failed segment can be retried manually.
     #[error("recording segment is not retryable")]
     SegmentNotRetryable,
@@ -310,6 +313,12 @@ impl RecordingQueryService {
             .find_segment(room_id, segment_id)
             .await?
             .ok_or(RecordingQueryError::SegmentNotFound)?;
+        if matches!(
+            segment.status,
+            RecordingSegmentStatus::Deleting | RecordingSegmentStatus::Deleted
+        ) {
+            return Err(RecordingQueryError::SegmentExpired);
+        }
         if segment.status != RecordingSegmentStatus::Ready {
             return Err(RecordingQueryError::SegmentNotReady);
         }

@@ -2,11 +2,15 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use insight_application::alerts::HostLiveRepository;
 use insight_application::events::{
     RecordingSegmentReadyPayload, recording_segment_ready_envelope, segment_ready_dedup_key,
 };
+use insight_application::retention::RecordingRetentionRepository;
+use insight_domain::alert::{HostLiveAlert, HostLiveAlertKind, HostLiveState, HostPresenceState};
 use insight_domain::analytics::{
-    AnalysisDetection, AnalysisStatus, DetectionKind, HostFaceProfile, NormalizedBox, VideoAnalysis,
+    AnalysisDetection, AnalysisSegmentState, AnalysisStatus, DetectionKind, HostFaceProfile,
+    NormalizedBox, VideoAnalysis,
 };
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::platform::Platform;
@@ -440,6 +444,10 @@ struct RecordingSegmentRow {
     failure: Option<String>,
     attempts: i32,
     uploaded_at: Option<DateTime<Utc>>,
+    deletion_attempts: i32,
+    deletion_failure: Option<String>,
+    deletion_started_at: Option<DateTime<Utc>>,
+    deleted_at: Option<DateTime<Utc>>,
 }
 
 fn recording_run_from_row(row: RecordingRunRow) -> Result<RecordingRun, RepositoryError> {
@@ -475,6 +483,8 @@ fn recording_segment_from_row(
         "pending" => RecordingSegmentStatus::Pending,
         "ready" => RecordingSegmentStatus::Ready,
         "failed" => RecordingSegmentStatus::Failed,
+        "deleting" => RecordingSegmentStatus::Deleting,
+        "deleted" => RecordingSegmentStatus::Deleted,
         other => {
             return Err(RepositoryError::InvalidData(format!(
                 "unknown recording segment status: {other}"
@@ -490,6 +500,9 @@ fn recording_segment_from_row(
         .transpose()?;
     let attempts = u32::try_from(row.attempts)
         .map_err(|_| RepositoryError::InvalidData("segment attempts is negative".to_string()))?;
+    let deletion_attempts = u32::try_from(row.deletion_attempts).map_err(|_| {
+        RepositoryError::InvalidData("segment deletion attempts is negative".to_string())
+    })?;
     Ok(RecordingSegment {
         id: row.id,
         run_id: row.run_id,
@@ -505,6 +518,10 @@ fn recording_segment_from_row(
         failure: row.failure,
         attempts,
         uploaded_at: row.uploaded_at,
+        deletion_attempts,
+        deletion_failure: row.deletion_failure,
+        deletion_started_at: row.deletion_started_at,
+        deleted_at: row.deleted_at,
     })
 }
 
@@ -695,6 +712,69 @@ impl RecordingRepository for PostgresRecordingRepository {
 }
 
 #[async_trait]
+impl RecordingRetentionRepository for PostgresRecordingRepository {
+    async fn claim_due_deletions(
+        &self,
+        cutoff: DateTime<Utc>,
+        now: DateTime<Utc>,
+        limit: u32,
+    ) -> Result<Vec<RecordingSegment>, RepositoryError> {
+        let rows = sqlx::query_as::<_, RecordingSegmentRow>(
+            "WITH due AS (SELECT s.id FROM insight_recording_segment AS s WHERE ((s.status = 'ready' AND s.uploaded_at IS NOT NULL AND s.uploaded_at <= $1 AND NOT EXISTS (SELECT 1 FROM insight_analysis_run AS a WHERE a.segment_id = s.id AND a.status = 'running')) OR s.status = 'deleting') ORDER BY s.uploaded_at ASC NULLS LAST, s.id ASC LIMIT $2 FOR UPDATE OF s SKIP LOCKED) UPDATE insight_recording_segment AS s SET status = 'deleting', deletion_started_at = COALESCE(s.deletion_started_at, $3), deletion_attempts = s.deletion_attempts + 1 FROM due WHERE s.id = due.id RETURNING s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at, s.deletion_attempts, s.deletion_failure, s.deletion_started_at, s.deleted_at",
+        )
+        .bind(cutoff)
+        .bind(i64::from(limit))
+        .bind(now)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(recording_segment_from_row).collect()
+    }
+
+    async fn mark_segment_deleted(
+        &self,
+        segment_id: Uuid,
+        deleted_at: DateTime<Utc>,
+    ) -> Result<(), RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE insight_recording_segment SET status = 'deleted', deletion_failure = NULL, deleted_at = $2 WHERE id = $1 AND status = 'deleting'",
+        )
+        .bind(segment_id)
+        .bind(deleted_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        if result.rows_affected() == 0 {
+            return Err(RepositoryError::InvalidData(
+                "recording segment is not in deleting state".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn record_deletion_failure(
+        &self,
+        segment_id: Uuid,
+        failure: &str,
+    ) -> Result<(), RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE insight_recording_segment SET deletion_failure = $2 WHERE id = $1 AND status = 'deleting'",
+        )
+        .bind(segment_id)
+        .bind(failure)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        if result.rows_affected() == 0 {
+            return Err(RepositoryError::InvalidData(
+                "recording segment is not in deleting state".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
 impl RecordingReadRepository for PostgresRecordingRepository {
     async fn list_runs(
         &self,
@@ -755,7 +835,7 @@ impl RecordingReadRepository for PostgresRecordingRepository {
             RepositoryError::InvalidData("pagination offset is out of range".to_string())
         })?;
         let rows = sqlx::query_as::<_, RecordingSegmentRow>(
-            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at FROM insight_recording_segment WHERE run_id = $1 ORDER BY sequence ASC LIMIT $2 OFFSET $3",
+            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at, deletion_attempts, deletion_failure, deletion_started_at, deleted_at FROM insight_recording_segment WHERE run_id = $1 ORDER BY sequence ASC LIMIT $2 OFFSET $3",
         )
             .bind(run_id)
             .bind(i64::from(limit))
@@ -785,7 +865,7 @@ impl RecordingReadRepository for PostgresRecordingRepository {
         segment_id: Uuid,
     ) -> Result<Option<RecordingSegment>, RepositoryError> {
         let row = sqlx::query_as::<_, RecordingSegmentRow>(
-            "SELECT s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id WHERE s.id = $1 AND r.room_id = $2",
+            "SELECT s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at, s.deletion_attempts, s.deletion_failure, s.deletion_started_at, s.deleted_at FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id WHERE s.id = $1 AND r.room_id = $2",
         )
             .bind(segment_id)
             .bind(room_id)
@@ -797,7 +877,7 @@ impl RecordingReadRepository for PostgresRecordingRepository {
 
     async fn list_recoverable_segments(&self) -> Result<Vec<RecordingSegment>, RepositoryError> {
         let rows = sqlx::query_as::<_, RecordingSegmentRow>(
-            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at FROM insight_recording_segment WHERE status IN ('pending', 'failed') ORDER BY created_at ASC, id ASC",
+            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at, deletion_attempts, deletion_failure, deletion_started_at, deleted_at FROM insight_recording_segment WHERE status IN ('pending', 'failed') ORDER BY created_at ASC, id ASC",
         )
             .fetch_all(&self.pool)
             .await
@@ -955,6 +1035,15 @@ struct DetectionRow {
 }
 
 #[derive(sqlx::FromRow)]
+struct AnalysisSegmentStateRow {
+    segment_id: Uuid,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    latest_status: Option<String>,
+    latest_matched_faces: i32,
+}
+
+#[derive(sqlx::FromRow)]
 struct HostFaceRow {
     room_id: Uuid,
     model_name: String,
@@ -963,6 +1052,29 @@ struct HostFaceRow {
     embedding_dimensions: i32,
     image_sha256: String,
     updated_at: DateTime<Utc>,
+}
+
+fn analysis_segment_state_from_row(
+    row: AnalysisSegmentStateRow,
+) -> Result<AnalysisSegmentState, RepositoryError> {
+    let latest_status = match row.latest_status.as_deref() {
+        None => None,
+        Some("running") => Some(AnalysisStatus::Running),
+        Some("completed") => Some(AnalysisStatus::Completed),
+        Some("failed") => Some(AnalysisStatus::Failed),
+        Some(other) => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown analysis status: {other}"
+            )));
+        }
+    };
+    Ok(AnalysisSegmentState {
+        segment_id: row.segment_id,
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        latest_status,
+        latest_matched_faces: non_negative(row.latest_matched_faces, "matched face count")?,
+    })
 }
 
 fn non_negative(value: i32, field: &str) -> Result<u32, RepositoryError> {
@@ -1063,6 +1175,23 @@ fn host_face_from_row(row: HostFaceRow) -> Result<HostFaceProfile, RepositoryErr
 #[async_trait]
 impl AnalysisRepository for PostgresAnalyticsRepository {
     async fn insert_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        let segment_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM insight_recording_segment WHERE id = $1 FOR SHARE",
+        )
+        .bind(analysis.segment_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        if segment_status.as_deref() != Some("ready") {
+            return Err(RepositoryError::InvalidData(
+                "recording segment is not ready for analysis".to_string(),
+            ));
+        }
         sqlx::query(
             "INSERT INTO insight_analysis_run (id, room_id, live_session_id, segment_id, status, frame_interval_secs, sampled_frames, person_detections, face_detections, matched_faces, started_at, completed_at, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
         )
@@ -1079,9 +1208,13 @@ impl AnalysisRepository for PostgresAnalyticsRepository {
         .bind(analysis.started_at)
         .bind(analysis.completed_at)
         .bind(&analysis.failure)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         Ok(())
     }
 
@@ -1211,6 +1344,51 @@ impl AnalysisRepository for PostgresAnalyticsRepository {
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         rows.into_iter().map(detection_from_row).collect()
     }
+
+    async fn list_analysis_segment_states(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<AnalysisSegmentState>, RepositoryError> {
+        let rows = sqlx::query_as::<_, AnalysisSegmentStateRow>(
+            "SELECT s.id AS segment_id, s.started_at, s.ended_at, latest.status AS latest_status, COALESCE(latest.matched_faces, 0) AS latest_matched_faces FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id LEFT JOIN LATERAL (SELECT a.status, a.matched_faces FROM insight_analysis_run a WHERE a.segment_id = s.id ORDER BY a.started_at DESC, a.id DESC LIMIT 1) latest ON TRUE WHERE r.room_id = $1 AND s.status = 'ready' AND s.started_at < $3 AND s.ended_at > $2 ORDER BY s.started_at ASC, s.id ASC",
+        )
+        .bind(room_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter()
+            .map(analysis_segment_state_from_row)
+            .collect()
+    }
+
+    async fn list_backfill_candidates(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        retry_failed: bool,
+        limit: u32,
+    ) -> Result<Vec<AnalysisSegmentState>, RepositoryError> {
+        let limit = i64::from(limit);
+        let rows = sqlx::query_as::<_, AnalysisSegmentStateRow>(
+            "SELECT s.id AS segment_id, s.started_at, s.ended_at, latest.status AS latest_status, COALESCE(latest.matched_faces, 0) AS latest_matched_faces FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id LEFT JOIN LATERAL (SELECT a.status, a.matched_faces FROM insight_analysis_run a WHERE a.segment_id = s.id ORDER BY a.started_at DESC, a.id DESC LIMIT 1) latest ON TRUE WHERE r.room_id = $1 AND s.status = 'ready' AND s.started_at < $3 AND s.ended_at > $2 AND (latest.status IS NULL OR ($4 AND latest.status = 'failed')) AND NOT EXISTS (SELECT 1 FROM insight_analysis_run running WHERE running.segment_id = s.id AND running.status = 'running') ORDER BY s.started_at ASC, s.id ASC LIMIT $5",
+        )
+        .bind(room_id)
+        .bind(from)
+        .bind(to)
+        .bind(retry_failed)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter()
+            .map(analysis_segment_state_from_row)
+            .collect()
+    }
 }
 
 #[async_trait]
@@ -1257,5 +1435,223 @@ impl HostFaceRepository for PostgresAnalyticsRepository {
             .await
             .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         Ok(result.rows_affected() > 0)
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct HostLiveStateRow {
+    room_id: Uuid,
+    live_session_id: Uuid,
+    state: String,
+    consecutive_present: i32,
+    consecutive_absent: i32,
+    last_sample_at: Option<DateTime<Utc>>,
+    last_person_detections: Option<i32>,
+    last_matched_faces: Option<i32>,
+    last_error: Option<String>,
+    changed_at: Option<DateTime<Utc>>,
+    updated_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct HostLiveAlertRow {
+    id: Uuid,
+    room_id: Uuid,
+    live_session_id: Uuid,
+    kind: String,
+    occurred_at: DateTime<Utc>,
+    reason: String,
+    person_detections: i32,
+    matched_faces: i32,
+    notified_at: Option<DateTime<Utc>>,
+    notification_attempts: i32,
+    next_notification_at: Option<DateTime<Utc>>,
+    last_notification_error: Option<String>,
+}
+
+fn optional_non_negative(value: Option<i32>, field: &str) -> Result<Option<u32>, RepositoryError> {
+    value.map(|value| non_negative(value, field)).transpose()
+}
+
+fn host_live_state_from_row(row: HostLiveStateRow) -> Result<HostLiveState, RepositoryError> {
+    let state = match row.state.as_str() {
+        "unknown" => HostPresenceState::Unknown,
+        "host_present" => HostPresenceState::HostPresent,
+        "host_absent" => HostPresenceState::HostAbsent,
+        other => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown host-live state: {other}"
+            )));
+        }
+    };
+    Ok(HostLiveState {
+        room_id: row.room_id,
+        live_session_id: row.live_session_id,
+        state,
+        consecutive_present: non_negative(row.consecutive_present, "consecutive present")?,
+        consecutive_absent: non_negative(row.consecutive_absent, "consecutive absent")?,
+        last_sample_at: row.last_sample_at,
+        last_person_detections: optional_non_negative(
+            row.last_person_detections,
+            "last person detections",
+        )?,
+        last_matched_faces: optional_non_negative(row.last_matched_faces, "last matched faces")?,
+        last_error: row.last_error,
+        changed_at: row.changed_at,
+        updated_at: row.updated_at,
+    })
+}
+
+fn host_live_alert_from_row(row: HostLiveAlertRow) -> Result<HostLiveAlert, RepositoryError> {
+    let kind = match row.kind.as_str() {
+        "host_live_started" => HostLiveAlertKind::HostLiveStarted,
+        "host_live_ended" => HostLiveAlertKind::HostLiveEnded,
+        other => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown host-live alert kind: {other}"
+            )));
+        }
+    };
+    Ok(HostLiveAlert {
+        id: row.id,
+        room_id: row.room_id,
+        live_session_id: row.live_session_id,
+        kind,
+        occurred_at: row.occurred_at,
+        reason: row.reason,
+        person_detections: non_negative(row.person_detections, "person detections")?,
+        matched_faces: non_negative(row.matched_faces, "matched faces")?,
+        notified_at: row.notified_at,
+        notification_attempts: non_negative(row.notification_attempts, "notification attempts")?,
+        next_notification_at: row.next_notification_at,
+        last_notification_error: row.last_notification_error,
+    })
+}
+
+#[async_trait]
+impl HostLiveRepository for PostgresAnalyticsRepository {
+    async fn load_state(&self, room_id: Uuid) -> Result<Option<HostLiveState>, RepositoryError> {
+        let row = sqlx::query_as::<_, HostLiveStateRow>(
+            "SELECT room_id, live_session_id, state, consecutive_present, consecutive_absent, last_sample_at, last_person_detections, last_matched_faces, last_error, changed_at, updated_at FROM insight_host_live_state WHERE room_id = $1",
+        )
+        .bind(room_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        row.map(host_live_state_from_row).transpose()
+    }
+
+    async fn save_state(&self, state: &HostLiveState) -> Result<(), RepositoryError> {
+        sqlx::query(
+            "INSERT INTO insight_host_live_state (room_id, live_session_id, state, consecutive_present, consecutive_absent, last_sample_at, last_person_detections, last_matched_faces, last_error, changed_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (room_id) DO UPDATE SET live_session_id = EXCLUDED.live_session_id, state = EXCLUDED.state, consecutive_present = EXCLUDED.consecutive_present, consecutive_absent = EXCLUDED.consecutive_absent, last_sample_at = EXCLUDED.last_sample_at, last_person_detections = EXCLUDED.last_person_detections, last_matched_faces = EXCLUDED.last_matched_faces, last_error = EXCLUDED.last_error, changed_at = EXCLUDED.changed_at, updated_at = EXCLUDED.updated_at",
+        )
+        .bind(state.room_id)
+        .bind(state.live_session_id)
+        .bind(state.state.as_str())
+        .bind(count_to_i32(state.consecutive_present, "consecutive present")?)
+        .bind(count_to_i32(state.consecutive_absent, "consecutive absent")?)
+        .bind(state.last_sample_at)
+        .bind(state.last_person_detections.map(|value| count_to_i32(value, "person detections")).transpose()?)
+        .bind(state.last_matched_faces.map(|value| count_to_i32(value, "matched faces")).transpose()?)
+        .bind(&state.last_error)
+        .bind(state.changed_at)
+        .bind(state.updated_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(())
+    }
+
+    async fn insert_alert(&self, alert: &HostLiveAlert) -> Result<(), RepositoryError> {
+        sqlx::query(
+            "INSERT INTO insight_host_live_alert (id, room_id, live_session_id, kind, occurred_at, reason, person_detections, matched_faces, notified_at, notification_attempts, next_notification_at, last_notification_error) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(alert.id)
+        .bind(alert.room_id)
+        .bind(alert.live_session_id)
+        .bind(alert.kind.as_str())
+        .bind(alert.occurred_at)
+        .bind(&alert.reason)
+        .bind(count_to_i32(alert.person_detections, "person detections")?)
+        .bind(count_to_i32(alert.matched_faces, "matched faces")?)
+        .bind(alert.notified_at)
+        .bind(count_to_i32(alert.notification_attempts, "notification attempts")?)
+        .bind(alert.next_notification_at)
+        .bind(&alert.last_notification_error)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(())
+    }
+
+    async fn list_alerts(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<HostLiveAlert>, RepositoryError> {
+        let offset = i64::try_from(offset).map_err(|_| {
+            RepositoryError::InvalidData("pagination offset is out of range".to_string())
+        })?;
+        let rows = sqlx::query_as::<_, HostLiveAlertRow>(
+            "SELECT id, room_id, live_session_id, kind, occurred_at, reason, person_detections, matched_faces, notified_at, notification_attempts, next_notification_at, last_notification_error FROM insight_host_live_alert WHERE room_id = $1 ORDER BY occurred_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(room_id)
+        .bind(i64::from(limit))
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(host_live_alert_from_row).collect()
+    }
+
+    async fn count_alerts(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM insight_host_live_alert WHERE room_id = $1",
+        )
+        .bind(room_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        u64::try_from(count)
+            .map_err(|_| RepositoryError::InvalidData("negative alert count".to_string()))
+    }
+
+    async fn list_due_alerts(
+        &self,
+        now: DateTime<Utc>,
+        max_attempts: u32,
+        limit: u32,
+    ) -> Result<Vec<HostLiveAlert>, RepositoryError> {
+        let rows = sqlx::query_as::<_, HostLiveAlertRow>(
+            "SELECT id, room_id, live_session_id, kind, occurred_at, reason, person_detections, matched_faces, notified_at, notification_attempts, next_notification_at, last_notification_error FROM insight_host_live_alert WHERE notified_at IS NULL AND next_notification_at IS NOT NULL AND next_notification_at <= $1 AND notification_attempts < $2 ORDER BY next_notification_at ASC, occurred_at ASC LIMIT $3",
+        )
+        .bind(now)
+        .bind(count_to_i32(max_attempts, "max notification attempts")?)
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(host_live_alert_from_row).collect()
+    }
+
+    async fn update_alert_delivery(&self, alert: &HostLiveAlert) -> Result<(), RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE insight_host_live_alert SET notified_at = $2, notification_attempts = $3, next_notification_at = $4, last_notification_error = $5 WHERE id = $1 AND notified_at IS NULL",
+        )
+        .bind(alert.id)
+        .bind(alert.notified_at)
+        .bind(count_to_i32(alert.notification_attempts, "notification attempts")?)
+        .bind(alert.next_notification_at)
+        .bind(&alert.last_notification_error)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        if result.rows_affected() == 0 {
+            return Err(RepositoryError::InvalidData(
+                "host-live alert is missing or already notified".to_string(),
+            ));
+        }
+        Ok(())
     }
 }

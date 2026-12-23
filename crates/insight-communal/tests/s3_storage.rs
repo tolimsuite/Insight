@@ -34,4 +34,7 @@ async fn s3_compatible_storage_round_trips_generated_object_keys() {
     );
     let missing = format!("recordings/test/missing-{}.ts", Uuid::now_v7());
     assert_eq!(storage.get_bytes(&missing).await.unwrap(), None);
+    storage.delete_bytes(&key).await.unwrap();
+    assert_eq!(storage.get_bytes(&key).await.unwrap(), None);
+    storage.delete_bytes(&key).await.unwrap();
 }

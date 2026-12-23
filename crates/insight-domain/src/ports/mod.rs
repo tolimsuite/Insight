@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::analytics::{AnalysisDetection, HostFaceProfile, VideoAnalysis};
+use crate::analytics::{AnalysisDetection, AnalysisSegmentState, HostFaceProfile, VideoAnalysis};
 use crate::danmaku::DanmakuMessage;
 use crate::platform::Platform;
 use crate::recording::{RecordingRun, RecordingSegment};
@@ -221,6 +221,9 @@ pub trait RecordingStorage: Send + Sync {
 
     /// Read stored bytes under a server-generated object key.
     async fn get_bytes(&self, object_key: &str) -> Result<Option<Vec<u8>>, RecordingStorageError>;
+
+    /// Delete an object; an object that is already missing is treated as success.
+    async fn delete_bytes(&self, object_key: &str) -> Result<(), RecordingStorageError>;
 }
 
 /// Persistence port for collected danmaku messages.
@@ -288,6 +291,27 @@ pub trait AnalysisRepository: Send + Sync {
         &self,
         analysis_id: Uuid,
     ) -> Result<Vec<AnalysisDetection>, RepositoryError>;
+
+    /// List ready segments overlapping a time range with their latest analysis state.
+    async fn list_analysis_segment_states(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<Vec<AnalysisSegmentState>, RepositoryError>;
+
+    /// List ready segments that still need analysis within a range.
+    ///
+    /// Segments with no analysis are always eligible. Failed segments are eligible only
+    /// when `retry_failed` is true; completed or running segments are excluded.
+    async fn list_backfill_candidates(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        retry_failed: bool,
+        limit: u32,
+    ) -> Result<Vec<AnalysisSegmentState>, RepositoryError>;
 }
 
 /// Persistence port for each room host's reference face embedding.

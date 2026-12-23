@@ -525,6 +525,19 @@ mod tests {
         async fn get_bytes(&self, _: &str) -> Result<Option<Vec<u8>>, RecordingStorageError> {
             Ok(None)
         }
+
+        async fn delete_bytes(&self, object_key: &str) -> Result<(), RecordingStorageError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(RecordingStorageError::Unavailable(Box::new(
+                    std::io::Error::other("simulated storage failure"),
+                )));
+            }
+            self.objects
+                .lock()
+                .unwrap()
+                .retain(|stored| stored != object_key);
+            Ok(())
+        }
     }
 
     #[async_trait]

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.7.0-host-live" author="insight">
+        <createTable tableName="insight_host_live_state">
+            <column name="room_id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_host_live_state"/>
+            </column>
+            <column name="live_session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="state" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="consecutive_present" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="consecutive_absent" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_sample_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="last_person_detections" type="INTEGER"/>
+            <column name="last_matched_faces" type="INTEGER"/>
+            <column name="last_error" type="TEXT"/>
+            <column name="changed_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_host_live_state" baseColumnNames="room_id"
+                                 constraintName="fk_insight_host_live_state_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id" onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_host_live_state" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_host_live_state_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id" onDelete="CASCADE"/>
+        <sql>ALTER TABLE insight_host_live_state ADD CONSTRAINT ck_insight_host_live_state_state CHECK (state IN ('unknown','host_present','host_absent'));</sql>
+        <sql>ALTER TABLE insight_host_live_state ADD CONSTRAINT ck_insight_host_live_state_nonnegative CHECK (consecutive_present &gt;= 0 AND consecutive_absent &gt;= 0 AND COALESCE(last_person_detections, 0) &gt;= 0 AND COALESCE(last_matched_faces, 0) &gt;= 0);</sql>
+        <createTable tableName="insight_host_live_alert">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_host_live_alert"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="live_session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="kind" type="VARCHAR(32)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="occurred_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="reason" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="person_detections" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="matched_faces" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="notified_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="notification_attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="next_notification_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="last_notification_error" type="TEXT"/>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_host_live_alert" baseColumnNames="room_id"
+                                 constraintName="fk_insight_host_live_alert_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id" onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_host_live_alert" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_host_live_alert_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id" onDelete="CASCADE"/>
+        <sql>ALTER TABLE insight_host_live_alert ADD CONSTRAINT ck_insight_host_live_alert_kind CHECK (kind IN ('host_live_started','host_live_ended'));</sql>
+        <sql>ALTER TABLE insight_host_live_alert ADD CONSTRAINT ck_insight_host_live_alert_counts CHECK (person_detections &gt;= 0 AND matched_faces &gt;= 0 AND notification_attempts &gt;= 0);</sql>
+        <sql>CREATE INDEX idx_insight_host_live_alert_room_occurred ON insight_host_live_alert (room_id, occurred_at DESC);</sql>
+        <sql>CREATE INDEX idx_insight_host_live_alert_due ON insight_host_live_alert (next_notification_at) WHERE notified_at IS NULL;</sql>
+    </changeSet>
+</databaseChangeLog>

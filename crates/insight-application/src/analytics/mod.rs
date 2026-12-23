@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use insight_domain::analytics::{
-    AnalysisDetection, DetectionKind, HostFaceProfile, HostFaceProfileMetadata, NormalizedBox,
-    VideoAnalysis,
+    AnalysisDetection, AnalysisSegmentState, AnalysisStatus, DetectionKind, HostFaceProfile,
+    HostFaceProfileMetadata, NormalizedBox, VideoAnalysis,
 };
 use insight_domain::error::DomainError;
 use insight_domain::ports::{
@@ -124,6 +124,24 @@ pub trait FrameExtractor: Send + Sync {
     ) -> Result<Vec<SampledFrame>, AnalyticsError>;
 }
 
+/// A live-stream frame source that yields sampled RGB frames until the stream ends.
+#[async_trait]
+pub trait LiveFrameSource: Send {
+    /// Wait for the next sampled frame; `None` means the source ended.
+    async fn next_frame(&mut self) -> Result<Option<SampledFrame>, AnalyticsError>;
+}
+
+/// Opens a sampling frame source for one live stream URL.
+#[async_trait]
+pub trait LiveFrameSourceFactory: Send + Sync {
+    /// Start sampling a stream at the requested interval.
+    async fn open(
+        &self,
+        stream_url: &str,
+        interval_secs: u32,
+    ) -> Result<Box<dyn LiveFrameSource>, AnalyticsError>;
+}
+
 /// Vision engine used on blocking worker threads.
 pub trait VisionEngine: Send + Sync {
     /// Model identities used by this engine.
@@ -159,6 +177,105 @@ pub struct VideoAnalysisDetail {
     pub detections: Vec<AnalysisDetection>,
 }
 
+/// Bounded room backfill request over a recording-time range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisBackfillRequest {
+    /// Inclusive start of the segment time window.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the segment time window.
+    pub to: DateTime<Utc>,
+    /// Whether segments whose latest analysis failed should be retried.
+    pub retry_failed: bool,
+    /// Maximum number of segments selected for this call.
+    pub limit: u32,
+}
+
+/// One segment that could not be analyzed during a backfill call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisBackfillFailure {
+    /// Recording segment identifier.
+    pub segment_id: Uuid,
+    /// Safe error summary without biometric values.
+    pub error: String,
+}
+
+/// Outcome of one bounded room analysis backfill call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisBackfillReport {
+    /// Room whose segments were backfilled.
+    pub room_id: Uuid,
+    /// Inclusive start of the requested segment time window.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the requested segment time window.
+    pub to: DateTime<Utc>,
+    /// Whether failed segments were eligible for retry.
+    pub retry_failed: bool,
+    /// Maximum number of selected segments.
+    pub limit: u32,
+    /// Number of candidate segments selected for this call.
+    pub selected: u32,
+    /// Number of analyses that completed.
+    pub completed: u32,
+    /// Number of analyses that failed during this call.
+    pub failed: u32,
+    /// Whether the candidate query filled the requested limit.
+    pub limit_reached: bool,
+    /// Failures in candidate order.
+    pub failures: Vec<AnalysisBackfillFailure>,
+}
+
+/// Aggregated analysis state for one time bucket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisSummaryBucket {
+    /// Bucket start time.
+    pub start: DateTime<Utc>,
+    /// Bucket end time.
+    pub end: DateTime<Utc>,
+    /// Ready segments whose clipped start falls in this bucket.
+    pub total_segments: u64,
+    /// Segments whose latest analysis completed.
+    pub analyzed_segments: u64,
+    /// Segments whose latest analysis is still running.
+    pub running_segments: u64,
+    /// Segments whose latest analysis failed.
+    pub failed_segments: u64,
+    /// Segments with no analysis run.
+    pub unanalyzed_segments: u64,
+    /// Completed segments with at least one host-face match.
+    pub host_present_segments: u64,
+    /// Clipped duration covered by host-present completed segments.
+    pub host_present_seconds: u64,
+}
+
+/// Time-range analysis summary used as host-live evidence, not a generic face count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisSummary {
+    /// Room whose recording analyses were summarized.
+    pub room_id: Uuid,
+    /// Inclusive start of the summary range.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the summary range.
+    pub to: DateTime<Utc>,
+    /// Bucket width in seconds.
+    pub bucket_secs: u32,
+    /// Ready segments in the range.
+    pub total_segments: u64,
+    /// Segments whose latest analysis completed.
+    pub analyzed_segments: u64,
+    /// Segments whose latest analysis is still running.
+    pub running_segments: u64,
+    /// Segments whose latest analysis failed.
+    pub failed_segments: u64,
+    /// Segments with no analysis run.
+    pub unanalyzed_segments: u64,
+    /// Completed segments with at least one host-face match.
+    pub host_present_segments: u64,
+    /// Clipped duration covered by host-present completed segments.
+    pub host_present_seconds: u64,
+    /// Per-bucket aggregates in ascending time order.
+    pub buckets: Vec<AnalysisSummaryBucket>,
+}
+
 /// Errors returned by video-analysis use cases.
 #[derive(Debug, Error)]
 pub enum VideoAnalysisError {
@@ -177,6 +294,9 @@ pub enum VideoAnalysisError {
     /// The requested analysis run does not exist for the room.
     #[error("analysis run not found")]
     AnalysisNotFound,
+    /// A backfill or summary time range or bucket width is invalid.
+    #[error("{0}")]
+    InvalidRange(String),
     /// The enrolled host profile was produced by a different embedding model.
     #[error("host face profile uses a different embedding model")]
     HostFaceModelMismatch,
@@ -334,6 +454,81 @@ impl VideoAnalysisService {
             analysis,
             detections,
         })
+    }
+
+    /// Re-analyze up to `request.limit` eligible ready segments for one room.
+    ///
+    /// Segments without any analysis are always eligible; failed segments are retried
+    /// only when `request.retry_failed` is true. Running and completed segments are skipped.
+    pub async fn backfill_room(
+        &self,
+        room_id: Uuid,
+        request: AnalysisBackfillRequest,
+    ) -> Result<AnalysisBackfillReport, VideoAnalysisError> {
+        self.ensure_room(room_id).await?;
+        validate_analysis_range(request.from, request.to)?;
+        if !(1..=100).contains(&request.limit) {
+            return Err(VideoAnalysisError::InvalidRange(
+                "limit must be between 1 and 100".to_string(),
+            ));
+        }
+        let candidates = self
+            .analyses
+            .list_backfill_candidates(
+                room_id,
+                request.from,
+                request.to,
+                request.retry_failed,
+                request.limit,
+            )
+            .await?;
+        let selected = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        let mut report = AnalysisBackfillReport {
+            room_id,
+            from: request.from,
+            to: request.to,
+            retry_failed: request.retry_failed,
+            limit: request.limit,
+            selected,
+            completed: 0,
+            failed: 0,
+            limit_reached: selected == request.limit,
+            failures: Vec::new(),
+        };
+        for candidate in candidates {
+            match self.analyze_segment(room_id, candidate.segment_id).await {
+                Ok(_) => report.completed += 1,
+                Err(error) => {
+                    report.failed += 1;
+                    report.failures.push(AnalysisBackfillFailure {
+                        segment_id: candidate.segment_id,
+                        error: error.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    /// Aggregate latest segment analysis states over a time range into fixed buckets.
+    ///
+    /// Segments are bucketed by clipped start time. A completed segment is counted as
+    /// host-present only when at least one face matched this room's enrolled host profile;
+    /// this is evidence for whether the host is live, not a generic face count.
+    pub async fn summarize_room(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        bucket_secs: u32,
+    ) -> Result<AnalysisSummary, VideoAnalysisError> {
+        self.ensure_room(room_id).await?;
+        summary_bucket_count(from, to, bucket_secs)?;
+        let states = self
+            .analyses
+            .list_analysis_segment_states(room_id, from, to)
+            .await?;
+        summarize_segment_states(room_id, from, to, bucket_secs, &states)
     }
 
     /// Enroll or replace a room host's reference face from an uploaded image.
@@ -502,6 +697,137 @@ impl VideoAnalysisService {
     }
 }
 
+fn validate_analysis_range(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> Result<(), VideoAnalysisError> {
+    if from >= to {
+        return Err(VideoAnalysisError::InvalidRange(
+            "from must be earlier than to".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn summary_bucket_count(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    bucket_secs: u32,
+) -> Result<usize, VideoAnalysisError> {
+    validate_analysis_range(from, to)?;
+    if bucket_secs == 0 {
+        return Err(VideoAnalysisError::InvalidRange(
+            "bucketSecs must be at least 1".to_string(),
+        ));
+    }
+    let range_ms = to
+        .timestamp_millis()
+        .checked_sub(from.timestamp_millis())
+        .filter(|difference| *difference > 0)
+        .ok_or_else(|| VideoAnalysisError::InvalidRange("invalid time range".to_string()))?;
+    let bucket_ms = i64::from(bucket_secs) * 1_000;
+    let count = range_ms
+        .checked_add(bucket_ms - 1)
+        .map(|value| value / bucket_ms)
+        .ok_or_else(|| VideoAnalysisError::InvalidRange("invalid time range".to_string()))?;
+    if count > 1_000 {
+        return Err(VideoAnalysisError::InvalidRange(
+            "summary range must produce at most 1000 buckets".to_string(),
+        ));
+    }
+    usize::try_from(count)
+        .map_err(|_| VideoAnalysisError::InvalidRange("invalid bucket count".to_string()))
+}
+
+fn empty_summary_bucket(start: DateTime<Utc>, end: DateTime<Utc>) -> AnalysisSummaryBucket {
+    AnalysisSummaryBucket {
+        start,
+        end,
+        total_segments: 0,
+        analyzed_segments: 0,
+        running_segments: 0,
+        failed_segments: 0,
+        unanalyzed_segments: 0,
+        host_present_segments: 0,
+        host_present_seconds: 0,
+    }
+}
+
+fn summarize_segment_states(
+    room_id: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    bucket_secs: u32,
+    states: &[AnalysisSegmentState],
+) -> Result<AnalysisSummary, VideoAnalysisError> {
+    let bucket_count = summary_bucket_count(from, to, bucket_secs)?;
+    let bucket_ms = i64::from(bucket_secs) * 1_000;
+    let mut buckets = Vec::with_capacity(bucket_count);
+    for index in 0..bucket_count {
+        let offset_ms = i64::try_from(index)
+            .ok()
+            .and_then(|index| index.checked_mul(bucket_ms))
+            .ok_or_else(|| {
+                VideoAnalysisError::InvalidRange("bucket offset overflow".to_string())
+            })?;
+        let start = from + chrono::Duration::milliseconds(offset_ms);
+        let end = std::cmp::min(to, start + chrono::Duration::milliseconds(bucket_ms));
+        buckets.push(empty_summary_bucket(start, end));
+    }
+    for state in states {
+        let start = state.started_at.max(from);
+        let end = state.ended_at.min(to);
+        if end <= start {
+            continue;
+        }
+        let offset_ms = (start - from).num_milliseconds().max(0);
+        let index = usize::try_from(offset_ms / bucket_ms)
+            .unwrap_or(usize::MAX)
+            .min(bucket_count - 1);
+        let duration_secs =
+            u64::try_from((end - start).num_milliseconds().max(0) / 1_000).unwrap_or(0);
+        let bucket = &mut buckets[index];
+        bucket.total_segments += 1;
+        match state.latest_status {
+            None => bucket.unanalyzed_segments += 1,
+            Some(AnalysisStatus::Running) => bucket.running_segments += 1,
+            Some(AnalysisStatus::Failed) => bucket.failed_segments += 1,
+            Some(AnalysisStatus::Completed) => {
+                bucket.analyzed_segments += 1;
+                if state.latest_matched_faces > 0 {
+                    bucket.host_present_segments += 1;
+                    bucket.host_present_seconds += duration_secs;
+                }
+            }
+        }
+    }
+    let mut summary = AnalysisSummary {
+        room_id,
+        from,
+        to,
+        bucket_secs,
+        total_segments: 0,
+        analyzed_segments: 0,
+        running_segments: 0,
+        failed_segments: 0,
+        unanalyzed_segments: 0,
+        host_present_segments: 0,
+        host_present_seconds: 0,
+        buckets: Vec::new(),
+    };
+    for bucket in &buckets {
+        summary.total_segments += bucket.total_segments;
+        summary.analyzed_segments += bucket.analyzed_segments;
+        summary.running_segments += bucket.running_segments;
+        summary.failed_segments += bucket.failed_segments;
+        summary.unanalyzed_segments += bucket.unanalyzed_segments;
+        summary.host_present_segments += bucket.host_present_segments;
+        summary.host_present_seconds += bucket.host_present_seconds;
+    }
+    summary.buckets = buckets;
+    Ok(summary)
+}
+
 fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f32> {
     if left.is_empty() || left.len() != right.len() {
         return None;
@@ -522,4 +848,115 @@ fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f32> {
         return None;
     }
     Some((dot / denominator).clamp(-1.0, 1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp(seconds, 0).unwrap()
+    }
+
+    fn state(
+        segment_id: Uuid,
+        start: i64,
+        end: i64,
+        latest_status: Option<AnalysisStatus>,
+        latest_matched_faces: u32,
+    ) -> AnalysisSegmentState {
+        AnalysisSegmentState {
+            segment_id,
+            started_at: at(start),
+            ended_at: at(end),
+            latest_status,
+            latest_matched_faces,
+        }
+    }
+
+    #[test]
+    fn summary_buckets_host_present_evidence_and_clips_to_range() {
+        let from = at(1_900_000_000);
+        let to = at(1_900_007_200);
+        let states = vec![
+            state(
+                Uuid::now_v7(),
+                1_900_000_100,
+                1_900_000_110,
+                Some(AnalysisStatus::Completed),
+                1,
+            ),
+            state(
+                Uuid::now_v7(),
+                1_900_000_200,
+                1_900_000_205,
+                Some(AnalysisStatus::Completed),
+                0,
+            ),
+            state(Uuid::now_v7(), 1_900_000_300, 1_900_000_308, None, 0),
+            state(
+                Uuid::now_v7(),
+                1_900_000_400,
+                1_900_000_407,
+                Some(AnalysisStatus::Running),
+                0,
+            ),
+            state(
+                Uuid::now_v7(),
+                1_900_000_500,
+                1_900_000_508,
+                Some(AnalysisStatus::Failed),
+                0,
+            ),
+            state(
+                Uuid::now_v7(),
+                1_900_003_650,
+                1_900_003_660,
+                Some(AnalysisStatus::Completed),
+                2,
+            ),
+            state(
+                Uuid::now_v7(),
+                1_899_999_990,
+                1_900_000_005,
+                Some(AnalysisStatus::Completed),
+                1,
+            ),
+            state(
+                Uuid::now_v7(),
+                1_900_007_195,
+                1_900_007_300,
+                Some(AnalysisStatus::Completed),
+                1,
+            ),
+        ];
+        let summary = summarize_segment_states(Uuid::nil(), from, to, 3_600, &states).unwrap();
+        assert_eq!(summary.buckets.len(), 2);
+        assert_eq!(summary.total_segments, 8);
+        assert_eq!(summary.analyzed_segments, 5);
+        assert_eq!(summary.running_segments, 1);
+        assert_eq!(summary.failed_segments, 1);
+        assert_eq!(summary.unanalyzed_segments, 1);
+        assert_eq!(summary.host_present_segments, 4);
+        assert_eq!(summary.host_present_seconds, 30);
+        assert_eq!(summary.buckets[0].total_segments, 6);
+        assert_eq!(summary.buckets[0].analyzed_segments, 3);
+        assert_eq!(summary.buckets[0].host_present_segments, 2);
+        assert_eq!(summary.buckets[0].host_present_seconds, 15);
+        assert_eq!(summary.buckets[1].total_segments, 2);
+        assert_eq!(summary.buckets[1].host_present_segments, 2);
+        assert_eq!(summary.buckets[1].host_present_seconds, 15);
+    }
+
+    #[test]
+    fn summary_rejects_invalid_ranges_and_bucket_explosion() {
+        let from = at(1_900_000_000);
+        assert!(summary_bucket_count(from, from, 60).is_err());
+        assert!(summary_bucket_count(from, at(1_900_000_100), 0).is_err());
+        assert!(summary_bucket_count(from, at(1_900_001_001), 1).is_err());
+        assert_eq!(
+            summary_bucket_count(from, at(1_900_007_200), 3_600).unwrap(),
+            2
+        );
+    }
 }

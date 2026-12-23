@@ -5,6 +5,7 @@ use insight_application::events::{
     EventEnvelope, InboxClaim, InboxRepository, OutboxRepository, RECORDING_SEGMENT_READY_EVENT,
     RECORDING_SEGMENT_READY_SCHEMA_VERSION, RecordingSegmentReadyPayload, segment_ready_dedup_key,
 };
+use insight_application::operations::EventOperationsRepository;
 use insight_communal::persistence::{
     PostgresMonitoringRepository, PostgresOutboxRepository, PostgresRecordingRepository,
     PostgresRoomRepository,
@@ -300,6 +301,156 @@ async fn outbox_claim_lease_reschedule_and_inbox_dedup_round_trip() {
         .unwrap();
     sqlx::query("DELETE FROM insight_outbox WHERE id = $1")
         .bind(row_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[ignore = "requires INSIGHT_TEST_DATABASE_URL with Liquibase migrations applied"]
+#[tokio::test]
+async fn event_operations_queries_report_outbox_backlog_and_inbox_state() {
+    let pool = test_pool().await;
+    let repository = PostgresOutboxRepository::new(pool.clone());
+    let base = now(1_900_000_000);
+    let prefix = format!("ops-test-{}", Uuid::now_v7());
+    let before = repository.outbox_stats(base).await.unwrap();
+    let before_total = repository.count_outbox().await.unwrap();
+    let before_inbox = repository.inbox_stats().await.unwrap();
+    let before_inbox_total = repository.count_inbox().await.unwrap();
+
+    let ids: Vec<Uuid> = (0..4).map(|_| Uuid::now_v7()).collect();
+    let states = [
+        (
+            -1_i64,
+            1_i32,
+            None::<&str>,
+            None::<DateTime<Utc>>,
+            None::<&str>,
+            None::<DateTime<Utc>>,
+        ),
+        (600, 2, None, None, Some("waiting for backoff"), None),
+        (
+            -1,
+            3,
+            Some("relay-test"),
+            Some(base + chrono::Duration::seconds(600)),
+            None,
+            None,
+        ),
+        (
+            -2,
+            1,
+            None,
+            None,
+            None,
+            Some(base - chrono::Duration::seconds(1)),
+        ),
+    ];
+    for (
+        index,
+        (available_offset, attempts, claimed_by, claimed_until, last_error, published_at),
+    ) in states.into_iter().enumerate()
+    {
+        sqlx::query(
+            "INSERT INTO insight_outbox (id, message_id, dedup_key, event_type, schema_version, payload, occurred_at, available_at, attempts, claimed_by, claimed_until, last_error, published_at, created_at) VALUES ($1, $2, $3, 'test.event', 1, '{}', $4, $5, $6, $7, $8, $9, $10, $11)",
+        )
+        .bind(ids[index])
+        .bind(Uuid::now_v7())
+        .bind(format!("{prefix}-{index}"))
+        .bind(base)
+        .bind(base + chrono::Duration::seconds(available_offset))
+        .bind(attempts)
+        .bind(claimed_by)
+        .bind(claimed_until)
+        .bind(last_error)
+        .bind(published_at)
+        .bind(base + chrono::Duration::seconds(index as i64))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let stats = repository.outbox_stats(base).await.unwrap();
+    assert_eq!(stats.pending, before.pending + 1);
+    assert_eq!(stats.scheduled, before.scheduled + 1);
+    assert_eq!(stats.claimed, before.claimed + 1);
+    assert_eq!(stats.published, before.published + 1);
+    assert_eq!(repository.count_outbox().await.unwrap(), before_total + 4);
+
+    let listed = repository.list_outbox(1000, 0).await.unwrap();
+    let by_id = |id: Uuid| listed.iter().find(|row| row.id == id).unwrap();
+    let pending = by_id(ids[0]);
+    assert_eq!(pending.attempts, 1);
+    assert!(pending.claimed_by.is_none());
+    assert!(pending.published_at.is_none());
+    assert_eq!(pending.available_at, base - chrono::Duration::seconds(1));
+    let scheduled = by_id(ids[1]);
+    assert_eq!(scheduled.attempts, 2);
+    assert_eq!(scheduled.last_error.as_deref(), Some("waiting for backoff"));
+    assert_eq!(
+        scheduled.available_at,
+        base + chrono::Duration::seconds(600)
+    );
+    let claimed = by_id(ids[2]);
+    assert_eq!(claimed.claimed_by.as_deref(), Some("relay-test"));
+    assert_eq!(
+        claimed.claimed_until,
+        Some(base + chrono::Duration::seconds(600))
+    );
+    let published = by_id(ids[3]);
+    assert_eq!(
+        published.published_at,
+        Some(base - chrono::Duration::seconds(1))
+    );
+    assert_eq!(
+        repository.list_outbox(2, 1).await.unwrap(),
+        listed.iter().skip(1).take(2).cloned().collect::<Vec<_>>()
+    );
+
+    let consumer = format!("ops-test-{prefix}");
+    let claimed_message = Uuid::now_v7();
+    let completed_message = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO insight_consumer_inbox (consumer_name, message_id, claimed_at, completed_at) VALUES ($1, $2, $3, NULL), ($1, $4, $5, $6)",
+    )
+    .bind(&consumer)
+    .bind(claimed_message)
+    .bind(base)
+    .bind(completed_message)
+    .bind(base - chrono::Duration::seconds(5))
+    .bind(base)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let inbox_stats = repository.inbox_stats().await.unwrap();
+    assert_eq!(inbox_stats.in_progress, before_inbox.in_progress + 1);
+    assert_eq!(inbox_stats.completed, before_inbox.completed + 1);
+    assert_eq!(
+        repository.count_inbox().await.unwrap(),
+        before_inbox_total + 2
+    );
+    let inbox = repository.list_inbox(1000, 0).await.unwrap();
+    let ours: Vec<_> = inbox
+        .iter()
+        .filter(|record| record.consumer_name == consumer)
+        .collect();
+    assert_eq!(ours.len(), 2);
+    assert_eq!(ours[0].message_id, claimed_message);
+    assert!(ours[0].completed_at.is_none());
+    assert_eq!(ours[1].message_id, completed_message);
+    assert_eq!(ours[1].completed_at, Some(base));
+    assert_eq!(
+        repository.list_inbox(1, 1).await.unwrap(),
+        inbox.iter().skip(1).take(1).cloned().collect::<Vec<_>>()
+    );
+
+    sqlx::query("DELETE FROM insight_outbox WHERE dedup_key LIKE $1")
+        .bind(format!("{prefix}-%"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM insight_consumer_inbox WHERE consumer_name = $1")
+        .bind(&consumer)
         .execute(&pool)
         .await
         .unwrap();

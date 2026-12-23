@@ -1,9 +1,16 @@
 //! Transport request and response types.
 
 use chrono::{DateTime, Utc};
-use insight_application::analytics::VideoAnalysisDetail;
+use insight_application::analytics::{
+    AnalysisBackfillReport, AnalysisSummary, VideoAnalysisDetail,
+};
+use insight_application::operations::{
+    DeadLetterView, InboxRecord, InboxStats, OperationsPage, OutboxRecord, OutboxStats,
+    ReplayReport,
+};
 use insight_application::query::{CurrentMonitoringStatus, MonitoringPage};
 use insight_application::targets::RoomPage;
+use insight_domain::alert::{HostLiveAlert, HostLiveState};
 use insight_domain::analytics::{
     AnalysisDetection, HostFaceProfileMetadata, NormalizedBox, VideoAnalysis,
 };
@@ -486,10 +493,18 @@ pub struct RecordingSegmentResponse {
     pub started_at: DateTime<Utc>,
     /// Segment end timestamp.
     pub ended_at: DateTime<Utc>,
-    /// Upload state: `pending`, `ready`, or `failed`.
+    /// Lifecycle state: `pending`, `ready`, `failed`, `deleting`, or `deleted`.
     pub status: String,
     /// Last upload failure, if any.
     pub failure: Option<String>,
+    /// Number of retention deletion attempts started.
+    pub deletion_attempts: u32,
+    /// Last retention deletion failure, if any.
+    pub deletion_failure: Option<String>,
+    /// When retention first marked this segment for deletion.
+    pub deletion_started_at: Option<DateTime<Utc>>,
+    /// When retention finished deleting the stored object.
+    pub deleted_at: Option<DateTime<Utc>>,
     /// Total upload attempts made so far.
     pub attempts: u32,
     /// When the object became ready.
@@ -516,6 +531,10 @@ impl RecordingSegmentResponse {
             ended_at: segment.ended_at,
             status: segment.status.as_str().to_string(),
             failure: segment.failure,
+            deletion_attempts: segment.deletion_attempts,
+            deletion_failure: segment.deletion_failure,
+            deletion_started_at: segment.deletion_started_at,
+            deleted_at: segment.deleted_at,
             attempts: segment.attempts,
             uploaded_at: segment.uploaded_at,
             content_url,
@@ -804,4 +823,562 @@ pub struct ProblemDetails {
     pub code: String,
     /// Trace identifier for correlation with logs.
     pub trace_id: String,
+}
+
+/// Counts for outbox delivery state.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxStatsResponse {
+    /// Unpublished rows due and unclaimed.
+    pub pending: u64,
+    /// Unpublished rows waiting for their backoff time.
+    pub scheduled: u64,
+    /// Unpublished rows owned by an active claim lease.
+    pub claimed: u64,
+    /// Rows confirmed and marked published.
+    pub published: u64,
+}
+
+/// One outbox row shown to an operator.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxRecordResponse {
+    /// Outbox row identifier.
+    pub id: Uuid,
+    /// Envelope message identifier.
+    pub message_id: Uuid,
+    /// Domain idempotency key.
+    pub dedup_key: String,
+    /// Event type and routing key.
+    pub event_type: String,
+    /// Number of publish claims attempted.
+    pub attempts: u32,
+    /// Earliest time the row may be claimed.
+    pub available_at: DateTime<Utc>,
+    /// Current claim owner, if any.
+    pub claimed_by: Option<String>,
+    /// Current claim lease expiry, if any.
+    pub claimed_until: Option<DateTime<Utc>>,
+    /// Last publish or validation failure, if any.
+    pub last_error: Option<String>,
+    /// When a broker-confirmed row was marked published.
+    pub published_at: Option<DateTime<Utc>>,
+    /// When the row was created.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Outbox counts and one page of recent rows.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxOperationsResponse {
+    /// Current delivery-state counts.
+    pub counts: OutboxStatsResponse,
+    /// Recent outbox rows.
+    pub items: Vec<OutboxRecordResponse>,
+    /// Total number of outbox rows.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// Counts for inbox completion state.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxStatsResponse {
+    /// Claims not completed yet.
+    pub in_progress: u64,
+    /// Messages marked completed by a consumer.
+    pub completed: u64,
+}
+
+/// One consumer inbox row shown to an operator.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxRecordResponse {
+    /// Stable consumer name.
+    pub consumer_name: String,
+    /// Envelope message identifier.
+    pub message_id: Uuid,
+    /// When the current claim was taken.
+    pub claimed_at: DateTime<Utc>,
+    /// When processing completed, if it did.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+/// Inbox counts and one page of recent rows.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxOperationsResponse {
+    /// Current completion-state counts.
+    pub counts: InboxStatsResponse,
+    /// Recent inbox rows.
+    pub items: Vec<InboxRecordResponse>,
+    /// Total number of inbox rows.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// One dead-letter message returned for inspection.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadLetterResponse {
+    /// Envelope message id when the payload is a valid event envelope.
+    pub message_id: Option<Uuid>,
+    /// Envelope event type when the payload is a valid event envelope.
+    pub event_type: Option<String>,
+    /// Retry counter carried by dead-letter headers.
+    pub retry_count: u32,
+    /// Whether RabbitMQ marked the delivery as redelivered.
+    pub redelivered: bool,
+    /// Raw message payload for diagnosis.
+    pub payload: String,
+}
+
+/// Query parameters for dead-letter listing.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadLetterQuery {
+    /// Maximum number of dead letters to inspect; clamped to 1..=100.
+    pub limit: Option<u16>,
+}
+
+/// Bounded dead-letter list response.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeadLetterListResponse {
+    /// Inspected dead letters, still retained in the DLQ.
+    pub items: Vec<DeadLetterResponse>,
+    /// Number of items returned.
+    pub count: u32,
+}
+
+/// Request body for bounded dead-letter replay.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReplayDeadLettersRequest {
+    /// Maximum number of dead letters to process; clamped to 1..=100.
+    pub limit: Option<u16>,
+}
+
+/// Outcome counts of a dead-letter replay.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayDeadLettersResponse {
+    /// Dead letters confirmed back to the main exchange and acked.
+    pub replayed: u32,
+    /// Invalid dead letters left in place.
+    pub skipped: u32,
+}
+
+impl From<OutboxStats> for OutboxStatsResponse {
+    fn from(stats: OutboxStats) -> Self {
+        Self {
+            pending: stats.pending,
+            scheduled: stats.scheduled,
+            claimed: stats.claimed,
+            published: stats.published,
+        }
+    }
+}
+
+impl From<OutboxRecord> for OutboxRecordResponse {
+    fn from(record: OutboxRecord) -> Self {
+        Self {
+            id: record.id,
+            message_id: record.message_id,
+            dedup_key: record.dedup_key,
+            event_type: record.event_type,
+            attempts: record.attempts,
+            available_at: record.available_at,
+            claimed_by: record.claimed_by,
+            claimed_until: record.claimed_until,
+            last_error: record.last_error,
+            published_at: record.published_at,
+            created_at: record.created_at,
+        }
+    }
+}
+
+impl OutboxOperationsResponse {
+    /// Build a response from aggregate counts and one data page.
+    pub fn from_parts(stats: OutboxStats, data: OperationsPage<OutboxRecord>) -> Self {
+        Self {
+            counts: stats.into(),
+            items: data.items.into_iter().map(Into::into).collect(),
+            total: data.total,
+            page: data.page,
+            size: data.size,
+        }
+    }
+}
+
+impl From<InboxStats> for InboxStatsResponse {
+    fn from(stats: InboxStats) -> Self {
+        Self {
+            in_progress: stats.in_progress,
+            completed: stats.completed,
+        }
+    }
+}
+
+impl From<InboxRecord> for InboxRecordResponse {
+    fn from(record: InboxRecord) -> Self {
+        Self {
+            consumer_name: record.consumer_name,
+            message_id: record.message_id,
+            claimed_at: record.claimed_at,
+            completed_at: record.completed_at,
+        }
+    }
+}
+
+impl InboxOperationsResponse {
+    /// Build a response from aggregate counts and one data page.
+    pub fn from_parts(stats: InboxStats, data: OperationsPage<InboxRecord>) -> Self {
+        Self {
+            counts: stats.into(),
+            items: data.items.into_iter().map(Into::into).collect(),
+            total: data.total,
+            page: data.page,
+            size: data.size,
+        }
+    }
+}
+
+impl From<DeadLetterView> for DeadLetterResponse {
+    fn from(view: DeadLetterView) -> Self {
+        Self {
+            message_id: view.message_id,
+            event_type: view.event_type,
+            retry_count: view.retry_count,
+            redelivered: view.redelivered,
+            payload: view.payload,
+        }
+    }
+}
+
+impl From<ReplayReport> for ReplayDeadLettersResponse {
+    fn from(report: ReplayReport) -> Self {
+        Self {
+            replayed: report.replayed,
+            skipped: report.skipped,
+        }
+    }
+}
+
+/// Request body for bounded room analysis backfill.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisBackfillRequest {
+    /// Inclusive start of the segment time window.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the segment time window.
+    pub to: DateTime<Utc>,
+    /// Whether segments whose latest analysis failed should be retried.
+    #[serde(default)]
+    pub retry_failed: bool,
+    /// Maximum number of segments to analyze (default 20, maximum 100).
+    pub limit: Option<u32>,
+}
+
+/// One segment that failed during a backfill call.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisBackfillFailureResponse {
+    /// Recording segment identifier.
+    pub segment_id: Uuid,
+    /// Safe error summary without biometric values.
+    pub error: String,
+}
+
+/// Outcome of one bounded room analysis backfill call.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisBackfillResponse {
+    /// Room whose segments were backfilled.
+    pub room_id: Uuid,
+    /// Inclusive start of the requested time window.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the requested time window.
+    pub to: DateTime<Utc>,
+    /// Whether failed segments were eligible for retry.
+    pub retry_failed: bool,
+    /// Maximum number of selected segments.
+    pub limit: u32,
+    /// Number of candidate segments selected for this call.
+    pub selected: u32,
+    /// Number of analyses that completed.
+    pub completed: u32,
+    /// Number of analyses that failed during this call.
+    pub failed: u32,
+    /// Whether the candidate query filled the requested limit.
+    pub limit_reached: bool,
+    /// Failures in candidate order.
+    pub failures: Vec<AnalysisBackfillFailureResponse>,
+}
+
+impl From<AnalysisBackfillReport> for AnalysisBackfillResponse {
+    fn from(report: AnalysisBackfillReport) -> Self {
+        Self {
+            room_id: report.room_id,
+            from: report.from,
+            to: report.to,
+            retry_failed: report.retry_failed,
+            limit: report.limit,
+            selected: report.selected,
+            completed: report.completed,
+            failed: report.failed,
+            limit_reached: report.limit_reached,
+            failures: report
+                .failures
+                .into_iter()
+                .map(|failure| AnalysisBackfillFailureResponse {
+                    segment_id: failure.segment_id,
+                    error: failure.error,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Query parameters for a room time-range analysis summary.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSummaryQuery {
+    /// Inclusive start of the summary range (RFC 3339).
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the summary range (RFC 3339).
+    pub to: DateTime<Utc>,
+    /// Bucket width in seconds (default 3600).
+    pub bucket_secs: Option<u32>,
+}
+
+/// Aggregated latest-analysis state for one time bucket.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSummaryBucketResponse {
+    /// Bucket start time.
+    pub start: DateTime<Utc>,
+    /// Bucket end time.
+    pub end: DateTime<Utc>,
+    /// Ready segments whose clipped start falls in this bucket.
+    pub total_segments: u64,
+    /// Segments whose latest analysis completed.
+    pub analyzed_segments: u64,
+    /// Segments whose latest analysis is still running.
+    pub running_segments: u64,
+    /// Segments whose latest analysis failed.
+    pub failed_segments: u64,
+    /// Segments with no analysis run.
+    pub unanalyzed_segments: u64,
+    /// Completed segments with at least one host-face match.
+    pub host_present_segments: u64,
+    /// Clipped duration covered by host-present completed segments.
+    pub host_present_seconds: u64,
+}
+
+/// Time-range analysis summary used as host-live evidence.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSummaryResponse {
+    /// Room whose recording analyses were summarized.
+    pub room_id: Uuid,
+    /// Inclusive start of the summary range.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the summary range.
+    pub to: DateTime<Utc>,
+    /// Bucket width in seconds.
+    pub bucket_secs: u32,
+    /// Ready segments in the range.
+    pub total_segments: u64,
+    /// Segments whose latest analysis completed.
+    pub analyzed_segments: u64,
+    /// Segments whose latest analysis is still running.
+    pub running_segments: u64,
+    /// Segments whose latest analysis failed.
+    pub failed_segments: u64,
+    /// Segments with no analysis run.
+    pub unanalyzed_segments: u64,
+    /// Completed segments with at least one host-face match.
+    pub host_present_segments: u64,
+    /// Clipped duration covered by host-present completed segments.
+    pub host_present_seconds: u64,
+    /// Per-bucket aggregates in ascending time order.
+    pub buckets: Vec<AnalysisSummaryBucketResponse>,
+}
+
+impl From<AnalysisSummary> for AnalysisSummaryResponse {
+    fn from(summary: AnalysisSummary) -> Self {
+        Self {
+            room_id: summary.room_id,
+            from: summary.from,
+            to: summary.to,
+            bucket_secs: summary.bucket_secs,
+            total_segments: summary.total_segments,
+            analyzed_segments: summary.analyzed_segments,
+            running_segments: summary.running_segments,
+            failed_segments: summary.failed_segments,
+            unanalyzed_segments: summary.unanalyzed_segments,
+            host_present_segments: summary.host_present_segments,
+            host_present_seconds: summary.host_present_seconds,
+            buckets: summary
+                .buckets
+                .into_iter()
+                .map(|bucket| AnalysisSummaryBucketResponse {
+                    start: bucket.start,
+                    end: bucket.end,
+                    total_segments: bucket.total_segments,
+                    analyzed_segments: bucket.analyzed_segments,
+                    running_segments: bucket.running_segments,
+                    failed_segments: bucket.failed_segments,
+                    unanalyzed_segments: bucket.unanalyzed_segments,
+                    host_present_segments: bucket.host_present_segments,
+                    host_present_seconds: bucket.host_present_seconds,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// Current real-time host-live state for one room (flattened for nullable state).
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostLiveStatusResponse {
+    /// Room identifier.
+    pub room_id: Uuid,
+    /// Confirmed state: `unknown`, `host_present`, `host_absent`, or null before sampling.
+    pub state: Option<String>,
+    /// Live session the counters describe.
+    pub live_session_id: Option<Uuid>,
+    /// Consecutive successful samples with a host-face match.
+    pub consecutive_present: u32,
+    /// Consecutive successful samples without a host-face match.
+    pub consecutive_absent: u32,
+    /// Time of the most recent completed sample.
+    pub last_sample_at: Option<DateTime<Utc>>,
+    /// Person detections in the most recent sample.
+    pub last_person_detections: Option<u32>,
+    /// Host-matched faces in the most recent sample.
+    pub last_matched_faces: Option<u32>,
+    /// Most recent sampling error, if any.
+    pub last_error: Option<String>,
+    /// When the confirmed state last changed.
+    pub changed_at: Option<DateTime<Utc>>,
+    /// When the state row was last updated.
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl HostLiveStatusResponse {
+    /// Build a flattened response from an optional latest state row.
+    pub fn from_state(room_id: Uuid, state: Option<HostLiveState>) -> Self {
+        let Some(state) = state else {
+            return Self {
+                room_id,
+                state: None,
+                live_session_id: None,
+                consecutive_present: 0,
+                consecutive_absent: 0,
+                last_sample_at: None,
+                last_person_detections: None,
+                last_matched_faces: None,
+                last_error: None,
+                changed_at: None,
+                updated_at: None,
+            };
+        };
+        Self {
+            room_id,
+            state: Some(state.state.as_str().to_string()),
+            live_session_id: Some(state.live_session_id),
+            consecutive_present: state.consecutive_present,
+            consecutive_absent: state.consecutive_absent,
+            last_sample_at: state.last_sample_at,
+            last_person_detections: state.last_person_detections,
+            last_matched_faces: state.last_matched_faces,
+            last_error: state.last_error,
+            changed_at: state.changed_at,
+            updated_at: Some(state.updated_at),
+        }
+    }
+}
+
+/// One host-live transition alert and webhook delivery metadata.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostLiveAlertResponse {
+    /// Alert identifier.
+    pub id: Uuid,
+    /// Room whose stream produced the alert.
+    pub room_id: Uuid,
+    /// Live session in which the transition occurred.
+    pub live_session_id: Uuid,
+    /// Alert kind: `host_live_started` or `host_live_ended`.
+    pub kind: String,
+    /// When the transition was confirmed.
+    pub occurred_at: DateTime<Utc>,
+    /// Safe reason text without biometric data.
+    pub reason: String,
+    /// Person detections in the confirming sample.
+    pub person_detections: u32,
+    /// Host-matched faces in the confirming sample.
+    pub matched_faces: u32,
+    /// When a webhook delivery succeeded.
+    pub notified_at: Option<DateTime<Utc>>,
+    /// Number of webhook attempts made.
+    pub notification_attempts: u32,
+    /// Next eligible webhook attempt, if pending.
+    pub next_notification_at: Option<DateTime<Utc>>,
+    /// Last webhook failure text, if any.
+    pub last_notification_error: Option<String>,
+}
+
+impl From<HostLiveAlert> for HostLiveAlertResponse {
+    fn from(alert: HostLiveAlert) -> Self {
+        Self {
+            id: alert.id,
+            room_id: alert.room_id,
+            live_session_id: alert.live_session_id,
+            kind: alert.kind.as_str().to_string(),
+            occurred_at: alert.occurred_at,
+            reason: alert.reason,
+            person_detections: alert.person_detections,
+            matched_faces: alert.matched_faces,
+            notified_at: alert.notified_at,
+            notification_attempts: alert.notification_attempts,
+            next_notification_at: alert.next_notification_at,
+            last_notification_error: alert.last_notification_error,
+        }
+    }
+}
+
+/// One page of host-live alerts for a room, newest first.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostLiveAlertListResponse {
+    /// Alerts on this page, newest first.
+    pub items: Vec<HostLiveAlertResponse>,
+    /// Total alerts for the room.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<MonitoringPage<HostLiveAlert>> for HostLiveAlertListResponse {
+    fn from(page: MonitoringPage<HostLiveAlert>) -> Self {
+        Self {
+            items: page.items.into_iter().map(Into::into).collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
 }

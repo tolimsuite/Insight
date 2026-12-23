@@ -6,20 +6,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use insight_application::analytics::{VideoAnalysisOptions, VideoAnalysisService};
+use insight_application::alerts::{
+    AlertNotifier, HostLiveQueryService, HostLiveRepository, HostLiveRules, HostLiveService,
+};
+use insight_application::analytics::{
+    LiveFrameSourceFactory, VideoAnalysisOptions, VideoAnalysisService, VisionEngine,
+};
 use insight_application::coordination::LeaderLease;
 use insight_application::danmaku::{DanmakuHub, DanmakuService};
 use insight_application::monitoring::MonitoringService;
+use insight_application::operations::{DeadLetterOperations, EventOperationsService};
 use insight_application::query::{
     DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
 };
 use insight_application::recording::RecordingService;
+use insight_application::retention::{RecordingRetentionRepository, RetentionService};
 use insight_application::targets::RoomService;
-use insight_communal::analytics::{FfmpegFrameExtractor, OrtVisionEngine};
+use insight_communal::analytics::{FfmpegFrameExtractor, FfmpegLiveFrameSampler, OrtVisionEngine};
 use insight_communal::cache::RedisLeaderLease;
+use insight_communal::messaging::RabbitMqBroker;
+use insight_communal::notify::WebhookNotifier;
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
-    PostgresRecordingRepository, PostgresRoomRepository,
+    PostgresOutboxRepository, PostgresRecordingRepository, PostgresRoomRepository,
 };
 use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
 use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorage};
@@ -32,6 +41,7 @@ use insight_domain::ports::{
     RecordingReadRepository, RecordingRepository, RecordingStorage, RoomRepository,
 };
 use insight_scheduler::lease::run_leader_elected;
+use insight_scheduler::retention::run_retention_cleanup;
 use insight_scheduler::scheduler::MonitoringScheduler;
 use insight_shared::config::Settings;
 use insight_shared::telemetry;
@@ -117,7 +127,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let recording_store = Arc::new(PostgresRecordingRepository::new(pool.clone()));
     let recording_repository: Arc<dyn RecordingRepository> = recording_store.clone();
-    let recording_read_repository: Arc<dyn RecordingReadRepository> = recording_store;
+    let recording_read_repository: Arc<dyn RecordingReadRepository> = recording_store.clone();
     let recording_queries = Arc::new(RecordingQueryService::new(
         rooms.clone(),
         recording_read_repository.clone(),
@@ -126,19 +136,37 @@ async fn main() -> anyhow::Result<()> {
         spool_dir.clone(),
         settings.recording.upload_attempts,
     ));
+    let retention_repository: Arc<dyn RecordingRetentionRepository> = recording_store;
+    let retention = Arc::new(RetentionService::new(
+        retention_repository,
+        storage.clone(),
+        spool_dir.clone(),
+        settings.recording.retention_days,
+        100,
+    ));
+    let retention_scan_interval =
+        Duration::from_secs(settings.recording.retention_scan_interval_secs);
+    let mut realtime_vision: Option<Arc<dyn VisionEngine>> = None;
+    let mut realtime_host_faces: Option<Arc<dyn HostFaceRepository>> = None;
+    let mut realtime_repository: Option<Arc<dyn HostLiveRepository>> = None;
     let analytics = if settings.analytics.enabled {
         let analytics_spool = absolute_directory(&settings.analytics.spool_dir)
             .context("prepare analytics spool directory")?;
         let analytics_store = Arc::new(PostgresAnalyticsRepository::new(pool.clone()));
         let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
-        let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store;
+        let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store.clone();
+        let host_live_repository: Arc<dyn HostLiveRepository> = analytics_store;
         let frames = Arc::new(FfmpegFrameExtractor::new(
             PathBuf::from(&settings.analytics.ffmpeg_path),
             analytics_spool,
         ));
-        let vision = Arc::new(OrtVisionEngine::from_settings(&settings.analytics).map_err(
-            |error| anyhow::anyhow!("initialize offline video analytics models: {error}"),
-        )?);
+        let vision: Arc<dyn VisionEngine> = Arc::new(
+            OrtVisionEngine::from_settings(&settings.analytics)
+                .map_err(|error| anyhow::anyhow!("initialize video analytics models: {error}"))?,
+        );
+        realtime_vision = Some(vision.clone());
+        realtime_host_faces = Some(host_face_repository.clone());
+        realtime_repository = Some(host_live_repository);
         let options = VideoAnalysisOptions {
             frame_interval_secs: settings.analytics.frame_interval_secs,
             max_frames_per_segment: settings.analytics.max_frames_per_segment,
@@ -154,6 +182,55 @@ async fn main() -> anyhow::Result<()> {
             frames,
             vision,
             options,
+        )))
+    } else {
+        None
+    };
+    let host_live_queries = if settings.realtime.enabled {
+        Some(Arc::new(HostLiveQueryService::new(
+            rooms.clone(),
+            realtime_repository
+                .clone()
+                .context("initialize host-live query repository")?,
+        )))
+    } else {
+        None
+    };
+    let host_live = if settings.realtime.enabled {
+        let repository = realtime_repository.context("initialize host-live repository")?;
+        let vision = realtime_vision.context("initialize host-live vision engine")?;
+        let host_faces = realtime_host_faces.context("initialize host-live face repository")?;
+        let notifier: Option<Arc<dyn AlertNotifier>> =
+            if settings.realtime.webhook_url.trim().is_empty() {
+                None
+            } else {
+                Some(Arc::new(
+                    WebhookNotifier::new(
+                        settings.realtime.webhook_url.clone(),
+                        Duration::from_secs(settings.realtime.webhook_timeout_secs),
+                    )
+                    .context("initialize host-live webhook notifier")?,
+                ))
+            };
+        let frames: Arc<dyn LiveFrameSourceFactory> = Arc::new(FfmpegLiveFrameSampler::new(
+            PathBuf::from(&settings.analytics.ffmpeg_path),
+        ));
+        let rules = HostLiveRules {
+            sample_interval_secs: settings.realtime.sample_interval_secs,
+            present_confirmations: settings.realtime.present_confirmations,
+            absent_confirmations: settings.realtime.absent_confirmations,
+            notification_max_attempts: settings.realtime.notification_max_attempts,
+            face_similarity_threshold: settings.analytics.face_similarity_threshold,
+        };
+        tracing::info!("real-time host-live detection is enabled");
+        Some(Arc::new(HostLiveService::new(
+            stream_provider.clone(),
+            frames,
+            vision,
+            host_faces,
+            repository,
+            notifier,
+            rules,
         )))
     } else {
         None
@@ -177,6 +254,34 @@ async fn main() -> anyhow::Result<()> {
         recover_recording_segments(&recording_queries).await;
     }
 
+    let outbox_store = Arc::new(PostgresOutboxRepository::new(pool.clone()));
+    let dead_letter_operations: Option<Arc<dyn DeadLetterOperations>> = if settings
+        .messaging
+        .url
+        .trim()
+        .is_empty()
+    {
+        None
+    } else {
+        match RabbitMqBroker::connect(&settings.messaging.url).await {
+            Ok(broker) => match broker.into_event_operations().await {
+                Ok(operations) => Some(Arc::new(operations)),
+                Err(error) => {
+                    tracing::warn!(%error, "RabbitMQ unavailable; dead-letter operations are disabled");
+                    None
+                }
+            },
+            Err(error) => {
+                tracing::warn!(%error, "RabbitMQ unavailable; dead-letter operations are disabled");
+                None
+            }
+        }
+    };
+    let operations = Arc::new(EventOperationsService::new(
+        outbox_store,
+        dead_letter_operations,
+    ));
+
     let session_store = PostgresStore::new(pool.clone())
         .with_schema_name("public")
         .expect("static session schema name is valid")
@@ -191,6 +296,8 @@ async fn main() -> anyhow::Result<()> {
         auth,
         danmaku_hub,
         analytics,
+        host_live: host_live_queries,
+        operations: Some(operations),
     };
     let app = router(state).layer(session_manager_layer(session_store, &settings.session));
 
@@ -206,12 +313,25 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("live recording is enabled");
     }
     scheduler = scheduler.with_danmaku(danmaku.clone());
+    if let Some(host_live) = &host_live {
+        scheduler = scheduler.with_host_live(
+            host_live.clone(),
+            Duration::from_secs(settings.realtime.notification_scan_interval_secs),
+        );
+    }
     let cancellation = CancellationToken::new();
+    let mut retention_handle: Option<tokio::task::JoinHandle<()>> = None;
     let scheduler_handle = if !redis_lease_enabled {
         tracing::info!(
             "monitoring scheduler runs without a distributed lease (redis.url is empty)"
         );
-        tokio::spawn(scheduler.run(cancellation.child_token()))
+        let scheduler_handle = tokio::spawn(scheduler.run(cancellation.child_token()));
+        retention_handle = Some(tokio::spawn(run_retention_cleanup(
+            retention.clone(),
+            retention_scan_interval,
+            cancellation.child_token(),
+        )));
+        scheduler_handle
     } else {
         let lease: Arc<dyn LeaderLease> = Arc::new(
             RedisLeaderLease::connect(
@@ -224,6 +344,7 @@ async fn main() -> anyhow::Result<()> {
         );
         let scheduler_for_lease = scheduler.clone();
         let recovery_for_lease = recording_queries.clone();
+        let retention_for_lease = retention.clone();
         let recording_for_lease = recording.clone();
         let danmaku_for_lease = danmaku.clone();
         tracing::info!("monitoring scheduler runs under a Redis leader lease");
@@ -235,6 +356,7 @@ async fn main() -> anyhow::Result<()> {
             move |token| {
                 let scheduler = scheduler_for_lease.clone();
                 let recovery = recovery_for_lease.clone();
+                let retention = retention_for_lease.clone();
                 let recording = recording_for_lease.clone();
                 let danmaku = danmaku_for_lease.clone();
                 async move {
@@ -242,7 +364,11 @@ async fn main() -> anyhow::Result<()> {
                         return;
                     }
                     recover_recording_segments(&recovery).await;
-                    scheduler.run(token.child_token()).await;
+                    let work_token = token.child_token();
+                    tokio::join!(
+                        scheduler.run(work_token.clone()),
+                        run_retention_cleanup(retention, retention_scan_interval, work_token)
+                    );
                     if let Some(recording) = &recording {
                         recording.shutdown().await;
                     }
@@ -268,6 +394,12 @@ async fn main() -> anyhow::Result<()> {
         Ok(()) => {}
         Err(error) => {
             tracing::error!(%error, "monitoring scheduler task failed");
+        }
+    }
+    if let Some(handle) = retention_handle {
+        match handle.await {
+            Ok(()) => {}
+            Err(error) => tracing::error!(%error, "recording retention cleanup task failed"),
         }
     }
     if let Some(recording) = &recording {

@@ -28,6 +28,8 @@ pub struct Settings {
     pub storage: StorageSettings,
     /// Offline video-analysis model, sampling, and privacy settings.
     pub analytics: AnalyticsSettings,
+    /// Optional real-time host-live sampling rules and webhook settings.
+    pub realtime: RealtimeSettings,
     /// Optional Redis endpoint and distributed scheduler lease timings.
     pub redis: RedisSettings,
     /// RabbitMQ connection settings used by the outbox relay and worker.
@@ -236,6 +238,10 @@ pub struct RecordingSettings {
     pub segment_seconds: u32,
     /// Number of upload attempts for each finalized segment.
     pub upload_attempts: u32,
+    /// Days to retain finalized ready segments; zero keeps them forever.
+    pub retention_days: u32,
+    /// Interval between leader retention cleanup scans in seconds.
+    pub retention_scan_interval_secs: u64,
 }
 
 impl Default for RecordingSettings {
@@ -246,6 +252,8 @@ impl Default for RecordingSettings {
             spool_dir: PathBuf::from("data/recording-spool"),
             segment_seconds: 60,
             upload_attempts: 3,
+            retention_days: 0,
+            retention_scan_interval_secs: 3_600,
         }
     }
 }
@@ -488,6 +496,69 @@ impl Default for AnalyticsSettings {
     }
 }
 
+/// Real-time host-live sampling, confirmation, and webhook settings.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct RealtimeSettings {
+    /// Whether live streams are sampled to detect host presence.
+    pub enabled: bool,
+    /// Seconds between sampled frames per live room.
+    pub sample_interval_secs: u32,
+    /// Consecutive host-matched samples required to report host present.
+    pub present_confirmations: u32,
+    /// Consecutive misses required to report host absent.
+    pub absent_confirmations: u32,
+    /// Maximum webhook attempts per alert.
+    pub notification_max_attempts: u32,
+    /// Seconds between due webhook dispatch scans.
+    pub notification_scan_interval_secs: u64,
+    /// Optional generic JSON webhook URL; empty records alerts without delivery.
+    pub webhook_url: String,
+    /// Webhook request timeout in seconds.
+    pub webhook_timeout_secs: u64,
+}
+
+impl Default for RealtimeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            sample_interval_secs: 5,
+            present_confirmations: 2,
+            absent_confirmations: 2,
+            notification_max_attempts: 6,
+            notification_scan_interval_secs: 5,
+            webhook_url: String::new(),
+            webhook_timeout_secs: 5,
+        }
+    }
+}
+
+impl fmt::Debug for RealtimeSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RealtimeSettings")
+            .field("enabled", &self.enabled)
+            .field("sample_interval_secs", &self.sample_interval_secs)
+            .field("present_confirmations", &self.present_confirmations)
+            .field("absent_confirmations", &self.absent_confirmations)
+            .field("notification_max_attempts", &self.notification_max_attempts)
+            .field(
+                "notification_scan_interval_secs",
+                &self.notification_scan_interval_secs,
+            )
+            .field(
+                "webhook_url",
+                &if self.webhook_url.is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("webhook_timeout_secs", &self.webhook_timeout_secs)
+            .finish()
+    }
+}
+
 /// Errors returned while loading application settings.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -584,15 +655,66 @@ impl Settings {
                 "recording.upload_attempts must be between 1 and 10".to_string(),
             ));
         }
+        if self.recording.retention_scan_interval_secs == 0 {
+            return Err(SettingsError::Invalid(
+                "recording.retention_scan_interval_secs must be greater than zero".to_string(),
+            ));
+        }
         if self.analytics.enabled {
             validate_analytics_settings(&self.analytics)?;
         }
+        validate_realtime_settings(&self.realtime, self.analytics.enabled)?;
         validate_storage_settings(&self.storage)?;
         validate_redis_settings(&self.redis)?;
         validate_messaging_settings(&self.messaging)?;
         validate_worker_settings(&self.worker)?;
         Ok(())
     }
+}
+
+fn validate_realtime_settings(
+    settings: &RealtimeSettings,
+    analytics_enabled: bool,
+) -> Result<(), SettingsError> {
+    if !settings.enabled {
+        return Ok(());
+    }
+    if !analytics_enabled {
+        return Err(SettingsError::Invalid(
+            "realtime.enabled requires analytics.enabled".to_string(),
+        ));
+    }
+    if !(1..=3_600).contains(&settings.sample_interval_secs) {
+        return Err(SettingsError::Invalid(
+            "realtime.sample_interval_secs must be between 1 and 3600".to_string(),
+        ));
+    }
+    if !(1..=100).contains(&settings.present_confirmations)
+        || !(1..=100).contains(&settings.absent_confirmations)
+    {
+        return Err(SettingsError::Invalid(
+            "realtime confirmation counts must be between 1 and 100".to_string(),
+        ));
+    }
+    if !(1..=20).contains(&settings.notification_max_attempts) {
+        return Err(SettingsError::Invalid(
+            "realtime.notification_max_attempts must be between 1 and 20".to_string(),
+        ));
+    }
+    if settings.notification_scan_interval_secs == 0 || settings.webhook_timeout_secs == 0 {
+        return Err(SettingsError::Invalid(
+            "realtime notification timings must be greater than zero".to_string(),
+        ));
+    }
+    if !settings.webhook_url.trim().is_empty()
+        && !settings.webhook_url.starts_with("http://")
+        && !settings.webhook_url.starts_with("https://")
+    {
+        return Err(SettingsError::Invalid(
+            "realtime.webhook_url must use http:// or https://".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_storage_settings(settings: &StorageSettings) -> Result<(), SettingsError> {
@@ -786,6 +908,12 @@ mod tests {
     fn default_settings_bind_to_localhost() {
         let settings = Settings::default();
         assert_eq!(settings.http.bind.to_string(), "127.0.0.1:8080");
+        assert_eq!(settings.recording.retention_days, 0);
+        assert_eq!(settings.recording.retention_scan_interval_secs, 3_600);
+        assert!(!settings.realtime.enabled);
+        assert_eq!(settings.realtime.sample_interval_secs, 5);
+        assert_eq!(settings.realtime.present_confirmations, 2);
+        assert_eq!(settings.realtime.absent_confirmations, 2);
     }
 
     #[test]
@@ -819,6 +947,31 @@ mod tests {
         assert!(!debug.contains("storage-secret"));
         assert!(!debug.contains("redis-secret"));
         assert!(!debug.contains("rabbit-secret"));
+    }
+
+    #[test]
+    fn realtime_validation_requires_analytics_and_limits_confirmation_settings() {
+        let mut settings = RealtimeSettings::default();
+        assert!(validate_realtime_settings(&settings, false).is_ok());
+        settings.enabled = true;
+        assert!(validate_realtime_settings(&settings, false).is_err());
+        assert!(validate_realtime_settings(&settings, true).is_ok());
+        settings.sample_interval_secs = 0;
+        assert!(validate_realtime_settings(&settings, true).is_err());
+        settings.sample_interval_secs = 5;
+        settings.present_confirmations = 0;
+        assert!(validate_realtime_settings(&settings, true).is_err());
+        settings.present_confirmations = 2;
+        settings.notification_max_attempts = 21;
+        assert!(validate_realtime_settings(&settings, true).is_err());
+        settings.notification_max_attempts = 6;
+        settings.webhook_url = "ftp://example.invalid/hook".to_string();
+        assert!(validate_realtime_settings(&settings, true).is_err());
+        settings.webhook_url = "https://example.invalid/hook?token=webhook-secret".to_string();
+        assert!(validate_realtime_settings(&settings, true).is_ok());
+        let debug = format!("{settings:?}");
+        assert!(!debug.contains("webhook-secret"));
+        assert!(debug.contains("<redacted>"));
     }
 
     #[test]

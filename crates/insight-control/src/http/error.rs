@@ -6,7 +6,9 @@ use axum::Json;
 use axum::http::{HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use insight_application::alerts::HostLiveError;
 use insight_application::analytics::{AnalyticsError, VideoAnalysisError};
+use insight_application::operations::EventOperationsError;
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::RoomServiceError;
 use insight_domain::ports::RepositoryError;
@@ -96,6 +98,24 @@ impl ApiError {
                 "Configure the analytics models and enable analytics before using this endpoint."
                     .to_string(),
             ),
+        )
+    }
+
+    pub(crate) fn host_live_disabled() -> Self {
+        Self::client(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "HOST_LIVE_DISABLED",
+            "Real-time host-live detection is disabled",
+            Some("Enable analytics and realtime settings to inspect host-live state.".to_string()),
+        )
+    }
+
+    pub(crate) fn event_operations_unavailable() -> Self {
+        Self::client(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "EVENT_OPERATIONS_UNAVAILABLE",
+            "Event operations are unavailable",
+            Some("Event-delivery operations are not wired in this process.".to_string()),
         )
     }
 
@@ -253,6 +273,12 @@ impl From<RecordingQueryError> for ApiError {
                 "Recording segment is not ready",
                 Some("The segment has not been uploaded successfully yet.".to_string()),
             ),
+            RecordingQueryError::SegmentExpired => Self::client(
+                StatusCode::GONE,
+                "RECORDING_SEGMENT_EXPIRED",
+                "Recording segment expired",
+                Some("The segment exceeded its retention window and has been deleted.".to_string()),
+            ),
             RecordingQueryError::SegmentNotRetryable => Self::client(
                 StatusCode::CONFLICT,
                 "RECORDING_SEGMENT_NOT_RETRYABLE",
@@ -301,6 +327,12 @@ impl From<VideoAnalysisError> for ApiError {
                 "ANALYSIS_RUN_NOT_FOUND",
                 "Analysis run not found",
                 Some("The requested analysis run does not exist for this room.".to_string()),
+            ),
+            VideoAnalysisError::InvalidRange(message) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ANALYSIS_RANGE",
+                "Invalid analysis time range",
+                Some(message),
             ),
             VideoAnalysisError::HostFaceModelMismatch => Self::client(
                 StatusCode::CONFLICT,
@@ -418,4 +450,40 @@ pub(crate) fn context_from_parts(parts: &axum::http::request::Parts) -> RequestC
         .get::<RequestContext>()
         .cloned()
         .unwrap_or_else(|| RequestContext::new(parts.method.clone(), parts.uri.path().to_owned()))
+}
+
+impl From<EventOperationsError> for ApiError {
+    fn from(error: EventOperationsError) -> Self {
+        match error {
+            EventOperationsError::Repository(error) => from_repository(error),
+            EventOperationsError::BrokerUnavailable => Self::client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "EVENT_BROKER_UNAVAILABLE",
+                "Event broker is unavailable",
+                Some(
+                    "Configure messaging and start RabbitMQ to inspect or replay dead letters."
+                        .to_string(),
+                ),
+            ),
+            EventOperationsError::Broker(message) => {
+                let mut api = Self::client(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "EVENT_BROKER_UNAVAILABLE",
+                    "Event broker is unavailable",
+                    Some("The message broker could not complete the operation.".to_string()),
+                );
+                api.source = Some(Box::new(EventOperationsError::Broker(message)));
+                api
+            }
+        }
+    }
+}
+
+impl From<HostLiveError> for ApiError {
+    fn from(error: HostLiveError) -> Self {
+        match error {
+            HostLiveError::Room(error) => Self::from(error),
+            HostLiveError::Repository(error) => from_repository(error),
+        }
+    }
 }

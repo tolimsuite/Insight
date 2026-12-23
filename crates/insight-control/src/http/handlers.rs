@@ -12,19 +12,24 @@ use chrono::Utc;
 use tower_sessions::Session;
 use uuid::Uuid;
 
-use insight_application::analytics::VideoAnalysisError;
+use insight_application::analytics::{
+    AnalysisBackfillRequest as AnalysisBackfillParams, VideoAnalysisError,
+};
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceError};
 use insight_domain::room::MonitorRoomUpdate;
 
 use crate::auth::{Audience, AuthState, SessionIdentity};
 use crate::http::dto::{
-    AnalysisRunDetailResponse, AnalysisRunListResponse, CallbackQuery, CreateRoomRequest,
-    CurrentMonitoringResponse, CurrentUserResponse, DanmakuHistoryQuery,
-    DanmakuMessageListResponse, HealthResponse, HostFaceProfileResponse, ListRoomsQuery,
-    LiveSessionListResponse, ProblemDetails, RecordingRunListResponse,
-    RecordingSegmentListResponse, RecordingSegmentResponse, RoomListResponse, RoomResponse,
-    SnapshotListResponse, UpdateRoomRequest,
+    AnalysisBackfillRequest, AnalysisBackfillResponse, AnalysisRunDetailResponse,
+    AnalysisRunListResponse, AnalysisSummaryQuery, AnalysisSummaryResponse, CallbackQuery,
+    CreateRoomRequest, CurrentMonitoringResponse, CurrentUserResponse, DanmakuHistoryQuery,
+    DanmakuMessageListResponse, DeadLetterListResponse, DeadLetterQuery, DeadLetterResponse,
+    HealthResponse, HostFaceProfileResponse, HostLiveAlertListResponse, HostLiveStatusResponse,
+    InboxOperationsResponse, ListRoomsQuery, LiveSessionListResponse, OutboxOperationsResponse,
+    ProblemDetails, RecordingRunListResponse, RecordingSegmentListResponse,
+    RecordingSegmentResponse, ReplayDeadLettersRequest, ReplayDeadLettersResponse,
+    RoomListResponse, RoomResponse, SnapshotListResponse, UpdateRoomRequest,
 };
 use crate::http::error::{ApiError, RequestContext};
 use crate::http::extract::{ApiJson, ApiPath, ApiQuery};
@@ -964,4 +969,321 @@ pub async fn logout(Extension(context): Extension<RequestContext>, session: Sess
 /// Fallback handler for unknown API routes.
 pub async fn route_not_found(Extension(context): Extension<RequestContext>) -> Response {
     context.reject(ApiError::route_not_found())
+}
+
+/// Read outbox delivery-state counts and a page of recent rows.
+#[utoipa::path(
+    get,
+    path = "/operations/outbox",
+    tag = "operations",
+    params(ListRoomsQuery),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Outbox backlog and recent rows", body = OutboxOperationsResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Event operations unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn get_outbox_operations(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let Some(operations) = state.operations.as_ref() else {
+        return context.reject(ApiError::event_operations_unavailable());
+    };
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::bad_request(error.code(), error.to_string()));
+        }
+    };
+    let result = operations
+        .outbox(page, Utc::now())
+        .await
+        .map(|(stats, data)| {
+            Json(OutboxOperationsResponse::from_parts(stats, data)).into_response()
+        })
+        .map_err(ApiError::from);
+    context.finish(result)
+}
+
+/// Read inbox completion-state counts and a page of recent rows.
+#[utoipa::path(
+    get,
+    path = "/operations/inbox",
+    tag = "operations",
+    params(ListRoomsQuery),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Inbox state and recent rows", body = InboxOperationsResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Event operations unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn get_inbox_operations(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let Some(operations) = state.operations.as_ref() else {
+        return context.reject(ApiError::event_operations_unavailable());
+    };
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::bad_request(error.code(), error.to_string()));
+        }
+    };
+    let result = operations
+        .inbox(page)
+        .await
+        .map(|(stats, data)| Json(InboxOperationsResponse::from_parts(stats, data)).into_response())
+        .map_err(ApiError::from);
+    context.finish(result)
+}
+
+/// Inspect the bounded dead-letter tail without removing messages.
+#[utoipa::path(
+    get,
+    path = "/operations/dead-letters",
+    tag = "operations",
+    params(DeadLetterQuery),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Inspected dead letters retained in the DLQ", body = DeadLetterListResponse),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Event broker unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn list_dead_letters(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiQuery(query): ApiQuery<DeadLetterQuery>,
+) -> Response {
+    let Some(operations) = state.operations.as_ref() else {
+        return context.reject(ApiError::event_operations_unavailable());
+    };
+    let limit = dead_letter_limit(query.limit);
+    let result = operations
+        .dead_letters(limit)
+        .await
+        .map(|views| {
+            let items: Vec<DeadLetterResponse> = views.into_iter().map(Into::into).collect();
+            let count = items.len() as u32;
+            Json(DeadLetterListResponse { items, count }).into_response()
+        })
+        .map_err(ApiError::from);
+    context.finish(result)
+}
+
+/// Replay up to a bounded number of valid dead letters through confirmed publishing.
+#[utoipa::path(
+    post,
+    path = "/operations/dead-letters/replay",
+    tag = "operations",
+    request_body = ReplayDeadLettersRequest,
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Dead-letter replay result", body = ReplayDeadLettersResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Event broker unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn replay_dead_letters(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiJson(request): ApiJson<ReplayDeadLettersRequest>,
+) -> Response {
+    let Some(operations) = state.operations.as_ref() else {
+        return context.reject(ApiError::event_operations_unavailable());
+    };
+    let limit = dead_letter_limit(request.limit);
+    let result = operations
+        .replay_dead_letters(limit)
+        .await
+        .map(|report| Json(ReplayDeadLettersResponse::from(report)).into_response())
+        .map_err(ApiError::from);
+    context.finish(result)
+}
+
+fn dead_letter_limit(limit: Option<u16>) -> u16 {
+    limit.unwrap_or(20).clamp(1, 100)
+}
+
+/// Analyze up to a bounded number of ready segments for a room within a time range.
+#[utoipa::path(
+    post,
+    path = "/rooms/{id}/analysis-backfills",
+    tag = "analytics",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    request_body = AnalysisBackfillRequest,
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Bounded analysis backfill result", body = AnalysisBackfillResponse),
+        (status = 400, description = "Invalid time range or limit", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn backfill_room_analysis(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiJson(request): ApiJson<AnalysisBackfillRequest>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    let request = AnalysisBackfillParams {
+        from: request.from,
+        to: request.to,
+        retry_failed: request.retry_failed,
+        limit: request.limit.unwrap_or(20),
+    };
+    context.finish(
+        analytics
+            .backfill_room(id, request)
+            .await
+            .map(|report| Json(AnalysisBackfillResponse::from(report)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Aggregate latest analysis states into time buckets as host-live evidence.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/analysis-summary",
+    tag = "analytics",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        AnalysisSummaryQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Time-range analysis summary", body = AnalysisSummaryResponse),
+        (status = 400, description = "Invalid time range or bucket width", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn get_analysis_summary(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<AnalysisSummaryQuery>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    context.finish(
+        analytics
+            .summarize_room(id, query.from, query.to, query.bucket_secs.unwrap_or(3_600))
+            .await
+            .map(|summary| Json(AnalysisSummaryResponse::from(summary)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Read the latest real-time host-live state for a room.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/host-live",
+    tag = "host-live",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Latest host-live state", body = HostLiveStatusResponse),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Host-live detection is disabled", body = ProblemDetails)
+    )
+)]
+pub async fn get_host_live_status(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    let Some(host_live) = state.host_live.as_deref() else {
+        return context.reject(ApiError::host_live_disabled());
+    };
+    context.finish(
+        host_live
+            .current_state(id)
+            .await
+            .map(|state| Json(HostLiveStatusResponse::from_state(id, state)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// List host-live transition alerts for a room, newest first.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/host-live-alerts",
+    tag = "host-live",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ListRoomsQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of host-live alerts", body = HostLiveAlertListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Host-live detection is disabled", body = ProblemDetails)
+    )
+)]
+pub async fn list_host_live_alerts(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let Some(host_live) = state.host_live.as_deref() else {
+        return context.reject(ApiError::host_live_disabled());
+    };
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::bad_request(error.code(), error.to_string()));
+        }
+    };
+    context.finish(
+        host_live
+            .list_alerts(id, page)
+            .await
+            .map(|page| Json(HostLiveAlertListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
 }

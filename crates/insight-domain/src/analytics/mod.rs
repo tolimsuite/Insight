@@ -169,6 +169,21 @@ pub struct AnalysisDetection {
     pub matched: Option<bool>,
 }
 
+/// Latest analysis state for one ready recording segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalysisSegmentState {
+    /// Recording segment identifier.
+    pub segment_id: Uuid,
+    /// Segment start time.
+    pub started_at: DateTime<Utc>,
+    /// Segment end time.
+    pub ended_at: DateTime<Utc>,
+    /// Status of the most recent analysis run, when any.
+    pub latest_status: Option<AnalysisStatus>,
+    /// Host-matched face detections in the most recent run.
+    pub latest_matched_faces: u32,
+}
+
 /// A room host's reference face embedding and its model identity.
 #[derive(Clone, PartialEq)]
 pub struct HostFaceProfile {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd
+          http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/pro/liquibase-pro-4.3.xsd">
+    <changeSet id="0.6.0-recording-retention" author="Insight">
+        <addColumn tableName="insight_recording_segment">
+            <column name="deletion_attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="deletion_failure" type="TEXT"/>
+            <column name="deletion_started_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="deleted_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </addColumn>
+        <sql>ALTER TABLE insight_recording_segment DROP CONSTRAINT ck_insight_recording_segment_status;</sql>
+        <sql>ALTER TABLE insight_recording_segment ADD CONSTRAINT ck_insight_recording_segment_status CHECK (status IN ('pending', 'ready', 'failed', 'deleting', 'deleted'));</sql>
+        <sql>ALTER TABLE insight_recording_segment ADD CONSTRAINT ck_insight_recording_segment_deletion_attempts CHECK (deletion_attempts &gt;= 0);</sql>
+        <sql>CREATE INDEX idx_insight_recording_segment_retention_due ON insight_recording_segment (uploaded_at) WHERE status = 'ready';</sql>
+        <sql>CREATE INDEX idx_insight_recording_segment_deleting ON insight_recording_segment (deletion_started_at) WHERE status = 'deleting';</sql>
+        <sql>CREATE INDEX idx_insight_analysis_run_segment_status ON insight_analysis_run (segment_id, status);</sql>
+    </changeSet>
+</databaseChangeLog>

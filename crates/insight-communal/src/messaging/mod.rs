@@ -3,13 +3,16 @@
 use async_trait::async_trait;
 use futures_util::StreamExt;
 use insight_application::events::{
-    EventPublishError, EventPublisher, RECORDING_SEGMENT_READY_EVENT,
+    EventEnvelope, EventPublishError, EventPublisher, RECORDING_SEGMENT_READY_EVENT,
+};
+use insight_application::operations::{
+    DeadLetterOperations, DeadLetterView, EventOperationsError, ReplayReport,
 };
 use lapin::message::Delivery;
 use lapin::options::{
-    BasicAckOptions, BasicConsumeOptions, BasicNackOptions, BasicPublishOptions, BasicQosOptions,
-    BasicRejectOptions, ConfirmSelectOptions, ExchangeDeclareOptions, QueueBindOptions,
-    QueueDeclareOptions,
+    BasicAckOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions, BasicPublishOptions,
+    BasicQosOptions, BasicRejectOptions, ConfirmSelectOptions, ExchangeDeclareOptions,
+    QueueBindOptions, QueueDeclareOptions,
 };
 use lapin::types::{AMQPValue, FieldTable};
 use lapin::{
@@ -362,6 +365,151 @@ pub fn retry_delay_ms(next_retry_count: u32, base_ms: u64, max_ms: u64) -> u64 {
         .saturating_mul(multiplier)
         .min(u128::from(max_ms));
     u64::try_from(delay).unwrap_or(max_ms)
+}
+
+/// Confirmed admin operations over the dead-letter queue.
+pub struct RabbitMqEventOperations {
+    broker: RabbitMqBroker,
+    channel: Channel,
+}
+
+impl RabbitMqBroker {
+    /// Take ownership of the broker and open a separate channel for dead-letter operations.
+    pub async fn into_event_operations(self) -> Result<RabbitMqEventOperations, MessagingError> {
+        let channel = self.connection.create_channel().await?;
+        Ok(RabbitMqEventOperations {
+            broker: self,
+            channel,
+        })
+    }
+}
+
+fn dead_letter_view(delivery: &Delivery) -> DeadLetterView {
+    let envelope = serde_json::from_slice::<EventEnvelope>(&delivery.data).ok();
+    DeadLetterView {
+        message_id: envelope.as_ref().map(|envelope| envelope.message_id),
+        event_type: envelope.map(|envelope| envelope.event_type),
+        retry_count: retry_count(delivery),
+        redelivered: delivery.redelivered,
+        payload: String::from_utf8_lossy(&delivery.data).into_owned(),
+    }
+}
+
+#[async_trait]
+impl DeadLetterOperations for RabbitMqEventOperations {
+    async fn list_dead_letters(
+        &self,
+        limit: u16,
+    ) -> Result<Vec<DeadLetterView>, EventOperationsError> {
+        let mut deliveries = Vec::new();
+        for _ in 0..limit {
+            match self
+                .channel
+                .basic_get(
+                    ANALYTICS_DEAD_QUEUE.into(),
+                    BasicGetOptions { no_ack: false },
+                )
+                .await
+            {
+                Ok(Some(message)) => deliveries.push(message.delivery),
+                Ok(None) => break,
+                Err(error) => {
+                    for delivery in &deliveries {
+                        let _ = delivery
+                            .nack(BasicNackOptions {
+                                multiple: false,
+                                requeue: true,
+                            })
+                            .await;
+                    }
+                    return Err(EventOperationsError::Broker(error.to_string()));
+                }
+            }
+        }
+        let views = deliveries.iter().map(dead_letter_view).collect();
+        for delivery in &deliveries {
+            delivery
+                .nack(BasicNackOptions {
+                    multiple: false,
+                    requeue: true,
+                })
+                .await
+                .map_err(|error| EventOperationsError::Broker(error.to_string()))?;
+        }
+        Ok(views)
+    }
+
+    async fn replay_dead_letters(&self, limit: u16) -> Result<ReplayReport, EventOperationsError> {
+        let mut report = ReplayReport::default();
+        let mut skipped_deliveries = Vec::new();
+        for _ in 0..limit {
+            let message = match self
+                .channel
+                .basic_get(
+                    ANALYTICS_DEAD_QUEUE.into(),
+                    BasicGetOptions { no_ack: false },
+                )
+                .await
+            {
+                Ok(Some(message)) => message,
+                Ok(None) => break,
+                Err(error) => {
+                    requeue_skipped(&skipped_deliveries).await;
+                    return Err(EventOperationsError::Broker(error.to_string()));
+                }
+            };
+            let delivery = message.delivery;
+            let envelope = match serde_json::from_slice::<EventEnvelope>(&delivery.data) {
+                Ok(envelope) if !envelope.event_type.is_empty() => envelope,
+                _ => {
+                    skipped_deliveries.push(delivery);
+                    report.skipped += 1;
+                    continue;
+                }
+            };
+            if let Err(error) = self
+                .broker
+                .publisher()
+                .publish(&envelope.event_type, &delivery.data)
+                .await
+            {
+                let _ = delivery
+                    .nack(BasicNackOptions {
+                        multiple: false,
+                        requeue: true,
+                    })
+                    .await;
+                requeue_skipped(&skipped_deliveries).await;
+                return Err(EventOperationsError::Broker(error.to_string()));
+            }
+            if let Err(error) = delivery.ack(BasicAckOptions::default()).await {
+                requeue_skipped(&skipped_deliveries).await;
+                return Err(EventOperationsError::Broker(error.to_string()));
+            }
+            report.replayed += 1;
+        }
+        for delivery in &skipped_deliveries {
+            delivery
+                .nack(BasicNackOptions {
+                    multiple: false,
+                    requeue: true,
+                })
+                .await
+                .map_err(|error| EventOperationsError::Broker(error.to_string()))?;
+        }
+        Ok(report)
+    }
+}
+
+async fn requeue_skipped(deliveries: &[Delivery]) {
+    for delivery in deliveries {
+        let _ = delivery
+            .nack(BasicNackOptions {
+                multiple: false,
+                requeue: true,
+            })
+            .await;
+    }
 }
 
 #[cfg(test)]

@@ -88,6 +88,10 @@ pub enum RecordingSegmentStatus {
     Ready,
     /// All bounded upload attempts failed; the local file is retained.
     Failed,
+    /// Retention has marked the finalized object for deletion and a deletion attempt is owned or due.
+    Deleting,
+    /// The object and any local spool file were deleted; metadata remains as a tombstone.
+    Deleted,
 }
 
 impl RecordingSegmentStatus {
@@ -97,6 +101,8 @@ impl RecordingSegmentStatus {
             Self::Pending => "pending",
             Self::Ready => "ready",
             Self::Failed => "failed",
+            Self::Deleting => "deleting",
+            Self::Deleted => "deleted",
         }
     }
 }
@@ -132,6 +138,14 @@ pub struct RecordingSegment {
     pub attempts: u32,
     /// When the object became ready.
     pub uploaded_at: Option<DateTime<Utc>>,
+    /// Number of retention deletion attempts started.
+    pub deletion_attempts: u32,
+    /// Last retention deletion failure, retained until a retry succeeds.
+    pub deletion_failure: Option<String>,
+    /// When retention first marked this segment for deletion.
+    pub deletion_started_at: Option<DateTime<Utc>>,
+    /// When deletion completed and the metadata became a tombstone.
+    pub deleted_at: Option<DateTime<Utc>>,
 }
 
 impl RecordingSegment {
@@ -161,6 +175,10 @@ impl RecordingSegment {
             failure: None,
             attempts: 0,
             uploaded_at: None,
+            deletion_attempts: 0,
+            deletion_failure: None,
+            deletion_started_at: None,
+            deleted_at: None,
         }
     }
 }

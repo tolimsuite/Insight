@@ -119,6 +119,15 @@ impl RecordingStorage for OpenDalRecordingStorage {
             Err(error) => Err(RecordingStorageError::Unavailable(Box::new(error))),
         }
     }
+
+    async fn delete_bytes(&self, object_key: &str) -> Result<(), RecordingStorageError> {
+        validate_object_key(object_key)?;
+        match self.operator.delete(object_key).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == opendal::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(RecordingStorageError::Unavailable(Box::new(error))),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +153,21 @@ mod tests {
                 .unwrap(),
             None
         );
+        storage
+            .delete_bytes("recordings/test/segment.ts")
+            .await
+            .unwrap();
+        assert_eq!(
+            storage
+                .get_bytes("recordings/test/segment.ts")
+                .await
+                .unwrap(),
+            None
+        );
+        storage
+            .delete_bytes("recordings/test/segment.ts")
+            .await
+            .unwrap();
         assert!(storage.get_bytes("../escape").await.is_err());
         let _ = tokio::fs::remove_dir_all(root).await;
     }

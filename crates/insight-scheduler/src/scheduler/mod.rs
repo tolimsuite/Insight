@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use insight_application::alerts::HostLiveService;
 use insight_application::danmaku::DanmakuService;
 use insight_application::monitoring::{MonitoringOutcome, MonitoringService};
 use insight_application::recording::RecordingService;
@@ -25,6 +26,8 @@ pub struct MonitoringScheduler {
     max_concurrent_polls: usize,
     recording: Option<Arc<RecordingService>>,
     danmaku: Option<Arc<DanmakuService>>,
+    host_live: Option<Arc<HostLiveService>>,
+    host_live_notification_interval: Duration,
 }
 
 impl MonitoringScheduler {
@@ -44,6 +47,8 @@ impl MonitoringScheduler {
             max_concurrent_polls,
             recording: None,
             danmaku: None,
+            host_live: None,
+            host_live_notification_interval: Duration::from_secs(5),
         }
     }
 
@@ -59,8 +64,33 @@ impl MonitoringScheduler {
         self
     }
 
+    /// Attach real-time host-live sampling and webhook dispatch for live sessions.
+    pub fn with_host_live(
+        mut self,
+        host_live: Arc<HostLiveService>,
+        scan_interval: Duration,
+    ) -> Self {
+        self.host_live = Some(host_live);
+        self.host_live_notification_interval = scan_interval;
+        self
+    }
+
     /// Run until the cancellation token is triggered.
     pub async fn run(self, cancellation: CancellationToken) {
+        let notification_task = self.host_live.as_ref().map(|host_live| {
+            let host_live = Arc::clone(host_live);
+            let token = cancellation.clone();
+            let interval = self.host_live_notification_interval;
+            tokio::spawn(async move {
+                loop {
+                    host_live.dispatch_due_notifications(Utc::now()).await;
+                    tokio::select! {
+                        _ = token.cancelled() => break,
+                        _ = tokio::time::sleep(interval) => {}
+                    }
+                }
+            })
+        });
         let mut due: HashMap<Uuid, Instant> = HashMap::new();
         let mut tasks: JoinSet<()> = JoinSet::new();
         let semaphore = Arc::new(tokio::sync::Semaphore::new(self.max_concurrent_polls));
@@ -88,6 +118,7 @@ impl MonitoringScheduler {
                         let probe = self.probe.clone();
                         let recording = self.recording.clone();
                         let danmaku = self.danmaku.clone();
+                        let host_live = self.host_live.clone();
                         let semaphore = semaphore.clone();
                         let token = cancellation.clone();
                         tasks.spawn(async move {
@@ -120,6 +151,9 @@ impl MonitoringScheduler {
                                     if let Some(danmaku) = &danmaku {
                                         danmaku.ensure_collecting(&room, session_id).await;
                                     }
+                                    if let Some(host_live) = &host_live {
+                                        host_live.ensure_monitoring(&room, session_id).await;
+                                    }
                                     tracing::info!(
                                         room_id = %room.id,
                                         %session_id,
@@ -133,6 +167,9 @@ impl MonitoringScheduler {
                                     if let Some(danmaku) = &danmaku {
                                         danmaku.ensure_collecting(&room, session_id).await;
                                     }
+                                    if let Some(host_live) = &host_live {
+                                        host_live.ensure_monitoring(&room, session_id).await;
+                                    }
                                     tracing::debug!(room_id = %room.id, %session_id, "live session continued");
                                 }
                                 Ok(MonitoringOutcome::Ended { session_id }) => {
@@ -141,6 +178,9 @@ impl MonitoringScheduler {
                                     }
                                     if let Some(danmaku) = &danmaku {
                                         danmaku.stop_collecting(session_id).await;
+                                    }
+                                    if let Some(host_live) = &host_live {
+                                        host_live.session_ended(&room, session_id).await;
                                     }
                                     tracing::info!(
                                         room_id = %room.id,
@@ -188,6 +228,13 @@ impl MonitoringScheduler {
             {
                 tracing::error!(%error, "room monitoring task panicked");
             }
+        }
+        if let Some(host_live) = &self.host_live {
+            host_live.shutdown().await;
+        }
+        if let Some(notification_task) = notification_task {
+            notification_task.abort();
+            let _ = notification_task.await;
         }
         tracing::info!("monitoring scheduler stopped");
     }

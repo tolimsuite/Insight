@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
+use insight_application::alerts::HostLiveQueryService;
 use insight_application::analytics::VideoAnalysisService;
 use insight_application::danmaku::DanmakuHub;
+use insight_application::operations::EventOperationsService;
 use insight_application::query::{
     DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
 };
@@ -28,4 +30,8 @@ pub struct AppState {
     pub danmaku_hub: Arc<DanmakuHub>,
     /// Optional offline video-analysis use cases when models are configured.
     pub analytics: Option<Arc<VideoAnalysisService>>,
+    /// Optional real-time host-live status and alert queries.
+    pub host_live: Option<Arc<HostLiveQueryService>>,
+    /// Event-delivery inspection and dead-letter operations.
+    pub operations: Option<Arc<EventOperationsService>>,
 }
