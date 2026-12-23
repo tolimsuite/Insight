@@ -1,0 +1,37 @@
+{
+  "name": "@insight/api-client",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/entry/index.js",
+  "module": "./dist/entry/index.js",
+  "types": "./entry/index.ts",
+  "exports": {
+    ".": {
+      "types": "./entry/index.ts",
+      "import": "./dist/entry/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "gen": "rimraf --glob './src/**' && node ./scripts/normalize-openapi.mjs \"$(node ./scripts/openapi-document.mjs)\" ./.openapi.normalized.json && openapi-generator-cli generate -i ./.openapi.normalized.json -g typescript-axios -c ./.openapi_config.yaml -o ./src --type-mappings='set=Array' --global-property apiDocs=false,modelDocs=false && node ./scripts/clean-generated.mjs ./src && node ./scripts/generate-entry.mjs && rm -f ./.openapi.normalized.json",
+    "build": "tsc -p tsconfig.json && node ./scripts/fix-import-extensions.mjs ./dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rimraf ./dist"
+  },
+  "dependencies": {
+    "axios": "^1.22.0",
+    "qs": "^6.17.1"
+  },
+  "devDependencies": {
+    "@openapitools/openapi-generator-cli": "^2.44.0",
+    "@types/qs": "^6.15.1",
+    "rimraf": "^6.1.5",
+    "typescript": "~7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

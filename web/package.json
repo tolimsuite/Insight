@@ -1,0 +1,14 @@
+{
+  "name": "insight-web",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "openapi:generate": "bun run --filter @insight/api-client gen",
+    "build:api-client": "bun run --filter @insight/api-client build",
+    "typecheck": "bun run --workspaces --if-present typecheck",
+    "test": "bun run --workspaces --if-present test"
+  }
+}
