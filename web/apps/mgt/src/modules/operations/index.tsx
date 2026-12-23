@@ -8,10 +8,11 @@ import type {
 } from '@insight/api-client';
 import { formatDateTime, getApiErrorMessage } from '@insight/site-utils';
 import { PageContainer } from '@ant-design/pro-components';
-import { Alert, App, Button, Card, Col, Empty, Row, Skeleton, Statistic, Table, Tag, Typography } from 'antd';
+import { App, Button, Card, Col, Empty, Row, Skeleton, Statistic, Table, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 
+import { useErrorNotification } from '@/components/use-error-notification';
 import { apiClient } from '@/requests';
 
 export default function OperationsPage(): ReactElement {
@@ -46,6 +47,14 @@ export default function OperationsPage(): ReactElement {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useErrorNotification({
+    key: 'mgt-operations-error',
+    title: '部分运维数据加载失败',
+    error,
+    onRetry: () => void load(),
+    type: 'warning'
+  });
 
   const handleReplay = (): void => {
     modal.confirm({
@@ -98,17 +107,6 @@ export default function OperationsPage(): ReactElement {
         </Button>
       }
     >
-      {error && (
-        <Alert
-          showIcon
-          type="warning"
-          title="部分运维数据加载失败"
-          description={error}
-          style={{ marginBottom: 16 }}
-          action={<Button size="small" onClick={() => void load()}>重试</Button>}
-        />
-      )}
-
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} xl={6}><Card><Statistic title="Outbox 待发送" value={outboxCounts?.pending ?? 0} /></Card></Col>
         <Col xs={24} sm={12} xl={6}><Card><Statistic title="Outbox 已发布" value={outboxCounts?.published ?? 0} /></Card></Col>

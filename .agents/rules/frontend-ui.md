@@ -76,6 +76,9 @@ These rules apply to every frontend application and shared UI package in the rep
 
 - Use the shared notification API for transient messages. Do not build a custom toast, and do
   not use inline banners for transient errors.
+- Surface data-loading errors as global notifications, not inline `Alert` banners. Use stable
+  identifiers, severity-appropriate variants, an optional retry action, and clear the notice
+  when the data reload succeeds. Informational empty/disabled states may stay inline.
 - Use severity-appropriate variants and stable identifiers so repeated messages replace instead
   of stacking.
 

@@ -7,10 +7,12 @@ import {
 } from '@insight/site-utils';
 import type { RoomOverview } from '@insight/site-utils';
 import { PageContainer } from '@ant-design/pro-components';
-import { Alert, Button, Card, Col, Empty, Row, Skeleton, Statistic, Tag, Typography, theme } from 'antd';
+import { Button, Card, Col, Empty, Row, Skeleton, Statistic, Tag, Typography, theme } from 'antd';
 import { Link } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
+
+import { useErrorNotification } from '@/components/use-error-notification';
 
 function roomName(room: RoomOverview['room']): string {
   return room.displayName?.trim() || room.platformRoomId;
@@ -48,6 +50,13 @@ export default function DashboardPage(): ReactElement {
     return () => window.clearInterval(timer);
   }, [load]);
 
+  useErrorNotification({
+    key: 'mgt-dashboard-error',
+    title: '总览数据加载失败',
+    error,
+    onRetry: () => void load()
+  });
+
   const counts = useMemo(() => {
     const items = overviews ?? [];
     return {
@@ -76,20 +85,6 @@ export default function DashboardPage(): ReactElement {
         </Button>
       }
     >
-      {error && (
-        <Alert
-          showIcon
-          type="error"
-          title="总览数据加载失败"
-          description={error}
-          style={{ marginBottom: 16 }}
-          action={
-            <Button size="small" onClick={() => void load()}>
-              重试
-            </Button>
-          }
-        />
-      )}
       {overviews === undefined && loading ? (
         <Card>
           <Skeleton active paragraph={{ rows: 5 }} />

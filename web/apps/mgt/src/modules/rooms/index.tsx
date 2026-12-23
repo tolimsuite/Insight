@@ -2,12 +2,13 @@ import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { RoomListResponse, RoomResponse } from '@insight/api-client';
 import { formatDateTime, getApiErrorMessage } from '@insight/site-utils';
 import { PageContainer } from '@ant-design/pro-components';
-import { Alert, App, Button, Card, Empty, Input, Table, Tag, Typography } from 'antd';
+import { App, Button, Card, Empty, Input, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import { Link } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 
+import { useErrorNotification } from '@/components/use-error-notification';
 import { apiClient } from '@/requests';
 import { RoomFormModal } from './components/room-form-modal';
 import type { RoomFormValues } from './components/room-form-modal';
@@ -43,6 +44,13 @@ export default function RoomsPage(): ReactElement {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useErrorNotification({
+    key: 'mgt-rooms-error',
+    title: '直播间列表加载失败',
+    error,
+    onRetry: () => void load()
+  });
 
   const rooms = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -194,20 +202,6 @@ export default function RoomsPage(): ReactElement {
         </Button>
       }
     >
-      {error && (
-        <Alert
-          showIcon
-          type="error"
-          title="直播间列表加载失败"
-          description={error}
-          style={{ marginBottom: 16 }}
-          action={
-            <Button size="small" onClick={() => void load()}>
-              重试
-            </Button>
-          }
-        />
-      )}
       <Card>
         <div
           style={{
