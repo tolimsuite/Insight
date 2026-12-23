@@ -23,6 +23,10 @@ flows.
 - Admin endpoints require `user_type == "admin"`; user endpoints require an authenticated
   session. Enforce this centrally in `insight-control` middleware, not in individual handlers
   or by hiding UI.
+- Browser auth helpers live in `@insight/site-authentication`: `/auth/login/{audience}` URLs
+  for the BrainID OIDC flow, `/auth/me` session reads, and `/auth/logout` with the HttpOnly
+  `insight_session` cookie. Its `isAdmin` flag is a UI convenience only; never store a role
+  or token in local storage or treat client state as authorization.
 - There is no local password login, registration, password reset, or fallback role mechanism.
 - Logout revokes the server-side session; follow BrainID end-session when configured.
 

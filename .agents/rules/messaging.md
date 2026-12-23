@@ -33,3 +33,9 @@ These rules apply to RabbitMQ producers and consumers.
 - Declare exchanges, queues, bindings, retry and DLQ topology in one place; do not create
   ad-hoc queues from handlers.
 - Use one queue per consumer role; do not share a work queue between unrelated consumer types.
+- Admin-only operations endpoints may inspect delivery state: outbox/inbox summaries and pages
+  come from PostgreSQL; dead-letter inspection uses manual-ack `basic_get` and requeues every
+  inspected delivery so nothing is consumed. Bounded dead-letter replay republishes only valid
+  envelopes to the main exchange with publisher confirms, then acknowledges the DLQ delivery;
+  invalid payloads stay queued. Replay is the only direct-publish path outside the outbox relay.
+  Never log full DLQ payloads; the API exposes them only to authenticated admins.

@@ -53,6 +53,11 @@ code depends on a new or replacement choice. Versions were checked against crate
   and leaves still-failing files in place. The admin retry endpoint reuses that retry helper.
   Recording run/segment listings, single-range MPEG-TS playback via the storage reader, and
   room/session-filtered danmaku history are admin read APIs.
+  Global `recording.retention_days` (zero keeps forever) drives a leader-scoped periodic
+  cleanup. Expired ready segments are marked `deleting`, their object and deterministic spool
+  file are deleted idempotently (missing objects succeed), and metadata becomes `deleted`.
+  Failures record `deletion_failure` and stay due for retry; segments with a running analysis
+  are not claimed; playback of deleting/deleted segments is `410 RECORDING_SEGMENT_EXPIRED`.
 - Reliable delivery: marking a segment `Ready` inserts one `insight.recording.segment_ready`
   envelope into `insight_outbox` in the same PostgreSQL transaction. The standalone
   `insight-worker` claims due rows with `FOR UPDATE SKIP LOCKED`, publishes to the durable topic
@@ -88,6 +93,58 @@ code depends on a new or replacement choice. Versions were checked against crate
   those arrays to OpenAPI 3.0 `nullable: true` and writes the contract as 3.0.1 before
   validation; keep that conversion in the docs crate.
 
+## Web API client
+
+- `web/` is a Bun 1.5.0 workspace; `web/packages/api-client` is the private
+  `@insight/api-client` package. It is not a frontend UI.
+- Generation: `@openapitools/openapi-generator-cli` 2.44.1 pinned to generator 7.28.0 in
+  `openapitools.json`, using `typescript-axios`. Configuration is `supportsES6`,
+  `useSingleRequestParameter`, `withSeparateModelsAndApi`, `apiPackage: api`,
+  `modelPackage: models`, `--type-mappings=set=Array`, and no API/model docs.
+- Input is the committed `api-docs/openapi/v3_0/apis_api_<workspace-version>.json`; the
+  script reads the root `VERSIONS` file and rejects a value that differs from
+  `[workspace.package].version` in `Cargo.toml`. Normalize path-level parameters and all-`$ref`
+  `oneOf` request bodies before generating.
+- Generated `src/` and `entry/api-client.ts` are committed; never edit them by hand. Change a
+  generator script or the contract and run `bun run openapi:generate` from `web/`. The generated
+  entry derives `apiBasePath` from the contract paths, creates one API class per tag, and
+  exports `apiClient`, `createApiClient`, `createInsightAxiosInstance`, and `apiBasePath`.
+  The Axios instance uses a 30 second timeout, `withCredentials` true by default, and `qs`
+  repeat-array query serialization. Insight uses the HttpOnly `insight_session` cookie; no
+  browser token or CSRF header is part of this client.
+- Runtime dependencies: axios 1.23.0 and qs 6.17.2. Tooling: TypeScript 7.1.2,
+  @openapitools/openapi-generator-cli 2.44.1 (OpenAPI Generator 7.28.0), Vitest 5.1.2,
+  rimraf 6.1.6, @types/qs 6.15.1. The manifest ranges live in
+  `web/packages/api-client/package.json`; exact resolutions are locked in `web/bun.lock`.
+- From `web/`: `bun install --frozen-lockfile`, `bun run typecheck`, `bun run test`,
+  `bun run build:api-client`, `bun run openapi:generate`. `dist/` is build output and is
+  ignored.
+- The generated client covers the HTTP contract only. The `/rooms/{id}/danmaku` WebSocket
+  must be connected with the browser WebSocket API; the binary recording content response has
+  no response schema in the contract and remains untyped at the generated method boundary.
+
+## Web site authentication
+
+- `web/packages/site-authentication` (`@insight/site-authentication`) is the source-only
+  browser authentication package; it exports core helpers from `.` and React bindings from
+  `./react`. It is not a frontend UI application.
+- It adapts Insight's BrainID OIDC flow only: login URLs are
+  `${apiBasePath}/auth/login/{audience}` for the `user` or `admin` audience. Session state is
+  the server-side HttpOnly `insight_session` cookie. There is no local password, public-secret
+  or encrypted-password login path.
+- `AuthService` reads `/auth/me`, builds login URLs and posts `/auth/logout` (a 401 logout is
+  treated as an already-ended session). `installUnauthorizedHandler` calls the configured
+  401/403 handlers and ignores `/auth/*` URLs by default.
+- `AuthProvider` bootstraps the session, exposes `currentUser`, `isAuthenticated`, `isAdmin`,
+  `loading`, `sessionError`, `refresh`, `logout`, and `loginUrl`, checks the session every 25
+  seconds by default while visible, and calls `onSessionExpired` after an unauthorized periodic
+  check. `isAdmin` is only a UI convenience from the server-provided `userType`; authorization
+  stays server-side.
+- React 19.3.1 / react-dom 19.3.1 are dev dependencies and React is a `^19.0.0` peer.
+  Testing uses @testing-library/react 16.3.3, jsdom 31.3.0, @types/react 19.3.4,
+  @types/react-dom 19.3.0, and Vitest. The package depends on the workspace
+  `@insight/api-client` and axios; exact resolutions are locked in `web/bun.lock`.
+
 ## Video analytics
 
 - Inference: `ort` 2.0.0-rc.15 (pinned, ONNX Runtime). Do not add a Python sidecar or OpenCV
@@ -99,6 +156,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   the Tokio worker pool.
 - Model artifacts are pinned by name, version and hash and license-checked. See
   `.agents/rules/vision.md` for the recording and biometric-data rules.
+- The purpose of person detection and host-face matching is to determine whether the host is
+  live. Host-face matches plus person detections are evidence of host presence; do not treat
+  arbitrary person/face counts as host presence or as generic face recognition.
 - First offline analytics slice: opt-in and admin-triggered for ready stored segments only.
   FFmpeg samples at a configured interval up to a configured frame cap. The adapter targets
   YOLOX-nano (416 square, class-0 person), SCRFD-2.5g-bnkps (640, score/bbox/kps outputs),
@@ -108,6 +168,26 @@ code depends on a new or replacement choice. Versions were checked against crate
   config entries hash-verified at startup, never fetched at runtime or committed to the repo.
   Runs and detections live in the 0.4.0 tables; embeddings are stored only for the host
   reference and are never returned by APIs or logs.
+- Analysis backfill is admin-only and synchronous per bounded call: `POST
+  /rooms/{id}/analysis-backfills` takes `from`, `to`, optional `retryFailed` and a limit
+  defaulting to 20 (1..=100). Candidates are ready segments overlapping the range with no
+  completed or running latest analysis: unanalyzed segments are always eligible, latest-failed
+  only when `retryFailed` is true; each successful call adds a new analysis run, and failures
+  are reported with segment id for a later retry. `GET /rooms/{id}/analysis-summary` takes
+  required RFC 3339 `from`/`to` and optional `bucketSecs` (default 3600, at most 1000 buckets),
+  groups the latest run per ready segment by clipped start time, and reports counts plus
+  `hostPresentSegments`/`hostPresentSeconds` only for completed runs with host-face matches.
+- Real-time host-live detection (`realtime.enabled`, requires analytics): the scheduler leader
+  starts one per-live-session task that resolves the stream URL and runs FFmpeg MJPEG sampling
+  over stdout every `sample_interval_secs`; frames are decoded and analyzed on blocking threads.
+  `host_present` requires `present_confirmations` consecutive samples with at least one
+  host-face match; `host_absent` requires `absent_confirmations` consecutive misses. Person
+  detections are recorded as evidence, not used as a generic trigger; initial absence emits no
+  alert, and live session end emits `host_live_ended` only when the state was present. State and
+  alerts are in `insight_host_live_state` / `insight_host_live_alert`; admin reads are
+  `GET /rooms/{id}/host-live` and `/rooms/{id}/host-live-alerts`. Generic JSON webhooks POST to
+  `realtime.webhook_url` (bounded attempts/timeout, no redirects, URL never logged); without a
+  URL alerts are stored but not delivered.
 
 ## Data and migrations
 
@@ -131,7 +211,13 @@ code depends on a new or replacement choice. Versions were checked against crate
     hash and update time). Migration 0.5.0 adds `insight_outbox` (unique `message_id` and
     `dedup_key`, payload/envelope, attempts, claim lease and publish state) and
     `insight_consumer_inbox` (composite `(consumer_name, message_id)` primary key with
-    claimed/completed timestamps).
+    claimed/completed timestamps). Migration 0.6.0 adds segment deletion state and retry
+    metadata (`deletion_attempts`, `deletion_failure`, `deletion_started_at`, `deleted_at`),
+    extends the segment status check to `deleting`/`deleted`, and indexes retention and
+    active-analysis lookups. Migration 0.7.0 adds `insight_host_live_state` (one current state
+    row per room with live session, confirmation counters, last evidence, and last error) and
+    `insight_host_live_alert` (transition kind, reason, evidence counts, and webhook delivery
+    timestamps/attempts).
 
 ## Supporting infrastructure
 
@@ -147,6 +233,10 @@ code depends on a new or replacement choice. Versions were checked against crate
   publisher confirms; consumers use manual acknowledgements and bounded prefetch. Events come
   from the transactional outbox; the worker claims due rows with `SKIP LOCKED` and reschedules
   failures with capped exponential backoff. See `.agents/rules/messaging.md`.
+  Admin operations read outbox/inbox counts and pages from PostgreSQL and inspect or replay
+  the bounded dead-letter queue via manual-ack `basic_get` (inspection requeues; replay confirms
+  publish then acks valid envelopes and leaves invalid payloads queued). DLQ operations are
+  wired only when `messaging.url` is configured; outbox/inbox reads remain available.
 - Object storage: Apache OpenDAL 0.60.0 (`services-fs`, `services-oss`, `services-cos`,
   `services-s3`, `reqsign-rustcrypto`, reqwest HTTP transport, Tokio executor) for recording
   segments and large blobs. Approved providers: Alibaba Cloud OSS, Tencent Cloud COS, and Qiniu

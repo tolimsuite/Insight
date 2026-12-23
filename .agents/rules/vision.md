@@ -27,6 +27,19 @@ streamer recognition.
 - Person detection uses a YOLO-family ONNX model (COCO person class or a fine-tuned host model).
 - Face detection uses an SCRFD-family ONNX model. Face identity uses an ArcFace/AdaFace-family
   embedding model compared with the room host's reference embedding at a configurable threshold.
+- Person detection and host-face matching exist to determine whether the host is live. Treat
+  person detections plus matches against that room's enrolled host face as evidence of host
+  presence; do not treat arbitrary faces or person counts as host-presence confirmation.
+- Backfill retries only segments whose latest analysis failed (plus never-analyzed segments)
+  and never replaces old runs; time-range summaries must count `hostPresent*` only from the
+  latest completed analysis with at least one match to that room's host face. A failed or
+  running analysis is not host-present evidence.
+- Real-time sampling uses the same host-face reference and threshold as offline analysis and
+  must not scan/store biometric embeddings or raw crops in alerts. A host is confirmed only by
+  consecutive host-face matches; absence requires consecutive misses. Sampler/inference errors
+  set `last_error` and do not count as absence or emit alerts. A live-session end is confirmed
+  absence (ended alert only if present); process shutdown or leader loss stops tasks without
+  emitting `host_live_ended`. Webhooks carry only ids, timestamps, reason, and aggregate counts.
 - Sampling rate, confidence thresholds and similarity thresholds are configuration; do not
   hard-code them and do not run inference on every frame by default.
 - Run inference on dedicated blocking threads or `spawn_blocking`; never block the Tokio async

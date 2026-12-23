@@ -6,15 +6,17 @@ These instructions apply to the entire repository.
 
 ## Project
 
-- Insight is a live room monitoring system. The backend is written in Rust.
-- The repository is backend-only for now. Do not add a frontend, deployment stack,
-  documentation, or extra service processes without explicit user approval.
+- Insight is a live room monitoring system. The backend is written in Rust. `web/` is a
+  Bun workspace for the generated API client; there is no frontend UI yet. Do not add a
+  frontend, deployment stack, documentation, or extra service processes without explicit user
+  approval.
 - The project is in its skeleton stage. Existing crates and module placeholders record
   intended boundaries; they are not completed functionality. Do not assume behavior that
   has not been implemented.
 - When a structural decision is made, record it here and keep the rules aligned.
 - The workspace version is defined once in the root `Cargo.toml` (`[workspace.package]`);
-  member crates inherit it. Do not hardcode versions elsewhere.
+  member crates inherit it. The root `VERSIONS` file mirrors that value for the web tools and
+  must match it. Do not hardcode versions elsewhere.
 
 ## Product scope
 
@@ -41,6 +43,8 @@ These instructions apply to the entire repository.
 | `crates/insight-api-docs` | OpenAPI contract generation and validation. |
 | `apps/insight-apps` | Main entry point. |
 | `apps/insight-worker` | Standalone worker entry point. |
+| `web/packages/api-client` | Generated TypeScript API client (`@insight/api-client`) for the committed OpenAPI contract. |
+| `web/packages/site-authentication` | Browser OIDC session service and React `AuthProvider` for Insight authentication. |
 
 ## Dependency direction
 
@@ -68,6 +72,19 @@ These instructions apply to the entire repository.
 - OpenAPI contracts are generated from utoipa annotations by the dedicated
   `insight-api-docs` crate and committed under `api-docs/openapi/v3_0/`. The docs crate
   normalizes utoipa's 3.1 output to the committed 3.0.1 contract. See `.agents/rules/api-docs.md`.
+- `web/` is a Bun workspace. `web/packages/api-client` (`@insight/api-client`) is generated
+  from the committed OpenAPI contract with `openapi-generator-cli`'s `typescript-axios`
+  generator. Generated `src/` and `entry/api-client.ts` are committed and must not be
+  hand-edited; change the generation scripts or the contract and run
+  `bun run openapi:generate` from `web/`. The generator reads the root `VERSIONS` file,
+  which must match the `Cargo.toml` workspace version. The entry exports `apiBasePath`, `apiClient`, `createApiClient` and
+  `createInsightAxiosInstance`; its Axios instance sends session cookies by default. See
+  `.agents/rules/tech-stack.md`.
+- `web/packages/site-authentication` (`@insight/site-authentication`) is the browser session
+  package for the BrainID OIDC flow: `AuthService` reads `/auth/me`, builds
+  `/auth/login/{audience}` URLs and posts `/auth/logout`; its `./react` entry exports
+  `AuthProvider`/`useAuth` with session refresh, expiry handling and an `isAdmin` convenience.
+  It relies on the `insight_session` cookie and implements no local password login.
 - Room management is admin-only and lives under `/rooms`. OIDC login starts at
   `/auth/login/{audience}`; callbacks land at `/auth/callback/{audience}` and the protected
   `/auth/me` and `/auth/logout` routes use the session. Authentication and admin checks are
@@ -90,6 +107,13 @@ These instructions apply to the entire repository.
   danmaku history is at `/rooms/{id}/danmaku/messages`, optionally filtered by `liveSessionId`.
   Startup retries pending/failed segments from their deterministic spool path and retains spool
   files that still fail. See `.agents/rules/tech-stack.md`.
+- Recording retention uses global `recording.retention_days` (zero keeps segments forever).
+  The leader cleanup loop marks expired ready segments `deleting`, deletes the object
+  idempotently (a missing object succeeds), removes the deterministic spool file, then marks
+  metadata `deleted`; failures remain retryable with `deletion_failure` recorded. Segments
+  with a running analysis are not claimed, and analysis insertion locks the segment and
+  requires `ready`. Playback of `deleting`/`deleted` segments returns
+  `410 RECORDING_SEGMENT_EXPIRED`, not a storage error.
 - Reliable event delivery uses migration 0.5.0 tables `insight_outbox` and
   `insight_consumer_inbox`. Marking a recording segment ready writes its
   `insight.recording.segment_ready` envelope to the outbox in the same PostgreSQL transaction.
@@ -98,11 +122,21 @@ These instructions apply to the entire repository.
   through per-message TTL queues, and dead-letters invalid or exhausted deliveries. Inbox claims
   keyed by `(consumer_name, message_id)` make analytics handling idempotent; an unexpired
   in-progress claim is deferred for a delayed recheck rather than acknowledged as a duplicate.
+- Admins inspect delivery operations at `/operations/outbox` (pending/scheduled/claimed/
+  published counts and a paged row list), `/operations/inbox` (in-progress/completed counts
+  and a paged list), and `/operations/dead-letters` (bounded, non-destructive DLQ inspection).
+  `POST /operations/dead-letters/replay` republishes valid envelopes to the main exchange with
+  publisher confirms, acknowledges those DLQ deliveries, leaves invalid payloads queued, and
+  resets the retry budget. Limits are clamped to 1..=100. Without a configured or reachable
+  broker the DLQ endpoints return `503 EVENT_BROKER_UNAVAILABLE`; outbox and inbox reads still
+  work from PostgreSQL.
 - When `redis.url` is configured, `insight-apps` runs the monitoring scheduler behind a
   renewable Redis leader lease (`SET NX PX`, token-checked Lua renew/release, periodic renewal,
   cancel-and-release on shutdown). Only the leader runs startup pending-segment recovery,
-  monitoring, recording, and danmaku collection; losing the lease stops active recording and
-  danmaku tasks before the token is released. An empty URL keeps the single-process scheduler
+  monitoring, recording, danmaku collection, real-time host-live sampling, and webhook
+  dispatch; losing the lease stops active recording, danmaku, and host-live tasks plus retention
+  cleanup before the token is released. An empty URL keeps the
+  single-process scheduler
   path. Worker replicas coordinate through `SKIP LOCKED` outbox claims and manual-ack queue
   deliveries.
 - All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
@@ -116,11 +150,33 @@ These instructions apply to the entire repository.
   host profile at a configured threshold, and stores run/detection rows with model name and
   version. Admins list/read runs at `/rooms/{id}/analysis-runs` and manage the host reference
   at `/rooms/{id}/host-face` (`GET`/`PUT` raw JPEG or PNG/`DELETE`). Embeddings are never
-  returned or logged and raw face crops are not stored. There is no live-stream sampling path
-  yet; automatic analysis is limited to finalized recorded segments delivered by the worker.
+  returned or logged and raw face crops are not stored. Automatic offline analysis is limited
+  to finalized recorded segments delivered by the worker; real-time sampling is the separate
+  opt-in host-live path below.
+  Admins can backfill up to 100 eligible ready segments of one room in a time range at
+  `POST /rooms/{id}/analysis-backfills` (optionally retrying latest-failed segments) and read
+  time-bucket summaries at `GET /rooms/{id}/analysis-summary`. Summaries use the latest
+  analysis per segment; `hostPresent` fields require a completed run with at least one
+  host-face match, not merely any person or face.
+  The product purpose is detecting whether the host is live: person detections and matches
+  against the enrolled room host face are evidence of host presence, not generic face
+  recognition or arbitrary people counting.
   Model files are local configured artifacts pinned by SHA-256; analytics is
   disabled by default. Do not add a Python sidecar or OpenCV C++ bindings in v0.
-- There is no frontend in this repository, no deployment stack, and no CI workflow yet.
+- Real-time host-live detection is opt-in through `realtime.enabled` (requires
+  `analytics.enabled`, pinned models, and a room host-face enrollment). The scheduler leader
+  starts one sampling task per live session, runs FFmpeg MJPEG sampling every
+  `sample_interval_secs`, analyzes on blocking threads, and confirms `host_present` after
+  `present_confirmations` consecutive host-face-matched samples or `host_absent` after
+  `absent_confirmations` misses. Only a completed sample with a host-face match counts as
+  present; person counts are evidence, not a generic face/person-count trigger. Initial
+  absence emits no transition alert; an ended live session confirms absence and emits
+  `host_live_ended` only when the state was present. State and alerts live in migration 0.7.0
+  tables; admins read `GET /rooms/{id}/host-live` and `/rooms/{id}/host-live-alerts`. A generic
+  JSON webhook (`realtime.webhook_url`) receives transition alerts with bounded attempts and
+  timeout; alerts remain stored if no URL is configured. Never log the webhook URL.
+- There is no frontend application in this repository yet (only the generated API client in
+  `web/`), no deployment stack, and no CI workflow yet.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.
 
 ## Build and Verification
@@ -129,6 +185,10 @@ These instructions apply to the entire repository.
 - Useful targeted commands: `cargo check --workspace --all-targets`, `cargo test -p <package>`, `cargo run -p insight-apps`, and `cargo run -p insight-worker`.
 - Run the full verification after every completed change; skip it only when the user explicitly waives testing. If it cannot run, say so and do not report the task as complete.
 - A passing test run with 0 tests is not evidence of behavior coverage. Do not claim behavior is verified until tests for it exist and pass.
+- Web workspace verification from `web/`: `bun install --frozen-lockfile`,
+  `bun run typecheck`, `bun run test`, and `bun run build:api-client`. After a contract change,
+  run `bun run openapi:generate` and confirm the generated client diff is expected. These
+  checks are separate from `./scripts/check.sh`.
 
 ## Rule Loading
 

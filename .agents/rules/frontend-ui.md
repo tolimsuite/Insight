@@ -2,9 +2,10 @@
 
 These rules apply to every frontend application and shared UI package in the repository.
 
-> Insight is currently backend-only and has no frontend or design system. These rules apply
-> once a frontend is approved and added; do not add frontend directories, dependencies, or UI
-> assets before that.
+> Insight has no frontend UI or design system yet. `web/packages` currently contains the
+> generated API client and authentication provider/hooks, not a UI. These rules apply once a
+> frontend UI is approved and added; do not add UI directories, components, or style assets
+> before that.
 
 ## Design System
 

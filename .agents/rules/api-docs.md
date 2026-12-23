@@ -25,5 +25,7 @@ These rules apply to API documentation and its code generation.
 - Re-generate into a temporary file and fail if it differs from the committed file. Run this
   drift check from `./scripts/check.sh` once the contract exists.
 - A route or DTO change must regenerate the contract in the same change.
+- After a contract change, also run `bun run openapi:generate` from `web/` and commit the
+  updated `web/packages/api-client` output.
 - The OpenAPI document is a public contract: a path or schema change without a version bump is
   a breaking change and requires an explicit note.

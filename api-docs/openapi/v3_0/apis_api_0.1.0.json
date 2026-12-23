@@ -250,6 +250,371 @@
         }
       }
     },
+    "/apis/insight.tolim.cn/v1/operations/dead-letters": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Inspect the bounded dead-letter tail without removing messages.",
+        "operationId": "list_dead_letters",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of dead letters to inspect; clamped to 1..=100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inspected dead letters retained in the DLQ",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeadLetterListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Event broker unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/operations/dead-letters/replay": {
+      "post": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Replay up to a bounded number of valid dead letters through confirmed publishing.",
+        "operationId": "replay_dead_letters",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplayDeadLettersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Dead-letter replay result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReplayDeadLettersResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Event broker unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/operations/inbox": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Read inbox completion-state counts and a page of recent rows.",
+        "operationId": "get_inbox_operations",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Inbox state and recent rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxOperationsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Event operations unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/operations/outbox": {
+      "get": {
+        "tags": [
+          "operations"
+        ],
+        "summary": "Read outbox delivery-state counts and a page of recent rows.",
+        "operationId": "get_outbox_operations",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Outbox backlog and recent rows",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OutboxOperationsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Event operations unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/apis/insight.tolim.cn/v1/rooms": {
       "get": {
         "tags": [
@@ -687,6 +1052,114 @@
         ]
       }
     },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/analysis-backfills": {
+      "post": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Analyze up to a bounded number of ready segments for a room within a time range.",
+        "operationId": "backfill_room_analysis",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalysisBackfillRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Bounded analysis backfill result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisBackfillResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid time range or limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/apis/insight.tolim.cn/v1/rooms/{id}/analysis-runs": {
       "get": {
         "tags": [
@@ -879,6 +1352,135 @@
           },
           "404": {
             "description": "Room or analysis run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/analysis-summary": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Aggregate latest analysis states into time buckets as host-live evidence.",
+        "operationId": "get_analysis_summary",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start of the summary range (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive end of the summary range (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "bucketSecs",
+            "in": "query",
+            "description": "Bucket width in seconds (default 3600).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Time-range analysis summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisSummaryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid time range or bucket width",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -1418,6 +2020,214 @@
           },
           "503": {
             "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/host-live": {
+      "get": {
+        "tags": [
+          "host-live"
+        ],
+        "summary": "Read the latest real-time host-live state for a room.",
+        "operationId": "get_host_live_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest host-live state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostLiveStatusResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Host-live detection is disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/host-live-alerts": {
+      "get": {
+        "tags": [
+          "host-live"
+        ],
+        "summary": "List host-live transition alerts for a room, newest first.",
+        "operationId": "list_host_live_alerts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of host-live alerts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostLiveAlertListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Host-live detection is disabled",
             "content": {
               "application/json": {
                 "schema": {
@@ -2308,6 +3118,128 @@
   },
   "components": {
     "schemas": {
+      "AnalysisBackfillFailureResponse": {
+        "type": "object",
+        "description": "One segment that failed during a backfill call.",
+        "required": [
+          "segmentId",
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Safe error summary without biometric values."
+          },
+          "segmentId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Recording segment identifier."
+          }
+        }
+      },
+      "AnalysisBackfillRequest": {
+        "type": "object",
+        "description": "Request body for bounded room analysis backfill.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive start of the segment time window."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum number of segments to analyze (default 20, maximum 100).",
+            "minimum": 0,
+            "nullable": true
+          },
+          "retryFailed": {
+            "type": "boolean",
+            "description": "Whether segments whose latest analysis failed should be retried."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the segment time window."
+          }
+        }
+      },
+      "AnalysisBackfillResponse": {
+        "type": "object",
+        "description": "Outcome of one bounded room analysis backfill call.",
+        "required": [
+          "roomId",
+          "from",
+          "to",
+          "retryFailed",
+          "limit",
+          "selected",
+          "completed",
+          "failed",
+          "limitReached",
+          "failures"
+        ],
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of analyses that completed.",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of analyses that failed during this call.",
+            "minimum": 0
+          },
+          "failures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisBackfillFailureResponse"
+            },
+            "description": "Failures in candidate order."
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive start of the requested time window."
+          },
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum number of selected segments.",
+            "minimum": 0
+          },
+          "limitReached": {
+            "type": "boolean",
+            "description": "Whether the candidate query filled the requested limit."
+          },
+          "retryFailed": {
+            "type": "boolean",
+            "description": "Whether failed segments were eligible for retry."
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room whose segments were backfilled."
+          },
+          "selected": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of candidate segments selected for this call.",
+            "minimum": 0
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the requested time window."
+          }
+        }
+      },
       "AnalysisBoundingBoxResponse": {
         "type": "object",
         "description": "A normalized frame bounding box.",
@@ -2557,6 +3489,165 @@
           }
         }
       },
+      "AnalysisSummaryBucketResponse": {
+        "type": "object",
+        "description": "Aggregated latest-analysis state for one time bucket.",
+        "required": [
+          "start",
+          "end",
+          "totalSegments",
+          "analyzedSegments",
+          "runningSegments",
+          "failedSegments",
+          "unanalyzedSegments",
+          "hostPresentSegments",
+          "hostPresentSeconds"
+        ],
+        "properties": {
+          "analyzedSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments whose latest analysis completed.",
+            "minimum": 0
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Bucket end time."
+          },
+          "failedSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments whose latest analysis failed.",
+            "minimum": 0
+          },
+          "hostPresentSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Clipped duration covered by host-present completed segments.",
+            "minimum": 0
+          },
+          "hostPresentSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Completed segments with at least one host-face match.",
+            "minimum": 0
+          },
+          "runningSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments whose latest analysis is still running.",
+            "minimum": 0
+          },
+          "start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Bucket start time."
+          },
+          "totalSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Ready segments whose clipped start falls in this bucket.",
+            "minimum": 0
+          },
+          "unanalyzedSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments with no analysis run.",
+            "minimum": 0
+          }
+        }
+      },
+      "AnalysisSummaryResponse": {
+        "type": "object",
+        "description": "Time-range analysis summary used as host-live evidence.",
+        "required": [
+          "roomId",
+          "from",
+          "to",
+          "bucketSecs",
+          "totalSegments",
+          "analyzedSegments",
+          "runningSegments",
+          "failedSegments",
+          "unanalyzedSegments",
+          "hostPresentSegments",
+          "hostPresentSeconds",
+          "buckets"
+        ],
+        "properties": {
+          "analyzedSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments whose latest analysis completed.",
+            "minimum": 0
+          },
+          "bucketSecs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Bucket width in seconds.",
+            "minimum": 0
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisSummaryBucketResponse"
+            },
+            "description": "Per-bucket aggregates in ascending time order."
+          },
+          "failedSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments whose latest analysis failed.",
+            "minimum": 0
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive start of the summary range."
+          },
+          "hostPresentSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Clipped duration covered by host-present completed segments.",
+            "minimum": 0
+          },
+          "hostPresentSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Completed segments with at least one host-face match.",
+            "minimum": 0
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room whose recording analyses were summarized."
+          },
+          "runningSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments whose latest analysis is still running.",
+            "minimum": 0
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the summary range."
+          },
+          "totalSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Ready segments in the range.",
+            "minimum": 0
+          },
+          "unanalyzedSegments": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Segments with no analysis run.",
+            "minimum": 0
+          }
+        }
+      },
       "CreateRoomRequest": {
         "type": "object",
         "description": "Request body for creating a monitored room.",
@@ -2742,6 +3833,65 @@
           }
         }
       },
+      "DeadLetterListResponse": {
+        "type": "object",
+        "description": "Bounded dead-letter list response.",
+        "required": [
+          "items",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of items returned.",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeadLetterResponse"
+            },
+            "description": "Inspected dead letters, still retained in the DLQ."
+          }
+        }
+      },
+      "DeadLetterResponse": {
+        "type": "object",
+        "description": "One dead-letter message returned for inspection.",
+        "required": [
+          "retryCount",
+          "redelivered",
+          "payload"
+        ],
+        "properties": {
+          "eventType": {
+            "type": "string",
+            "description": "Envelope event type when the payload is a valid event envelope.",
+            "nullable": true
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Envelope message id when the payload is a valid event envelope.",
+            "nullable": true
+          },
+          "payload": {
+            "type": "string",
+            "description": "Raw message payload for diagnosis."
+          },
+          "redelivered": {
+            "type": "boolean",
+            "description": "Whether RabbitMQ marked the delivery as redelivered."
+          },
+          "retryCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Retry counter carried by dead-letter headers.",
+            "minimum": 0
+          }
+        }
+      },
       "HealthResponse": {
         "type": "object",
         "description": "Response body for the health endpoint.",
@@ -2787,6 +3937,294 @@
             "format": "date-time",
             "description": "Last enrollment time, when enrolled.",
             "nullable": true
+          }
+        }
+      },
+      "HostLiveAlertListResponse": {
+        "type": "object",
+        "description": "One page of host-live alerts for a room, newest first.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostLiveAlertResponse"
+            },
+            "description": "Alerts on this page, newest first."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total alerts for the room.",
+            "minimum": 0
+          }
+        }
+      },
+      "HostLiveAlertResponse": {
+        "type": "object",
+        "description": "One host-live transition alert and webhook delivery metadata.",
+        "required": [
+          "id",
+          "roomId",
+          "liveSessionId",
+          "kind",
+          "occurredAt",
+          "reason",
+          "personDetections",
+          "matchedFaces",
+          "notificationAttempts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Alert identifier."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Alert kind: `host_live_started` or `host_live_ended`."
+          },
+          "lastNotificationError": {
+            "type": "string",
+            "description": "Last webhook failure text, if any.",
+            "nullable": true
+          },
+          "liveSessionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Live session in which the transition occurred."
+          },
+          "matchedFaces": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Host-matched faces in the confirming sample.",
+            "minimum": 0
+          },
+          "nextNotificationAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Next eligible webhook attempt, if pending.",
+            "nullable": true
+          },
+          "notificationAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of webhook attempts made.",
+            "minimum": 0
+          },
+          "notifiedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When a webhook delivery succeeded.",
+            "nullable": true
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the transition was confirmed."
+          },
+          "personDetections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Person detections in the confirming sample.",
+            "minimum": 0
+          },
+          "reason": {
+            "type": "string",
+            "description": "Safe reason text without biometric data."
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room whose stream produced the alert."
+          }
+        }
+      },
+      "HostLiveStatusResponse": {
+        "type": "object",
+        "description": "Current real-time host-live state for one room (flattened for nullable state).",
+        "required": [
+          "roomId",
+          "consecutivePresent",
+          "consecutiveAbsent"
+        ],
+        "properties": {
+          "changedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the confirmed state last changed.",
+            "nullable": true
+          },
+          "consecutiveAbsent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive successful samples without a host-face match.",
+            "minimum": 0
+          },
+          "consecutivePresent": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Consecutive successful samples with a host-face match.",
+            "minimum": 0
+          },
+          "lastError": {
+            "type": "string",
+            "description": "Most recent sampling error, if any.",
+            "nullable": true
+          },
+          "lastMatchedFaces": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Host-matched faces in the most recent sample.",
+            "minimum": 0,
+            "nullable": true
+          },
+          "lastPersonDetections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Person detections in the most recent sample.",
+            "minimum": 0,
+            "nullable": true
+          },
+          "lastSampleAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time of the most recent completed sample.",
+            "nullable": true
+          },
+          "liveSessionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Live session the counters describe.",
+            "nullable": true
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room identifier."
+          },
+          "state": {
+            "type": "string",
+            "description": "Confirmed state: `unknown`, `host_present`, `host_absent`, or null before sampling.",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the state row was last updated.",
+            "nullable": true
+          }
+        }
+      },
+      "InboxOperationsResponse": {
+        "type": "object",
+        "description": "Inbox counts and one page of recent rows.",
+        "required": [
+          "counts",
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/InboxStatsResponse",
+            "description": "Current completion-state counts."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InboxRecordResponse"
+            },
+            "description": "Recent inbox rows."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of inbox rows.",
+            "minimum": 0
+          }
+        }
+      },
+      "InboxRecordResponse": {
+        "type": "object",
+        "description": "One consumer inbox row shown to an operator.",
+        "required": [
+          "consumerName",
+          "messageId",
+          "claimedAt"
+        ],
+        "properties": {
+          "claimedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the current claim was taken."
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When processing completed, if it did.",
+            "nullable": true
+          },
+          "consumerName": {
+            "type": "string",
+            "description": "Stable consumer name."
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Envelope message identifier."
+          }
+        }
+      },
+      "InboxStatsResponse": {
+        "type": "object",
+        "description": "Counts for inbox completion state.",
+        "required": [
+          "inProgress",
+          "completed"
+        ],
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Messages marked completed by a consumer.",
+            "minimum": 0
+          },
+          "inProgress": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Claims not completed yet.",
+            "minimum": 0
           }
         }
       },
@@ -2862,6 +4300,155 @@
             "type": "string",
             "format": "date-time",
             "description": "When the session was first observed live."
+          }
+        }
+      },
+      "OutboxOperationsResponse": {
+        "type": "object",
+        "description": "Outbox counts and one page of recent rows.",
+        "required": [
+          "counts",
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/OutboxStatsResponse",
+            "description": "Current delivery-state counts."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutboxRecordResponse"
+            },
+            "description": "Recent outbox rows."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of outbox rows.",
+            "minimum": 0
+          }
+        }
+      },
+      "OutboxRecordResponse": {
+        "type": "object",
+        "description": "One outbox row shown to an operator.",
+        "required": [
+          "id",
+          "messageId",
+          "dedupKey",
+          "eventType",
+          "attempts",
+          "availableAt",
+          "createdAt"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of publish claims attempted.",
+            "minimum": 0
+          },
+          "availableAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Earliest time the row may be claimed."
+          },
+          "claimedBy": {
+            "type": "string",
+            "description": "Current claim owner, if any.",
+            "nullable": true
+          },
+          "claimedUntil": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Current claim lease expiry, if any.",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the row was created."
+          },
+          "dedupKey": {
+            "type": "string",
+            "description": "Domain idempotency key."
+          },
+          "eventType": {
+            "type": "string",
+            "description": "Event type and routing key."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Outbox row identifier."
+          },
+          "lastError": {
+            "type": "string",
+            "description": "Last publish or validation failure, if any.",
+            "nullable": true
+          },
+          "messageId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Envelope message identifier."
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When a broker-confirmed row was marked published.",
+            "nullable": true
+          }
+        }
+      },
+      "OutboxStatsResponse": {
+        "type": "object",
+        "description": "Counts for outbox delivery state.",
+        "required": [
+          "pending",
+          "scheduled",
+          "claimed",
+          "published"
+        ],
+        "properties": {
+          "claimed": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unpublished rows owned by an active claim lease.",
+            "minimum": 0
+          },
+          "pending": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unpublished rows due and unclaimed.",
+            "minimum": 0
+          },
+          "published": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Rows confirmed and marked published.",
+            "minimum": 0
+          },
+          "scheduled": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unpublished rows waiting for their backoff time.",
+            "minimum": 0
           }
         }
       },
@@ -3044,6 +4631,7 @@
           "startedAt",
           "endedAt",
           "status",
+          "deletionAttempts",
           "attempts",
           "contentUrl"
         ],
@@ -3068,6 +4656,29 @@
           "contentUrl": {
             "type": "string",
             "description": "Admin endpoint that serves this segment's bytes."
+          },
+          "deletedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When retention finished deleting the stored object.",
+            "nullable": true
+          },
+          "deletionAttempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of retention deletion attempts started.",
+            "minimum": 0
+          },
+          "deletionFailure": {
+            "type": "string",
+            "description": "Last retention deletion failure, if any.",
+            "nullable": true
+          },
+          "deletionStartedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When retention first marked this segment for deletion.",
+            "nullable": true
           },
           "endedAt": {
             "type": "string",
@@ -3107,13 +4718,49 @@
           },
           "status": {
             "type": "string",
-            "description": "Upload state: `pending`, `ready`, or `failed`."
+            "description": "Lifecycle state: `pending`, `ready`, `failed`, `deleting`, or `deleted`."
           },
           "uploadedAt": {
             "type": "string",
             "format": "date-time",
             "description": "When the object became ready.",
             "nullable": true
+          }
+        }
+      },
+      "ReplayDeadLettersRequest": {
+        "type": "object",
+        "description": "Request body for bounded dead-letter replay.",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Maximum number of dead letters to process; clamped to 1..=100.",
+            "default": null,
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
+      "ReplayDeadLettersResponse": {
+        "type": "object",
+        "description": "Outcome counts of a dead-letter replay.",
+        "required": [
+          "replayed",
+          "skipped"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Dead letters confirmed back to the main exchange and acked.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Invalid dead letters left in place.",
+            "minimum": 0
           }
         }
       },

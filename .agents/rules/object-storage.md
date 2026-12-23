@@ -32,6 +32,9 @@ These rules apply to storing recording segments and other large blobs.
   uploads it through the storage adapter and marks the database record ready only after
   success.
 - Do not delete an active segment. Apply retention only to finalized objects.
+  Deletion is idempotent: an object that is already missing counts as success. A retention
+  deletion marks metadata before removing bytes and records a retryable failure if storage
+  deletion fails; do not lose the lifecycle state after deleting the object.
 - Failed uploads retain a retry state and are retried with bounded backoff; never lose the
   failure status silently.
 - Serve recordings through short-lived signed URLs or an authenticated streaming proxy. Never
