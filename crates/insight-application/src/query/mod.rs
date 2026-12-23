@@ -1,15 +1,23 @@
 //! Read-side queries for dashboards and APIs.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::error::DomainError;
-use insight_domain::ports::{MonitoringReadRepository, MonitoringRepository, RepositoryError};
+use insight_domain::ports::{
+    DanmakuReadRepository, MonitoringReadRepository, MonitoringRepository, RecordingReadRepository,
+    RecordingRepository, RecordingStorage, RepositoryError,
+};
+use insight_domain::recording::{RecordingRun, RecordingSegment, RecordingSegmentStatus};
 use insight_domain::session::{LiveSession, LiveStatus};
 use insight_domain::snapshot::RoomSnapshot;
 use thiserror::Error;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::recording::{RecordingError, spool_segment_path, upload_segment_file};
 use crate::targets::{PageRequest, RoomService, RoomServiceError};
 
 /// Errors returned by monitoring read use cases.
@@ -24,6 +32,61 @@ pub enum MonitoringQueryError {
     /// The read repository failed.
     #[error(transparent)]
     Repository(#[from] RepositoryError),
+}
+
+/// Errors returned by recording query and recovery use cases.
+#[derive(Debug, Error)]
+pub enum RecordingQueryError {
+    /// Pagination or another input failed domain validation.
+    #[error(transparent)]
+    Invalid(#[from] DomainError),
+    /// The requested room does not exist.
+    #[error("room not found")]
+    RoomNotFound,
+    /// The requested recording run does not belong to the room or does not exist.
+    #[error("recording run not found")]
+    RunNotFound,
+    /// The requested recording segment does not belong to the room or does not exist.
+    #[error("recording segment not found")]
+    SegmentNotFound,
+    /// A pending unmounted state does not allow reading the segment content.
+    #[error("recording segment is not ready")]
+    SegmentNotReady,
+    /// Only a failed segment can be retried manually.
+    #[error("recording segment is not retryable")]
+    SegmentNotRetryable,
+    /// The metadata exists but the object storage file is missing.
+    #[error("recording segment content not found")]
+    SegmentContentNotFound,
+    /// The read repository failed.
+    #[error(transparent)]
+    Repository(#[from] RepositoryError),
+    /// The storage adapter failed.
+    #[error(transparent)]
+    Storage(#[from] insight_domain::ports::RecordingStorageError),
+    /// Re-uploading the segment failed after updating its metadata.
+    #[error(transparent)]
+    Recording(#[from] RecordingError),
+}
+
+/// Result of retrying every pending or failed recording segment at startup.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    /// Segments that were attempted.
+    pub attempted: u64,
+    /// Segments uploaded successfully during this pass.
+    pub recovered: u64,
+    /// Segments that still failed to upload.
+    pub failed: u64,
+}
+
+/// Metadata and bytes needed to serve one recording segment.
+#[derive(Debug, Clone)]
+pub struct RecordingSegmentContent {
+    /// Stored segment metadata.
+    pub segment: RecordingSegment,
+    /// The MPEG-TS bytes stored under the segment object key.
+    pub bytes: Vec<u8>,
 }
 
 /// One page of monitoring read models.
@@ -155,5 +218,226 @@ impl MonitoringQueryService {
                 RepositoryError::InvalidData("unexpected room conflict".to_string()),
             )),
         }
+    }
+}
+
+/// Use cases for recording history, playback content, and segment recovery.
+#[derive(Clone)]
+pub struct RecordingQueryService {
+    rooms: Arc<RoomService>,
+    read: Arc<dyn RecordingReadRepository>,
+    write: Arc<dyn RecordingRepository>,
+    storage: Arc<dyn RecordingStorage>,
+    spool_root: PathBuf,
+    upload_attempts: u32,
+    recovery_lock: Arc<Mutex<()>>,
+}
+
+impl RecordingQueryService {
+    /// Create a recording query service using the same storage and spool as live recording.
+    pub fn new(
+        rooms: Arc<RoomService>,
+        read: Arc<dyn RecordingReadRepository>,
+        write: Arc<dyn RecordingRepository>,
+        storage: Arc<dyn RecordingStorage>,
+        spool_root: PathBuf,
+        upload_attempts: u32,
+    ) -> Self {
+        Self {
+            rooms,
+            read,
+            write,
+            storage,
+            spool_root,
+            upload_attempts,
+            recovery_lock: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// List recording runs for a room, newest first.
+    pub async fn list_runs(
+        &self,
+        room_id: Uuid,
+        page: PageRequest,
+    ) -> Result<MonitoringPage<RecordingRun>, RecordingQueryError> {
+        self.ensure_room(room_id).await?;
+        let items = self
+            .read
+            .list_runs(room_id, page.size(), page.offset())
+            .await?;
+        let total = self.read.count_runs(room_id).await?;
+        Ok(MonitoringPage {
+            items,
+            total,
+            page: page.page(),
+            size: page.size(),
+        })
+    }
+
+    /// List finalized segments of a room's recording run in playback order.
+    pub async fn list_segments(
+        &self,
+        room_id: Uuid,
+        run_id: Uuid,
+        page: PageRequest,
+    ) -> Result<MonitoringPage<RecordingSegment>, RecordingQueryError> {
+        self.ensure_room(room_id).await?;
+        if self.read.find_run(room_id, run_id).await?.is_none() {
+            return Err(RecordingQueryError::RunNotFound);
+        }
+        let items = self
+            .read
+            .list_segments(run_id, page.size(), page.offset())
+            .await?;
+        let total = self.read.count_segments(run_id).await?;
+        Ok(MonitoringPage {
+            items,
+            total,
+            page: page.page(),
+            size: page.size(),
+        })
+    }
+
+    /// Load bytes for a ready segment after checking that its run belongs to the room.
+    pub async fn load_segment_content(
+        &self,
+        room_id: Uuid,
+        segment_id: Uuid,
+    ) -> Result<RecordingSegmentContent, RecordingQueryError> {
+        self.ensure_room(room_id).await?;
+        let segment = self
+            .read
+            .find_segment(room_id, segment_id)
+            .await?
+            .ok_or(RecordingQueryError::SegmentNotFound)?;
+        if segment.status != RecordingSegmentStatus::Ready {
+            return Err(RecordingQueryError::SegmentNotReady);
+        }
+        let bytes = self
+            .storage
+            .get_bytes(&segment.object_key)
+            .await?
+            .ok_or(RecordingQueryError::SegmentContentNotFound)?;
+        Ok(RecordingSegmentContent { segment, bytes })
+    }
+
+    /// Retry a failed segment once through the configured bounded upload attempts.
+    pub async fn retry_segment(
+        &self,
+        room_id: Uuid,
+        segment_id: Uuid,
+    ) -> Result<RecordingSegment, RecordingQueryError> {
+        let _guard = self.recovery_lock.lock().await;
+        self.ensure_room(room_id).await?;
+        let segment = self
+            .read
+            .find_segment(room_id, segment_id)
+            .await?
+            .ok_or(RecordingQueryError::SegmentNotFound)?;
+        if segment.status != RecordingSegmentStatus::Failed {
+            return Err(RecordingQueryError::SegmentNotRetryable);
+        }
+        let path = spool_segment_path(&self.spool_root, segment.run_id, segment.sequence);
+        upload_segment_file(
+            &self.write,
+            &self.storage,
+            segment,
+            &path,
+            self.upload_attempts,
+        )
+        .await
+        .map_err(RecordingQueryError::Recording)
+    }
+
+    /// Retry every pending or failed segment left from an earlier process.
+    pub async fn recover_pending_segments(&self) -> Result<RecoveryReport, RecordingError> {
+        let _guard = self.recovery_lock.lock().await;
+        let segments = self.read.list_recoverable_segments().await?;
+        let mut report = RecoveryReport::default();
+        for segment in segments {
+            report.attempted += 1;
+            let segment_id = segment.id;
+            let path = spool_segment_path(&self.spool_root, segment.run_id, segment.sequence);
+            match upload_segment_file(
+                &self.write,
+                &self.storage,
+                segment,
+                &path,
+                self.upload_attempts,
+            )
+            .await
+            {
+                Ok(_) => report.recovered += 1,
+                Err(error) => {
+                    report.failed += 1;
+                    tracing::warn!(%error, %segment_id, "recording segment recovery failed");
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    async fn ensure_room(&self, room_id: Uuid) -> Result<(), RecordingQueryError> {
+        match self.rooms.get_room(room_id).await {
+            Ok(_) => Ok(()),
+            Err(RoomServiceError::NotFound) => Err(RecordingQueryError::RoomNotFound),
+            Err(RoomServiceError::Invalid(error)) => Err(RecordingQueryError::Invalid(error)),
+            Err(RoomServiceError::Repository(error)) => Err(RecordingQueryError::Repository(error)),
+            Err(RoomServiceError::AlreadyExists) => Err(RecordingQueryError::Repository(
+                RepositoryError::InvalidData("unexpected room conflict".to_string()),
+            )),
+        }
+    }
+}
+
+/// Use cases for stored danmaku history.
+#[derive(Clone)]
+pub struct DanmakuQueryService {
+    rooms: Arc<RoomService>,
+    messages: Arc<dyn DanmakuReadRepository>,
+}
+
+impl DanmakuQueryService {
+    /// Create a danmaku history query service.
+    pub fn new(rooms: Arc<RoomService>, messages: Arc<dyn DanmakuReadRepository>) -> Self {
+        Self { rooms, messages }
+    }
+
+    /// List chat messages for a room, newest first, optionally filtered by live session.
+    pub async fn list_messages(
+        &self,
+        room_id: Uuid,
+        live_session_id: Option<Uuid>,
+        page: PageRequest,
+    ) -> Result<MonitoringPage<DanmakuMessage>, MonitoringQueryError> {
+        match self.rooms.get_room(room_id).await {
+            Ok(_) => {}
+            Err(RoomServiceError::NotFound) => return Err(MonitoringQueryError::RoomNotFound),
+            Err(RoomServiceError::Invalid(error)) => {
+                return Err(MonitoringQueryError::Invalid(error));
+            }
+            Err(RoomServiceError::Repository(error)) => {
+                return Err(MonitoringQueryError::Repository(error));
+            }
+            Err(RoomServiceError::AlreadyExists) => {
+                return Err(MonitoringQueryError::Repository(
+                    RepositoryError::InvalidData("unexpected room conflict".to_string()),
+                ));
+            }
+        }
+        let items = self
+            .messages
+            .list_messages(room_id, live_session_id, page.size(), page.offset())
+            .await?;
+        let total = self
+            .messages
+            .count_messages(room_id, live_session_id)
+            .await?;
+        Ok(MonitoringPage {
+            items,
+            total,
+            page: page.page(),
+            size: page.size(),
+        })
     }
 }

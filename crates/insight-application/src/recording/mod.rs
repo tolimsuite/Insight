@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,6 +119,16 @@ pub trait LiveRecorder: Send + Sync {
 struct ActiveRecording {
     cancellation: CancellationToken,
     task: JoinHandle<()>,
+}
+
+/// Local spool directory used by one recording run.
+pub fn spool_run_dir(spool_root: &Path, run_id: Uuid) -> PathBuf {
+    spool_root.join(run_id.to_string())
+}
+
+/// Deterministic spool path of a finalized segment.
+pub fn spool_segment_path(spool_root: &Path, run_id: Uuid, sequence: u32) -> PathBuf {
+    spool_run_dir(spool_root, run_id).join(format!("{run_id}_{sequence:06}.ts"))
 }
 
 /// Supervises one background recorder task per live session.
@@ -322,7 +332,7 @@ impl PersistentSegmentSink {
             "recordings/{}/{}/{}/{:06}.ts",
             finalized.room_id, finalized.live_session_id, finalized.run_id, finalized.sequence
         );
-        let mut segment = RecordingSegment::pending(
+        let segment = RecordingSegment::pending(
             self.run_id,
             finalized.sequence,
             object_key.clone(),
@@ -332,54 +342,86 @@ impl PersistentSegmentSink {
             finalized.ended_at,
         );
         self.repository.insert_segment(&segment).await?;
-
-        let bytes = match tokio::fs::read(&finalized.path).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.mark_failed(&mut segment, format!("local segment read failed: {error}"))
-                    .await;
-                return Err(error.into());
-            }
-        };
-        segment.byte_size = Some(bytes.len() as u64);
-        segment.sha256 = Some(hex_sha256(&bytes));
-        let attempts = self.upload_attempts.max(1);
-        for attempt in 1..=attempts {
-            segment.attempts = attempt;
-            match self.storage.put_bytes(&object_key, bytes.clone()).await {
-                Ok(()) => {
-                    segment.status = RecordingSegmentStatus::Ready;
-                    segment.failure = None;
-                    segment.uploaded_at = Some(Utc::now());
-                    self.repository.update_segment(&segment).await?;
-                    if let Err(error) = tokio::fs::remove_file(&finalized.path).await {
-                        tracing::warn!(%error, path = %finalized.path.display(), "failed to clean finalized segment");
-                    }
-                    return Ok(());
-                }
-                Err(error) if attempt < attempts => {
-                    tracing::warn!(%error, object_key = %object_key, attempt, "recording segment upload failed; retrying");
-                    tokio::time::sleep(Duration::from_millis(100 * 2_u64.pow(attempt - 1))).await;
-                }
-                Err(error) => {
-                    self.mark_failed(
-                        &mut segment,
-                        format!("object storage upload failed after {attempts} attempts: {error}"),
-                    )
-                    .await;
-                    return Err(RecordingError::Storage(error));
-                }
-            }
-        }
+        upload_segment_file(
+            &self.repository,
+            &self.storage,
+            segment,
+            &finalized.path,
+            self.upload_attempts,
+        )
+        .await?;
         Ok(())
     }
+}
 
-    async fn mark_failed(&self, segment: &mut RecordingSegment, failure: String) {
-        segment.status = RecordingSegmentStatus::Failed;
-        segment.failure = Some(failure);
-        if let Err(error) = self.repository.update_segment(segment).await {
-            tracing::error!(%error, segment_id = %segment.id, "failed to persist segment failure");
+/// Upload one pending or failed segment with bounded per-call retries and backoff.
+pub(crate) async fn upload_segment_file(
+    repository: &Arc<dyn RecordingRepository>,
+    storage: &Arc<dyn RecordingStorage>,
+    mut segment: RecordingSegment,
+    path: &Path,
+    upload_attempts: u32,
+) -> Result<RecordingSegment, RecordingError> {
+    let object_key = segment.object_key.clone();
+    let bytes = match tokio::fs::read(path).await {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            mark_segment_failed(
+                repository,
+                &mut segment,
+                format!("local segment read failed: {error}"),
+            )
+            .await;
+            return Err(error.into());
         }
+    };
+    segment.byte_size = Some(bytes.len() as u64);
+    segment.sha256 = Some(hex_sha256(&bytes));
+    let attempts = upload_attempts.max(1);
+    for attempt in 0..attempts {
+        segment.attempts = segment.attempts.saturating_add(1);
+        match storage.put_bytes(&object_key, bytes.clone()).await {
+            Ok(()) => {
+                segment.status = RecordingSegmentStatus::Ready;
+                segment.failure = None;
+                segment.uploaded_at = Some(Utc::now());
+                repository.update_segment(&segment).await?;
+                if let Err(error) = tokio::fs::remove_file(path).await {
+                    tracing::warn!(%error, path = %path.display(), "failed to clean finalized segment");
+                }
+                return Ok(segment);
+            }
+            Err(error) if attempt + 1 < attempts => {
+                tracing::warn!(%error, object_key = %object_key, attempt = attempt + 1, "recording segment upload failed; retrying");
+                let backoff =
+                    Duration::from_millis(100_u64.saturating_mul(1_u64 << attempt.min(10)));
+                tokio::time::sleep(backoff).await;
+            }
+            Err(error) => {
+                mark_segment_failed(
+                    repository,
+                    &mut segment,
+                    format!("object storage upload failed after {attempts} attempts: {error}"),
+                )
+                .await;
+                return Err(RecordingError::Storage(error));
+            }
+        }
+    }
+    Err(RecordingError::Backend(
+        "recording segment upload attempts exhausted".to_string(),
+    ))
+}
+
+async fn mark_segment_failed(
+    repository: &Arc<dyn RecordingRepository>,
+    segment: &mut RecordingSegment,
+    failure: String,
+) {
+    segment.status = RecordingSegmentStatus::Failed;
+    segment.failure = Some(failure);
+    if let Err(error) = repository.update_segment(segment).await {
+        tracing::error!(%error, segment_id = %segment.id, "failed to persist segment failure");
     }
 }
 
@@ -404,9 +446,13 @@ fn hex_sha256(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use insight_domain::platform::Platform;
-    use insight_domain::ports::{LiveStatusProbeError, RecordingStorageError, RepositoryError};
-    use insight_domain::room::NewMonitorRoom;
+    use insight_domain::ports::{
+        LiveStatusProbeError, RecordingReadRepository, RecordingStorageError, RepositoryError,
+        RoomRepository,
+    };
+    use insight_domain::room::{MonitorRoom, NewMonitorRoom};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Default)]
     struct FakeRepository {
@@ -457,6 +503,7 @@ mod tests {
     #[derive(Default)]
     struct FakeStorage {
         objects: Mutex<Vec<String>>,
+        fail: AtomicBool,
     }
 
     #[async_trait]
@@ -466,8 +513,148 @@ mod tests {
             object_key: &str,
             _: Vec<u8>,
         ) -> Result<(), RecordingStorageError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(RecordingStorageError::Unavailable(Box::new(
+                    std::io::Error::other("simulated storage failure"),
+                )));
+            }
             self.objects.lock().unwrap().push(object_key.to_string());
             Ok(())
+        }
+
+        async fn get_bytes(&self, _: &str) -> Result<Option<Vec<u8>>, RecordingStorageError> {
+            Ok(None)
+        }
+    }
+
+    #[async_trait]
+    impl RecordingReadRepository for FakeRepository {
+        async fn list_runs(
+            &self,
+            room_id: Uuid,
+            _: u32,
+            _: u64,
+        ) -> Result<Vec<RecordingRun>, RepositoryError> {
+            Ok(self
+                .runs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|run| run.room_id == room_id)
+                .cloned()
+                .collect())
+        }
+
+        async fn count_runs(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .runs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|run| run.room_id == room_id)
+                .count() as u64)
+        }
+
+        async fn find_run(
+            &self,
+            room_id: Uuid,
+            run_id: Uuid,
+        ) -> Result<Option<RecordingRun>, RepositoryError> {
+            Ok(self
+                .runs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|run| run.room_id == room_id && run.id == run_id)
+                .cloned())
+        }
+
+        async fn list_segments(
+            &self,
+            run_id: Uuid,
+            _: u32,
+            _: u64,
+        ) -> Result<Vec<RecordingSegment>, RepositoryError> {
+            Ok(self
+                .segments
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|segment| segment.run_id == run_id)
+                .cloned()
+                .collect())
+        }
+
+        async fn count_segments(&self, run_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .segments
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|segment| segment.run_id == run_id)
+                .count() as u64)
+        }
+
+        async fn find_segment(
+            &self,
+            room_id: Uuid,
+            segment_id: Uuid,
+        ) -> Result<Option<RecordingSegment>, RepositoryError> {
+            let runs = self.runs.lock().unwrap();
+            let Some(segment) = self
+                .segments
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|segment| segment.id == segment_id)
+                .cloned()
+            else {
+                return Ok(None);
+            };
+            Ok(runs
+                .iter()
+                .any(|run| run.id == segment.run_id && run.room_id == room_id)
+                .then_some(segment))
+        }
+
+        async fn list_recoverable_segments(
+            &self,
+        ) -> Result<Vec<RecordingSegment>, RepositoryError> {
+            Ok(self
+                .segments
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|segment| segment.status != RecordingSegmentStatus::Ready)
+                .cloned()
+                .collect())
+        }
+    }
+
+    struct UnusedRooms;
+
+    #[async_trait]
+    impl RoomRepository for UnusedRooms {
+        async fn insert(&self, _: &MonitorRoom) -> Result<(), RepositoryError> {
+            unreachable!()
+        }
+        async fn find_by_id(&self, _: Uuid) -> Result<Option<MonitorRoom>, RepositoryError> {
+            unreachable!()
+        }
+        async fn list(&self, _: u32, _: u64) -> Result<Vec<MonitorRoom>, RepositoryError> {
+            unreachable!()
+        }
+        async fn list_enabled(&self) -> Result<Vec<MonitorRoom>, RepositoryError> {
+            unreachable!()
+        }
+        async fn count(&self) -> Result<u64, RepositoryError> {
+            unreachable!()
+        }
+        async fn update(&self, _: &MonitorRoom) -> Result<bool, RepositoryError> {
+            unreachable!()
+        }
+        async fn delete(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            unreachable!()
         }
     }
 
@@ -563,6 +750,101 @@ mod tests {
             );
             assert!(segments[0].object_key.starts_with("recordings/"));
         }
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn recovery_uploads_ready_files_and_retains_a_failed_spool_file() {
+        let root = std::env::temp_dir().join(format!("insight-recovery-{}", Uuid::now_v7()));
+        let repository = Arc::new(FakeRepository::default());
+        let storage = Arc::new(FakeStorage::default());
+        let started_at = Utc::now();
+        let run = RecordingRun::start(Uuid::now_v7(), Uuid::now_v7(), started_at);
+        repository.runs.lock().unwrap().push(run.clone());
+        let make_segment = |sequence: u32| {
+            RecordingSegment::pending(
+                run.id,
+                sequence,
+                format!("recordings/test/{:06}.ts", sequence),
+                "test".to_string(),
+                "video/mp2t".to_string(),
+                started_at,
+                started_at + chrono::Duration::seconds(1),
+            )
+        };
+        let pending = make_segment(0);
+        let mut failed = make_segment(1);
+        failed.status = RecordingSegmentStatus::Failed;
+        failed.attempts = 2;
+        failed.failure = Some("upload failed".to_string());
+        let missing = make_segment(2);
+        {
+            let mut segments = repository.segments.lock().unwrap();
+            segments.extend([pending.clone(), failed.clone(), missing.clone()]);
+        }
+        for (sequence, bytes) in [(0, b"pending".as_slice()), (1, b"failed".as_slice())] {
+            let path = spool_segment_path(&root, run.id, sequence);
+            tokio::fs::create_dir_all(path.parent().unwrap())
+                .await
+                .unwrap();
+            tokio::fs::write(path, bytes).await.unwrap();
+        }
+        let rooms = Arc::new(crate::targets::RoomService::new(Arc::new(UnusedRooms)));
+        let service = crate::query::RecordingQueryService::new(
+            rooms,
+            repository.clone(),
+            repository.clone(),
+            storage.clone(),
+            root.clone(),
+            1,
+        );
+
+        let report = service.recover_pending_segments().await.unwrap();
+        assert_eq!(report.attempted, 3);
+        assert_eq!(report.recovered, 2);
+        assert_eq!(report.failed, 1);
+        assert_eq!(storage.objects.lock().unwrap().len(), 2);
+        {
+            let segments = repository.segments.lock().unwrap();
+            let by_id = |id: Uuid| segments.iter().find(|item| item.id == id).unwrap();
+            assert_eq!(by_id(pending.id).status, RecordingSegmentStatus::Ready);
+            assert_eq!(by_id(pending.id).byte_size, Some(7));
+            assert_eq!(by_id(failed.id).status, RecordingSegmentStatus::Ready);
+            assert_eq!(by_id(failed.id).attempts, 3);
+            assert_eq!(by_id(missing.id).status, RecordingSegmentStatus::Failed);
+        }
+        assert!(!spool_segment_path(&root, run.id, 0).exists());
+        assert!(!spool_segment_path(&root, run.id, 1).exists());
+        repository
+            .segments
+            .lock()
+            .unwrap()
+            .retain(|segment| segment.id != missing.id);
+
+        storage.fail.store(true, Ordering::SeqCst);
+        let mut retry = make_segment(3);
+        retry.id = Uuid::now_v7();
+        retry.status = RecordingSegmentStatus::Failed;
+        retry.attempts = 1;
+        let path = spool_segment_path(&root, run.id, 3);
+        tokio::fs::write(&path, b"still failing").await.unwrap();
+        repository.segments.lock().unwrap().push(retry.clone());
+        let report = service.recover_pending_segments().await.unwrap();
+        assert_eq!(report.attempted, 1);
+        assert_eq!(report.recovered, 0);
+        assert_eq!(report.failed, 1);
+        assert!(path.exists());
+        let stored = repository
+            .segments
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|segment| segment.id == retry.id)
+            .unwrap()
+            .clone();
+        assert_eq!(stored.status, RecordingSegmentStatus::Failed);
+        assert_eq!(stored.attempts, 2);
+        assert_eq!(storage.objects.lock().unwrap().len(), 2);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

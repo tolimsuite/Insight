@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use insight_application::danmaku::DanmakuHub;
-use insight_application::query::MonitoringQueryService;
+use insight_application::query::{
+    DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
+};
 use insight_application::targets::RoomService;
 
 use crate::auth::AuthState;
@@ -15,6 +17,10 @@ pub struct AppState {
     pub rooms: Arc<RoomService>,
     /// Monitoring read-side use cases.
     pub monitoring: Arc<MonitoringQueryService>,
+    /// Recording history, playback, and retry use cases.
+    pub recording: Arc<RecordingQueryService>,
+    /// Stored danmaku history queries.
+    pub danmaku_queries: Arc<DanmakuQueryService>,
     /// BrainID OIDC state.
     pub auth: Arc<AuthState>,
     /// In-process fan-out for live danmaku WebSocket subscribers.

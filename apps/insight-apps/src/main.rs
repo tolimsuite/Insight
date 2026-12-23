@@ -8,7 +8,9 @@ use std::time::Duration;
 use anyhow::Context;
 use insight_application::danmaku::{DanmakuHub, DanmakuService};
 use insight_application::monitoring::MonitoringService;
-use insight_application::query::MonitoringQueryService;
+use insight_application::query::{
+    DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
+};
 use insight_application::recording::RecordingService;
 use insight_application::targets::RoomService;
 use insight_communal::persistence::{
@@ -21,8 +23,9 @@ use insight_control::auth::AuthState;
 use insight_control::http::router::{router, session_manager_layer};
 use insight_control::http::state::AppState;
 use insight_domain::ports::{
-    DanmakuRepository, LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository,
-    MonitoringRepository, RecordingRepository, RoomRepository,
+    DanmakuReadRepository, DanmakuRepository, LiveStatusProbe, LiveStreamProvider,
+    MonitoringReadRepository, MonitoringRepository, RecordingReadRepository, RecordingRepository,
+    RecordingStorage, RoomRepository,
 };
 use insight_scheduler::scheduler::MonitoringScheduler;
 use insight_shared::config::Settings;
@@ -87,28 +90,44 @@ async fn main() -> anyhow::Result<()> {
         settings.douyin.cookie.clone(),
     ));
     let danmaku_hub = Arc::new(DanmakuHub::new(512));
-    let danmaku_repository: Arc<dyn DanmakuRepository> =
-        Arc::new(PostgresDanmakuRepository::new(pool.clone()));
+    let danmaku_store = Arc::new(PostgresDanmakuRepository::new(pool.clone()));
+    let danmaku_repository: Arc<dyn DanmakuRepository> = danmaku_store.clone();
+    let danmaku_read_repository: Arc<dyn DanmakuReadRepository> = danmaku_store;
     let danmaku = Arc::new(DanmakuService::new(
         danmaku_repository,
         danmaku_source,
         danmaku_hub.clone(),
     ));
+    let danmaku_queries = Arc::new(DanmakuQueryService::new(
+        rooms.clone(),
+        danmaku_read_repository,
+    ));
 
+    let spool_dir = absolute_directory(&settings.recording.spool_dir)
+        .context("prepare recording spool directory")?;
+    let storage_root = absolute_directory(&settings.recording.storage_root)
+        .context("prepare recording storage root")?;
+    let storage: Arc<dyn RecordingStorage> = Arc::new(
+        OpenDalRecordingStorage::filesystem(&storage_root)
+            .map_err(|error| anyhow::anyhow!("initialize recording storage: {error}"))?,
+    );
+    let recording_store = Arc::new(PostgresRecordingRepository::new(pool.clone()));
+    let recording_repository: Arc<dyn RecordingRepository> = recording_store.clone();
+    let recording_read_repository: Arc<dyn RecordingReadRepository> = recording_store;
+    let recording_queries = Arc::new(RecordingQueryService::new(
+        rooms.clone(),
+        recording_read_repository,
+        recording_repository.clone(),
+        storage.clone(),
+        spool_dir.clone(),
+        settings.recording.upload_attempts,
+    ));
     let recording = if settings.recording.enabled {
-        let spool_dir = absolute_directory(&settings.recording.spool_dir)
-            .context("prepare recording spool directory")?;
-        let storage_root = absolute_directory(&settings.recording.storage_root)
-            .context("prepare recording storage root")?;
-        let storage = OpenDalRecordingStorage::filesystem(&storage_root)
-            .map_err(|error| anyhow::anyhow!("initialize recording storage: {error}"))?;
-        let recording_repository: Arc<dyn RecordingRepository> =
-            Arc::new(PostgresRecordingRepository::new(pool.clone()));
         let recorder =
             FfmpegLiveRecorder::new(PathBuf::from(&settings.recording.ffmpeg_path), spool_dir);
         Some(Arc::new(RecordingService::new(
             recording_repository,
-            Arc::new(storage),
+            storage,
             Arc::new(recorder),
             stream_provider,
             settings.recording.bucket.clone(),
@@ -118,6 +137,16 @@ async fn main() -> anyhow::Result<()> {
     } else {
         None
     };
+    match recording_queries.recover_pending_segments().await {
+        Ok(report) if report.attempted > 0 => tracing::info!(
+            attempted = report.attempted,
+            recovered = report.recovered,
+            failed = report.failed,
+            "recording segment recovery pass completed"
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "recording segment recovery scan failed"),
+    }
 
     let session_store = PostgresStore::new(pool.clone())
         .with_schema_name("public")
@@ -128,6 +157,8 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         rooms: rooms.clone(),
         monitoring: monitoring_queries,
+        recording: recording_queries,
+        danmaku_queries,
         auth,
         danmaku_hub,
     };

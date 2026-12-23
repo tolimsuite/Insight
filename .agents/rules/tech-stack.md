@@ -39,7 +39,11 @@ code depends on a new or replacement choice. Versions were checked against crate
   PostgreSQL. Segment SHA-256 hashes use sha2 0.11.3. This slice wires OpenDAL's `services-fs`
   provider for local storage only; OSS/COS/S3 provider wiring remains deferred. Segment files
   stay in the spool until upload succeeds so they can be retried; metadata records failures
-  and restart recovery interrupts stale running runs.
+  and restart recovery interrupts stale running runs. Startup rescans pending/failed segment
+  rows, retries their deterministic spool paths with bounded attempts and exponential backoff,
+  and leaves still-failing files in place. The admin retry endpoint reuses that retry helper.
+  Recording run/segment listings, single-range MPEG-TS playback via the storage reader, and
+  room/session-filtered danmaku history are admin read APIs.
 
 ## API surface
 
@@ -89,7 +93,8 @@ code depends on a new or replacement choice. Versions were checked against crate
   - Table prefix: `insight_`.
   - Migration 0.2.0 adds `insight_recording_run`, `insight_recording_segment` and
     `insight_danmaku_message`; run records are keyed by the live session and segment rows carry
-    object key, checksum, status and upload attempts.
+    object key, checksum, status and upload attempts. Migration 0.3.0 adds indexes for
+    pending/failed segment recovery scans and session-filtered danmaku history.
 
 ## Supporting infrastructure
 

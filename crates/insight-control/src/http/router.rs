@@ -15,11 +15,15 @@ use utoipa_axum::routes;
 use crate::http::error::attach_request_context;
 use crate::http::handlers::{
     __path_complete_login, __path_create_room, __path_current_user, __path_delete_room,
-    __path_get_current_room_status, __path_get_room, __path_health, __path_list_room_live_sessions,
-    __path_list_room_snapshots, __path_list_rooms, __path_logout, __path_start_login,
+    __path_get_current_room_status, __path_get_recording_segment_content, __path_get_room,
+    __path_health, __path_list_recording_run_segments, __path_list_room_danmaku_messages,
+    __path_list_room_live_sessions, __path_list_room_recording_runs, __path_list_room_snapshots,
+    __path_list_rooms, __path_logout, __path_retry_recording_segment, __path_start_login,
     __path_update_room, complete_login, create_room, current_user, delete_room,
-    get_current_room_status, get_room, health, list_room_live_sessions, list_room_snapshots,
-    list_rooms, logout, route_not_found, start_login, update_room,
+    get_current_room_status, get_recording_segment_content, get_room, health,
+    list_recording_run_segments, list_room_danmaku_messages, list_room_live_sessions,
+    list_room_recording_runs, list_room_snapshots, list_rooms, logout, retry_recording_segment,
+    route_not_found, start_login, update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
@@ -73,6 +77,11 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_room_snapshots))
         .routes(routes!(list_room_live_sessions))
         .routes(routes!(stream_danmaku))
+        .routes(routes!(list_room_recording_runs))
+        .routes(routes!(list_recording_run_segments))
+        .routes(routes!(get_recording_segment_content))
+        .routes(routes!(retry_recording_segment))
+        .routes(routes!(list_room_danmaku_messages))
         .route_layer(middleware::from_fn(require_admin));
 
     OpenApiRouter::new().nest(API_PREFIX, public.merge(authenticated).merge(admin))
@@ -100,6 +109,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
@@ -112,10 +123,19 @@ mod tests {
     use tower_sessions::{MemoryStore, Session};
 
     use insight_application::danmaku::DanmakuHub;
-    use insight_application::query::MonitoringQueryService;
+    use insight_application::query::{
+        DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
+    };
+    use insight_application::recording::spool_segment_path;
     use insight_application::targets::RoomService;
+    use insight_domain::danmaku::DanmakuMessage;
     use insight_domain::ports::{
-        MonitoringReadRepository, MonitoringRepository, RepositoryError, RoomRepository,
+        DanmakuReadRepository, DanmakuRepository, MonitoringReadRepository, MonitoringRepository,
+        RecordingReadRepository, RecordingRepository, RecordingStorage, RecordingStorageError,
+        RepositoryError, RoomRepository,
+    };
+    use insight_domain::recording::{
+        RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
     };
     use insight_domain::room::MonitorRoom;
     use insight_domain::session::{LiveSession, LiveStatus};
@@ -314,6 +334,276 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeRecordingRepository {
+        state: Mutex<FakeRecordingState>,
+    }
+
+    #[derive(Default)]
+    struct FakeRecordingState {
+        runs: Vec<RecordingRun>,
+        segments: Vec<RecordingSegment>,
+        objects: HashMap<String, Vec<u8>>,
+    }
+
+    #[async_trait]
+    impl RecordingRepository for FakeRecordingRepository {
+        async fn insert_run(&self, run: &RecordingRun) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().runs.push(run.clone());
+            Ok(())
+        }
+
+        async fn update_run(&self, run: &RecordingRun) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.runs.iter_mut().find(|item| item.id == run.id) else {
+                return Err(RepositoryError::InvalidData("run missing".to_string()));
+            };
+            *stored = run.clone();
+            Ok(())
+        }
+
+        async fn interrupt_running_runs(
+            &self,
+            live_session_id: Uuid,
+            ended_at: chrono::DateTime<chrono::Utc>,
+            failure: &str,
+        ) -> Result<u64, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let mut changed = 0;
+            for run in &mut state.runs {
+                if run.live_session_id == live_session_id
+                    && run.status == RecordingRunStatus::Running
+                {
+                    run.status = RecordingRunStatus::Interrupted;
+                    run.ended_at = Some(ended_at.max(run.started_at));
+                    run.failure = Some(failure.to_string());
+                    changed += 1;
+                }
+            }
+            Ok(changed)
+        }
+
+        async fn insert_segment(&self, segment: &RecordingSegment) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().segments.push(segment.clone());
+            Ok(())
+        }
+
+        async fn update_segment(&self, segment: &RecordingSegment) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.segments.iter_mut().find(|item| item.id == segment.id) else {
+                return Err(RepositoryError::InvalidData("segment missing".to_string()));
+            };
+            *stored = segment.clone();
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl RecordingReadRepository for FakeRecordingRepository {
+        async fn list_runs(
+            &self,
+            room_id: Uuid,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<RecordingRun>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            let mut items: Vec<_> = state
+                .runs
+                .iter()
+                .filter(|run| run.room_id == room_id)
+                .cloned()
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse(item.started_at));
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_runs(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .runs
+                .iter()
+                .filter(|run| run.room_id == room_id)
+                .count() as u64)
+        }
+
+        async fn find_run(
+            &self,
+            room_id: Uuid,
+            run_id: Uuid,
+        ) -> Result<Option<RecordingRun>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .runs
+                .iter()
+                .find(|run| run.id == run_id && run.room_id == room_id)
+                .cloned())
+        }
+
+        async fn list_segments(
+            &self,
+            run_id: Uuid,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<RecordingSegment>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            let mut items: Vec<_> = state
+                .segments
+                .iter()
+                .filter(|segment| segment.run_id == run_id)
+                .cloned()
+                .collect();
+            items.sort_by_key(|item| item.sequence);
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_segments(&self, run_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .segments
+                .iter()
+                .filter(|segment| segment.run_id == run_id)
+                .count() as u64)
+        }
+
+        async fn find_segment(
+            &self,
+            room_id: Uuid,
+            segment_id: Uuid,
+        ) -> Result<Option<RecordingSegment>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            let Some(segment) = state
+                .segments
+                .iter()
+                .find(|segment| segment.id == segment_id)
+            else {
+                return Ok(None);
+            };
+            let owns_run = state
+                .runs
+                .iter()
+                .any(|run| run.id == segment.run_id && run.room_id == room_id);
+            Ok(owns_run.then(|| segment.clone()))
+        }
+
+        async fn list_recoverable_segments(
+            &self,
+        ) -> Result<Vec<RecordingSegment>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .segments
+                .iter()
+                .filter(|segment| segment.status != RecordingSegmentStatus::Ready)
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[async_trait]
+    impl RecordingStorage for FakeRecordingRepository {
+        async fn put_bytes(
+            &self,
+            object_key: &str,
+            bytes: Vec<u8>,
+        ) -> Result<(), RecordingStorageError> {
+            self.state
+                .lock()
+                .unwrap()
+                .objects
+                .insert(object_key.to_string(), bytes);
+            Ok(())
+        }
+
+        async fn get_bytes(
+            &self,
+            object_key: &str,
+        ) -> Result<Option<Vec<u8>>, RecordingStorageError> {
+            Ok(self.state.lock().unwrap().objects.get(object_key).cloned())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeDanmakuRepository {
+        messages: Mutex<Vec<DanmakuMessage>>,
+    }
+
+    #[async_trait]
+    impl DanmakuRepository for FakeDanmakuRepository {
+        async fn insert(&self, message: &DanmakuMessage) -> Result<(), RepositoryError> {
+            self.messages.lock().unwrap().push(message.clone());
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl DanmakuReadRepository for FakeDanmakuRepository {
+        async fn list_messages(
+            &self,
+            room_id: Uuid,
+            live_session_id: Option<Uuid>,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<DanmakuMessage>, RepositoryError> {
+            let messages = self.messages.lock().unwrap();
+            let mut items: Vec<_> = messages
+                .iter()
+                .filter(|message| {
+                    message.room_id == room_id
+                        && live_session_id
+                            .is_none_or(|session| message.live_session_id == Some(session))
+                })
+                .cloned()
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse((item.received_at, item.id)));
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_messages(
+            &self,
+            room_id: Uuid,
+            live_session_id: Option<Uuid>,
+        ) -> Result<u64, RepositoryError> {
+            Ok(self
+                .messages
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|message| {
+                    message.room_id == room_id
+                        && live_session_id
+                            .is_none_or(|session| message.live_session_id == Some(session))
+                })
+                .count() as u64)
+        }
+    }
+
+    struct TestHandles {
+        monitoring: Arc<FakeMonitoringRepository>,
+        hub: Arc<DanmakuHub>,
+        recording: Arc<FakeRecordingRepository>,
+        danmaku: Arc<FakeDanmakuRepository>,
+        spool_root: PathBuf,
+    }
+
     async fn set_session_identity(session: &Session, user_type: UserType) {
         let identity = SessionIdentity {
             subject: "subject-1".to_string(),
@@ -337,10 +627,10 @@ mod tests {
     }
 
     fn test_app() -> Router {
-        test_app_with_monitoring().0
+        test_app_with_services().0
     }
 
-    fn test_app_with_monitoring() -> (Router, Arc<FakeMonitoringRepository>, Arc<DanmakuHub>) {
+    fn test_app_with_services() -> (Router, TestHandles) {
         let repository: Arc<dyn RoomRepository> = Arc::new(FakeRoomRepository::default());
         let rooms = Arc::new(RoomService::new(repository));
         let monitoring_store = Arc::new(FakeMonitoringRepository::default());
@@ -349,10 +639,29 @@ mod tests {
             monitoring_store.clone(),
             monitoring_store.clone(),
         ));
+        let recording_store = Arc::new(FakeRecordingRepository::default());
+        let spool_root =
+            std::env::temp_dir().join(format!("insight-control-test-{}", Uuid::now_v7()));
+        let recording_read: Arc<dyn RecordingReadRepository> = recording_store.clone();
+        let recording_write: Arc<dyn RecordingRepository> = recording_store.clone();
+        let recording_storage: Arc<dyn RecordingStorage> = recording_store.clone();
+        let recording = Arc::new(RecordingQueryService::new(
+            rooms.clone(),
+            recording_read,
+            recording_write,
+            recording_storage,
+            spool_root.clone(),
+            1,
+        ));
+        let danmaku_store = Arc::new(FakeDanmakuRepository::default());
+        let danmaku_read: Arc<dyn DanmakuReadRepository> = danmaku_store.clone();
+        let danmaku_queries = Arc::new(DanmakuQueryService::new(rooms.clone(), danmaku_read));
         let danmaku_hub = Arc::new(DanmakuHub::new(32));
         let state = AppState {
             rooms,
             monitoring,
+            recording,
+            danmaku_queries,
             auth: Arc::new(AuthState::test_state()),
             danmaku_hub: danmaku_hub.clone(),
         };
@@ -368,8 +677,13 @@ mod tests {
         );
         (
             router(state).merge(session_routes).layer(session_layer),
-            monitoring_store,
-            danmaku_hub,
+            TestHandles {
+                monitoring: monitoring_store,
+                hub: danmaku_hub,
+                recording: recording_store,
+                danmaku: danmaku_store,
+                spool_root,
+            },
         )
     }
 
@@ -729,7 +1043,8 @@ mod tests {
 
     #[tokio::test]
     async fn monitoring_queries_return_latest_status_history_and_sessions() {
-        let (app, monitoring, _) = test_app_with_monitoring();
+        let (app, handles) = test_app_with_services();
+        let monitoring = &handles.monitoring;
         let cookie = login_cookie(&app, "admin").await;
         let rooms_uri = format!("{API_PREFIX}/rooms");
         let created = send(
@@ -844,7 +1159,8 @@ mod tests {
         use tokio_tungstenite::tungstenite::Message as ClientMessage;
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-        let (app, _, hub) = test_app_with_monitoring();
+        let (app, handles) = test_app_with_services();
+        let hub = &handles.hub;
         let cookie = login_cookie(&app, "admin").await;
         let rooms_uri = format!("{API_PREFIX}/rooms");
         let create = send(
@@ -914,5 +1230,420 @@ mod tests {
         }
         let _ = websocket.close(None).await;
         server.abort();
+    }
+
+    async fn create_test_room(
+        app: &Router,
+        cookie: &str,
+        platform_room_id: &str,
+    ) -> (String, Uuid) {
+        let created = send(
+            app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/rooms"),
+                cookie,
+                Some(json!({"platform":"douyin","platformRoomId":platform_room_id,"pollIntervalSecs":30})),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = response_json(created).await;
+        let id = created["id"].as_str().unwrap().to_string();
+        let room_id = Uuid::parse_str(&id).unwrap();
+        (id, room_id)
+    }
+
+    #[tokio::test]
+    async fn recording_queries_return_runs_segments_and_ranged_content() {
+        let (app, handles) = test_app_with_services();
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "record-q1").await;
+        let started_at = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let mut run = RecordingRun::start(room_id, Uuid::now_v7(), started_at);
+        run.finish(
+            RecordingRunStatus::Completed,
+            started_at + chrono::Duration::seconds(60),
+            Some(0),
+            None,
+        );
+        let mut first = RecordingSegment::pending(
+            run.id,
+            0,
+            format!("recordings/{}/0.ts", run.id),
+            "local".to_string(),
+            "video/mp2t".to_string(),
+            started_at,
+            started_at + chrono::Duration::seconds(3),
+        );
+        first.status = RecordingSegmentStatus::Ready;
+        first.byte_size = Some(6);
+        first.attempts = 1;
+        first.uploaded_at = Some(started_at + chrono::Duration::seconds(4));
+        let mut second = first.clone();
+        second.id = Uuid::now_v7();
+        second.sequence = 1;
+        second.object_key = format!("recordings/{}/1.ts", run.id);
+        {
+            let mut state = handles.recording.state.lock().unwrap();
+            state
+                .objects
+                .insert(first.object_key.clone(), b"abcdef".to_vec());
+            state.runs.push(run.clone());
+            state.segments.push(first.clone());
+            state.segments.push(second);
+        }
+        let runs = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/recording-runs"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(runs.status(), StatusCode::OK);
+        let runs = response_json(runs).await;
+        assert_eq!(runs["total"], 1);
+        assert_eq!(runs["items"][0]["id"], run.id.to_string());
+        assert_eq!(runs["items"][0]["status"], "completed");
+
+        let segments = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/recording-runs/{}/segments?page=1&size=1",
+                    run.id
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(segments.status(), StatusCode::OK);
+        let segments = response_json(segments).await;
+        assert_eq!(segments["total"], 2);
+        assert_eq!(segments["items"][0]["sequence"], 0);
+        assert_eq!(
+            segments["items"][0]["contentUrl"],
+            format!(
+                "{API_PREFIX}/rooms/{id}/recording-segments/{}/content",
+                first.id
+            )
+        );
+        let second_page = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/recording-runs/{}/segments?page=2&size=1",
+                    run.id
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response_json(second_page).await["items"][0]["sequence"], 1);
+
+        let content_uri = format!(
+            "{API_PREFIX}/rooms/{id}/recording-segments/{}/content",
+            first.id
+        );
+        let content = send(&app, room_request(Method::GET, &content_uri, &cookie, None)).await;
+        assert_eq!(content.status(), StatusCode::OK);
+        assert_eq!(
+            content.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp2t"
+        );
+        assert_eq!(
+            content.headers().get(header::ACCEPT_RANGES).unwrap(),
+            "bytes"
+        );
+        assert_eq!(
+            to_bytes(content.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+            b"abcdef".to_vec()
+        );
+
+        let ranged = send(
+            &app,
+            Request::builder()
+                .uri(&content_uri)
+                .header(header::COOKIE, &cookie)
+                .header(header::RANGE, "bytes=1-3")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(ranged.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            ranged.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 1-3/6"
+        );
+        assert_eq!(ranged.headers().get(header::CONTENT_LENGTH).unwrap(), "3");
+        assert_eq!(
+            to_bytes(ranged.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+            b"bcd".to_vec()
+        );
+
+        let unsatisfiable = send(
+            &app,
+            Request::builder()
+                .uri(&content_uri)
+                .header(header::COOKIE, &cookie)
+                .header(header::RANGE, "bytes=99-100")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(unsatisfiable.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(
+            unsatisfiable.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes */6"
+        );
+
+        let missing_run = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/recording-runs/{}/segments",
+                    Uuid::now_v7()
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing_run.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response_json(missing_run).await["code"],
+            "RECORDING_RUN_NOT_FOUND"
+        );
+
+        let mut pending = first.clone();
+        pending.id = Uuid::now_v7();
+        pending.sequence = 2;
+        pending.status = RecordingSegmentStatus::Pending;
+        pending.byte_size = None;
+        pending.uploaded_at = None;
+        let pending_id = pending.id;
+        handles
+            .recording
+            .state
+            .lock()
+            .unwrap()
+            .segments
+            .push(pending);
+        let not_ready = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/recording-segments/{pending_id}/content"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(not_ready.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(not_ready).await["code"],
+            "RECORDING_SEGMENT_NOT_READY"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_segment_retry_uploads_spool_file_and_updates_metadata() {
+        let (app, handles) = test_app_with_services();
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "record-retry1").await;
+        let now = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let run = RecordingRun::start(room_id, Uuid::now_v7(), now);
+        let mut segment = RecordingSegment::pending(
+            run.id,
+            0,
+            format!("recordings/{}/0.ts", run.id),
+            "local".to_string(),
+            "video/mp2t".to_string(),
+            now,
+            now + chrono::Duration::seconds(3),
+        );
+        segment.status = RecordingSegmentStatus::Failed;
+        segment.failure = Some("upload failed".to_string());
+        segment.attempts = 2;
+        let path = spool_segment_path(&handles.spool_root, run.id, segment.sequence);
+        tokio::fs::create_dir_all(path.parent().unwrap())
+            .await
+            .unwrap();
+        tokio::fs::write(&path, b"ts-bytes").await.unwrap();
+        {
+            let mut state = handles.recording.state.lock().unwrap();
+            state.runs.push(run);
+            state.segments.push(segment.clone());
+        }
+        let response = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/recording-segments/{}/retry",
+                    segment.id
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["status"], "ready");
+        assert_eq!(body["attempts"], 3);
+        assert!(body["failure"].is_null());
+        assert_eq!(body["byteSize"], 8);
+        assert_eq!(body["sha256"].as_str().unwrap().len(), 64);
+        assert!(!path.exists());
+        {
+            let state = handles.recording.state.lock().unwrap();
+            assert_eq!(
+                state.objects.get(&segment.object_key),
+                Some(&b"ts-bytes".to_vec())
+            );
+            let stored = state
+                .segments
+                .iter()
+                .find(|item| item.id == segment.id)
+                .unwrap();
+            assert_eq!(stored.status, RecordingSegmentStatus::Ready);
+            assert_eq!(stored.attempts, 3);
+        }
+
+        let again = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/recording-segments/{}/retry",
+                    segment.id
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(again).await["code"],
+            "RECORDING_SEGMENT_NOT_RETRYABLE"
+        );
+        let _ = tokio::fs::remove_dir_all(&handles.spool_root).await;
+    }
+
+    #[tokio::test]
+    async fn danmaku_history_is_paginated_filtered_and_ordered_newest_first() {
+        let (app, handles) = test_app_with_services();
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "danmaku-history1").await;
+        let other_room = Uuid::now_v7();
+        let session_a = Uuid::now_v7();
+        let session_b = Uuid::now_v7();
+        let now = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let messages = [
+            (
+                room_id,
+                Some(session_a),
+                "a1",
+                now + chrono::Duration::seconds(1),
+            ),
+            (
+                room_id,
+                Some(session_b),
+                "b2",
+                now + chrono::Duration::seconds(2),
+            ),
+            (
+                room_id,
+                Some(session_a),
+                "a3",
+                now + chrono::Duration::seconds(3),
+            ),
+            (
+                other_room,
+                Some(session_a),
+                "other",
+                now + chrono::Duration::seconds(4),
+            ),
+        ];
+        {
+            let mut stored = handles.danmaku.messages.lock().unwrap();
+            for (message_room, session, content, received_at) in messages {
+                stored.push(
+                    DanmakuMessage::new(
+                        message_room,
+                        session,
+                        Some(format!("msg-{content}")),
+                        Some("tester".to_string()),
+                        content.to_string(),
+                        received_at,
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        let first_page = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/danmaku/messages?page=1&size=2"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(first_page.status(), StatusCode::OK);
+        let body = response_json(first_page).await;
+        assert_eq!(body["total"], 3);
+        assert_eq!(body["items"].as_array().unwrap().len(), 2);
+        assert_eq!(body["items"][0]["content"], "a3");
+        assert_eq!(body["items"][1]["content"], "b2");
+        assert_eq!(body["items"][0]["liveSessionId"], session_a.to_string());
+
+        let filtered = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/rooms/{id}/danmaku/messages?liveSessionId={session_a}&size=10"
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(filtered.status(), StatusCode::OK);
+        let body = response_json(filtered).await;
+        assert_eq!(body["total"], 2);
+        assert_eq!(body["items"][0]["content"], "a3");
+        assert_eq!(body["items"][1]["content"], "a1");
+
+        let missing = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{}/danmaku/messages", Uuid::now_v7()),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(missing).await["code"], "ROOM_NOT_FOUND");
     }
 }

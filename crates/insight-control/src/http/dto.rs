@@ -6,6 +6,7 @@ use insight_application::targets::RoomPage;
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::error::DomainError;
 use insight_domain::platform::Platform;
+use insight_domain::recording::{RecordingRun, RecordingSegment};
 use insight_domain::room::{MonitorRoom, MonitorRoomUpdate, NewMonitorRoom};
 use insight_domain::session::LiveSession;
 use insight_domain::snapshot::RoomSnapshot;
@@ -14,6 +15,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::auth::SessionIdentity;
+use crate::http::router::API_PREFIX;
 
 /// Response body for the health endpoint.
 #[derive(Debug, Serialize, ToSchema)]
@@ -348,6 +350,201 @@ impl From<DanmakuMessage> for DanmakuMessageResponse {
             username: message.username,
             content: message.content,
             received_at: message.received_at,
+        }
+    }
+}
+
+/// Query parameters for a room's stored danmaku history.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuHistoryQuery {
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+    /// Restrict history to one live session of the room.
+    pub live_session_id: Option<Uuid>,
+}
+
+/// One page of stored danmaku messages.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuMessageListResponse {
+    /// Messages on this page, newest first.
+    pub items: Vec<DanmakuMessageResponse>,
+    /// Total number of matching messages.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<MonitoringPage<DanmakuMessage>> for DanmakuMessageListResponse {
+    fn from(page: MonitoringPage<DanmakuMessage>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(DanmakuMessageResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// One recording run attempt for a room.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingRunResponse {
+    /// Recording run identifier.
+    pub id: Uuid,
+    /// Room this run belongs to.
+    pub room_id: Uuid,
+    /// Live session covered by this run.
+    pub live_session_id: Uuid,
+    /// Recording state: `running`, `completed`, `failed`, or `interrupted`.
+    pub status: String,
+    /// When the recorder process started.
+    pub started_at: DateTime<Utc>,
+    /// When the recording ended, if finished.
+    pub ended_at: Option<DateTime<Utc>>,
+    /// Process exit code, when available.
+    pub exit_code: Option<i32>,
+    /// Short failure description without secrets.
+    pub failure: Option<String>,
+}
+
+impl From<RecordingRun> for RecordingRunResponse {
+    fn from(run: RecordingRun) -> Self {
+        Self {
+            id: run.id,
+            room_id: run.room_id,
+            live_session_id: run.live_session_id,
+            status: run.status.as_str().to_string(),
+            started_at: run.started_at,
+            ended_at: run.ended_at,
+            exit_code: run.exit_code,
+            failure: run.failure,
+        }
+    }
+}
+
+/// One page of recording runs for a room.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingRunListResponse {
+    /// Runs on this page, newest first.
+    pub items: Vec<RecordingRunResponse>,
+    /// Total number of runs for the room.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<MonitoringPage<RecordingRun>> for RecordingRunListResponse {
+    fn from(page: MonitoringPage<RecordingRun>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(RecordingRunResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// One finalized recording segment and its playback endpoint.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingSegmentResponse {
+    /// Recording segment identifier.
+    pub id: Uuid,
+    /// Recording run that produced this segment.
+    pub run_id: Uuid,
+    /// Zero-based order within the run.
+    pub sequence: u32,
+    /// MIME type of the segment bytes.
+    pub content_type: String,
+    /// Stored size when written successfully.
+    pub byte_size: Option<u64>,
+    /// Hex SHA-256 checksum when known.
+    pub sha256: Option<String>,
+    /// Segment start timestamp.
+    pub started_at: DateTime<Utc>,
+    /// Segment end timestamp.
+    pub ended_at: DateTime<Utc>,
+    /// Upload state: `pending`, `ready`, or `failed`.
+    pub status: String,
+    /// Last upload failure, if any.
+    pub failure: Option<String>,
+    /// Total upload attempts made so far.
+    pub attempts: u32,
+    /// When the object became ready.
+    pub uploaded_at: Option<DateTime<Utc>>,
+    /// Admin endpoint that serves this segment's bytes.
+    pub content_url: String,
+}
+
+impl RecordingSegmentResponse {
+    /// Convert segment metadata and build its playback path for the owning room.
+    pub fn from_segment(room_id: Uuid, segment: RecordingSegment) -> Self {
+        let content_url = format!(
+            "{API_PREFIX}/rooms/{room_id}/recording-segments/{}/content",
+            segment.id
+        );
+        Self {
+            id: segment.id,
+            run_id: segment.run_id,
+            sequence: segment.sequence,
+            content_type: segment.content_type,
+            byte_size: segment.byte_size,
+            sha256: segment.sha256,
+            started_at: segment.started_at,
+            ended_at: segment.ended_at,
+            status: segment.status.as_str().to_string(),
+            failure: segment.failure,
+            attempts: segment.attempts,
+            uploaded_at: segment.uploaded_at,
+            content_url,
+        }
+    }
+}
+
+/// One page of finalized recording segments in playback order.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingSegmentListResponse {
+    /// Segments on this page, in recording order.
+    pub items: Vec<RecordingSegmentResponse>,
+    /// Total number of segments for the run.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl RecordingSegmentListResponse {
+    /// Convert a page of segments for one room's recording run.
+    pub fn from_page(room_id: Uuid, page: MonitoringPage<RecordingSegment>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(|segment| RecordingSegmentResponse::from_segment(room_id, segment))
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
         }
     }
 }

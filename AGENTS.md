@@ -81,7 +81,13 @@ These instructions apply to the entire repository.
   OpenDAL filesystem storage and keeps run/segment metadata in PostgreSQL. The admin WebSocket
   at `/rooms/{id}/danmaku` pushes validated messages as JSON. The Douyin adapter bootstraps an
   anonymous site cookie when no Cookie is configured and signs its own WebSocket handshake; do
-  not log stream URLs, cookies or signatures. See `.agents/rules/tech-stack.md`.
+  not log stream URLs, cookies or signatures. Admins list recording runs at
+  `/rooms/{id}/recording-runs`, list a run's segments at `/rooms/{id}/recording-runs/{run_id}/segments`,
+  read bytes (with single-range support) at `/rooms/{id}/recording-segments/{segment_id}/content`,
+  and retry failed segments at `/rooms/{id}/recording-segments/{segment_id}/retry`. Stored
+  danmaku history is at `/rooms/{id}/danmaku/messages`, optionally filtered by `liveSessionId`.
+  Startup retries pending/failed segments from their deterministic spool path and retains spool
+  files that still fail. See `.agents/rules/tech-stack.md`.
 - All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
   Define the prefix once; it is independent of the workspace package version.
 - Video analytics use the approved ONNX Runtime path (`ort`) in Rust for person detection,

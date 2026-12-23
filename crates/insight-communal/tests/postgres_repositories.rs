@@ -8,8 +8,8 @@ use insight_communal::persistence::{
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::platform::Platform;
 use insight_domain::ports::{
-    DanmakuRepository, MonitoringReadRepository, MonitoringRepository, RecordingRepository,
-    RepositoryError, RoomRepository,
+    DanmakuReadRepository, DanmakuRepository, MonitoringReadRepository, MonitoringRepository,
+    RecordingReadRepository, RecordingRepository, RepositoryError, RoomRepository,
 };
 use insight_domain::recording::{
     RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
@@ -250,6 +250,20 @@ async fn recording_and_danmaku_round_trip_through_postgres() {
         Some("test failure".to_string()),
     );
     recordings.update_run(&first_run).await.unwrap();
+    let known_runs = recordings.list_runs(room.id, 10, 0).await.unwrap();
+    assert_eq!(known_runs, vec![first_run.clone()]);
+    assert_eq!(recordings.count_runs(room.id).await.unwrap(), 1);
+    assert_eq!(
+        recordings.find_run(room.id, first_run.id).await.unwrap(),
+        Some(first_run.clone())
+    );
+    assert!(
+        recordings
+            .find_run(Uuid::now_v7(), first_run.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let second_run = RecordingRun::start(room.id, session.id, now(1_790_000_030));
     recordings.insert_run(&second_run).await.unwrap();
@@ -267,6 +281,11 @@ async fn recording_and_danmaku_round_trip_through_postgres() {
             .await
             .unwrap();
     assert_eq!(run_status, "interrupted");
+    let ordered_runs = recordings.list_runs(room.id, 10, 0).await.unwrap();
+    assert_eq!(ordered_runs.len(), 2);
+    assert_eq!(ordered_runs[0].id, second_run.id);
+    assert_eq!(ordered_runs[1].id, first_run.id);
+    assert_eq!(recordings.count_runs(room.id).await.unwrap(), 2);
 
     let segment = RecordingSegment::pending(
         second_run.id,
@@ -278,6 +297,14 @@ async fn recording_and_danmaku_round_trip_through_postgres() {
         now(1_790_000_040),
     );
     recordings.insert_segment(&segment).await.unwrap();
+    assert!(
+        recordings
+            .list_recoverable_segments()
+            .await
+            .unwrap()
+            .iter()
+            .any(|item| item.id == segment.id)
+    );
     let mut ready = segment.clone();
     ready.status = RecordingSegmentStatus::Ready;
     ready.byte_size = Some(123);
@@ -293,6 +320,33 @@ async fn recording_and_danmaku_round_trip_through_postgres() {
     .await
     .unwrap();
     assert_eq!(stored, ("ready".to_string(), Some(123), 2));
+    assert!(
+        recordings
+            .list_recoverable_segments()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.id != segment.id)
+    );
+    assert_eq!(
+        recordings
+            .list_segments(second_run.id, 10, 0)
+            .await
+            .unwrap(),
+        vec![ready.clone()]
+    );
+    assert_eq!(recordings.count_segments(second_run.id).await.unwrap(), 1);
+    assert_eq!(
+        recordings.find_segment(room.id, segment.id).await.unwrap(),
+        Some(ready.clone())
+    );
+    assert!(
+        recordings
+            .find_segment(Uuid::now_v7(), segment.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let danmaku = PostgresDanmakuRepository::new(pool.clone());
     let message = DanmakuMessage::new(
@@ -313,6 +367,51 @@ async fn recording_and_danmaku_round_trip_through_postgres() {
             .await
             .unwrap();
     assert_eq!(count, 1);
+    assert_eq!(
+        danmaku.list_messages(room.id, None, 10, 0).await.unwrap(),
+        vec![message.clone()]
+    );
+    assert_eq!(danmaku.count_messages(room.id, None).await.unwrap(), 1);
+    assert_eq!(
+        danmaku
+            .list_messages(room.id, Some(session.id), 10, 0)
+            .await
+            .unwrap(),
+        vec![message.clone()]
+    );
+    assert_eq!(
+        danmaku
+            .count_messages(room.id, Some(Uuid::now_v7()))
+            .await
+            .unwrap(),
+        0
+    );
+    let newer = DanmakuMessage::new(
+        room.id,
+        Some(session.id),
+        Some("message-2".to_string()),
+        Some("tester".to_string()),
+        "newer".to_string(),
+        now(1_790_000_050),
+    )
+    .unwrap();
+    danmaku.insert(&newer).await.unwrap();
+    assert_eq!(
+        danmaku.list_messages(room.id, None, 1, 0).await.unwrap(),
+        vec![newer.clone()]
+    );
+    assert_eq!(
+        danmaku.list_messages(room.id, None, 1, 1).await.unwrap(),
+        vec![message.clone()]
+    );
+    assert_eq!(danmaku.count_messages(room.id, None).await.unwrap(), 2);
+    assert_eq!(
+        danmaku
+            .list_messages(room.id, Some(Uuid::now_v7()), 10, 0)
+            .await
+            .unwrap(),
+        Vec::new()
+    );
 
     rooms.delete(room.id).await.unwrap();
     let count: i64 =

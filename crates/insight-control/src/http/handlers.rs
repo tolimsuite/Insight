@@ -1,23 +1,28 @@
 //! Request handlers that call application use cases.
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Extension, State};
-use axum::http::header::LOCATION;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{
+    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use chrono::Utc;
 use tower_sessions::Session;
 use uuid::Uuid;
 
-use insight_application::query::MonitoringQueryError;
+use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceError};
 use insight_domain::room::MonitorRoomUpdate;
 
 use crate::auth::{Audience, AuthState, SessionIdentity};
 use crate::http::dto::{
     CallbackQuery, CreateRoomRequest, CurrentMonitoringResponse, CurrentUserResponse,
-    HealthResponse, ListRoomsQuery, LiveSessionListResponse, ProblemDetails, RoomListResponse,
-    RoomResponse, SnapshotListResponse, UpdateRoomRequest,
+    DanmakuHistoryQuery, DanmakuMessageListResponse, HealthResponse, ListRoomsQuery,
+    LiveSessionListResponse, ProblemDetails, RecordingRunListResponse,
+    RecordingSegmentListResponse, RecordingSegmentResponse, RoomListResponse, RoomResponse,
+    SnapshotListResponse, UpdateRoomRequest,
 };
 use crate::http::error::{ApiError, RequestContext};
 use crate::http::extract::{ApiJson, ApiPath, ApiQuery};
@@ -319,6 +324,290 @@ pub async fn list_room_live_sessions(
             .map(|page| Json(LiveSessionListResponse::from(page)).into_response())
             .map_err(ApiError::from),
     )
+}
+
+/// List recording runs for a room, newest first.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/recording-runs",
+    tag = "recordings",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ListRoomsQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of recording runs", body = RecordingRunListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn list_room_recording_runs(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => return context.reject(ApiError::from(RecordingQueryError::Invalid(error))),
+    };
+    context.finish(
+        state
+            .recording
+            .list_runs(id, page)
+            .await
+            .map(|page| Json(RecordingRunListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// List finalized segments of one recording run in playback order.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/recording-runs/{run_id}/segments",
+    tag = "recordings",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ("run_id" = Uuid, Path, description = "Recording run identifier"),
+        ListRoomsQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of recording segments in playback order", body = RecordingSegmentListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room or recording run not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn list_recording_run_segments(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath((id, run_id)): ApiPath<(Uuid, Uuid)>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => return context.reject(ApiError::from(RecordingQueryError::Invalid(error))),
+    };
+    context.finish(
+        state
+            .recording
+            .list_segments(id, run_id, page)
+            .await
+            .map(|page| Json(RecordingSegmentListResponse::from_page(id, page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Read bytes of a ready recording segment, with optional single-range support.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/recording-segments/{segment_id}/content",
+    tag = "recordings",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ("segment_id" = Uuid, Path, description = "Recording segment identifier")
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "The complete segment bytes"),
+        (status = 206, description = "The requested byte range of the segment"),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room, segment, or stored content not found", body = ProblemDetails),
+        (status = 409, description = "Segment is not ready for playback", body = ProblemDetails),
+        (status = 416, description = "Requested range is not satisfiable"),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn get_recording_segment_content(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath((id, segment_id)): ApiPath<(Uuid, Uuid)>,
+    headers: HeaderMap,
+) -> Response {
+    let content = match state.recording.load_segment_content(id, segment_id).await {
+        Ok(content) => content,
+        Err(error) => return context.reject(ApiError::from(error)),
+    };
+    let length = content.bytes.len();
+    let range = match parse_byte_range(headers.get(RANGE), length) {
+        Ok(range) => range,
+        Err(()) => {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+            response.headers_mut().insert(
+                CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{length}"))
+                    .expect("content range is a valid header value"),
+            );
+            response
+                .headers_mut()
+                .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            return response;
+        }
+    };
+    let (status, body, content_range) = match range {
+        Some((start, end)) => (
+            StatusCode::PARTIAL_CONTENT,
+            content.bytes[start..=end].to_vec(),
+            Some(format!("bytes {start}-{end}/{length}")),
+        ),
+        None => (StatusCode::OK, content.bytes, None),
+    };
+    let content_type = HeaderValue::from_str(&content.segment.content_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+    let body_length = body.len();
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(CONTENT_TYPE, content_type);
+    headers.insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        CONTENT_LENGTH,
+        HeaderValue::from_str(&body_length.to_string())
+            .expect("content length is a valid header value"),
+    );
+    if let Some(value) = content_range {
+        headers.insert(
+            CONTENT_RANGE,
+            HeaderValue::from_str(&value).expect("content range is a valid header value"),
+        );
+    }
+    response
+}
+
+/// Retry uploading a failed segment from its retained local spool file.
+#[utoipa::path(
+    post,
+    path = "/rooms/{id}/recording-segments/{segment_id}/retry",
+    tag = "recordings",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ("segment_id" = Uuid, Path, description = "Recording segment identifier")
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "The segment metadata after a successful retry", body = RecordingSegmentResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room or segment not found", body = ProblemDetails),
+        (status = 409, description = "Segment is not retryable", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn retry_recording_segment(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath((id, segment_id)): ApiPath<(Uuid, Uuid)>,
+) -> Response {
+    context.finish(
+        state
+            .recording
+            .retry_segment(id, segment_id)
+            .await
+            .map(|segment| {
+                Json(RecordingSegmentResponse::from_segment(id, segment)).into_response()
+            })
+            .map_err(ApiError::from),
+    )
+}
+
+/// List stored danmaku history for a room, newest first.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/danmaku/messages",
+    tag = "danmaku",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        DanmakuHistoryQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of stored danmaku messages", body = DanmakuMessageListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn list_room_danmaku_messages(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<DanmakuHistoryQuery>,
+) -> Response {
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::from(MonitoringQueryError::Invalid(error)));
+        }
+    };
+    context.finish(
+        state
+            .danmaku_queries
+            .list_messages(id, query.live_session_id, page)
+            .await
+            .map(|page| Json(DanmakuMessageListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+fn parse_byte_range(
+    header: Option<&HeaderValue>,
+    length: usize,
+) -> Result<Option<(usize, usize)>, ()> {
+    let Some(header) = header else {
+        return Ok(None);
+    };
+    let value = header.to_str().map_err(|_| ())?;
+    let spec = value.strip_prefix("bytes=").ok_or(())?;
+    if spec.contains(',') {
+        return Err(());
+    }
+    let (start, end) = spec.split_once('-').ok_or(())?;
+    if start.is_empty() {
+        let suffix = end.parse::<usize>().map_err(|_| ())?;
+        if suffix == 0 || length == 0 {
+            return Err(());
+        }
+        return Ok(Some((length.saturating_sub(suffix), length - 1)));
+    }
+    let start = start.parse::<usize>().map_err(|_| ())?;
+    if start >= length {
+        return Err(());
+    }
+    let end = if end.is_empty() {
+        length - 1
+    } else {
+        end.parse::<usize>().map_err(|_| ())?.min(length - 1)
+    };
+    if end < start {
+        return Err(());
+    }
+    Ok(Some((start, end)))
 }
 
 /// Start a BrainID OIDC authorization-code flow.

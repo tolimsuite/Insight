@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
 use insight_application::recording::{
     FinalizedSegment, LiveRecorder, RecorderPlan, RecordingError, RecordingExit, SegmentSink,
+    spool_run_dir,
 };
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -37,7 +38,7 @@ impl LiveRecorder for FfmpegLiveRecorder {
         cancellation: CancellationToken,
         sink: Arc<dyn SegmentSink>,
     ) -> Result<RecordingExit, RecordingError> {
-        let run_dir = self.spool_root.join(plan.run_id.to_string());
+        let run_dir = spool_run_dir(&self.spool_root, plan.run_id);
         tokio::fs::create_dir_all(&run_dir).await?;
         let pattern = run_dir.join(format!("{}_%06d.ts", plan.run_id));
         let started_at = Utc::now();

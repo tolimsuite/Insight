@@ -6,7 +6,7 @@ use axum::Json;
 use axum::http::{HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use insight_application::query::MonitoringQueryError;
+use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::RoomServiceError;
 use insight_domain::ports::RepositoryError;
 use uuid::Uuid;
@@ -188,6 +188,58 @@ impl From<MonitoringQueryError> for ApiError {
                 Some("The requested room does not exist.".to_string()),
             ),
             MonitoringQueryError::Repository(error) => from_repository(error),
+        }
+    }
+}
+
+impl From<RecordingQueryError> for ApiError {
+    fn from(error: RecordingQueryError) -> Self {
+        match error {
+            RecordingQueryError::Invalid(domain) => Self::client(
+                StatusCode::BAD_REQUEST,
+                domain.code(),
+                "Invalid recording query",
+                Some(domain.to_string()),
+            ),
+            RecordingQueryError::RoomNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ROOM_NOT_FOUND",
+                "Room not found",
+                Some("The requested room does not exist.".to_string()),
+            ),
+            RecordingQueryError::RunNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "RECORDING_RUN_NOT_FOUND",
+                "Recording run not found",
+                Some("The requested recording run does not exist for this room.".to_string()),
+            ),
+            RecordingQueryError::SegmentNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "RECORDING_SEGMENT_NOT_FOUND",
+                "Recording segment not found",
+                Some("The requested recording segment does not exist for this room.".to_string()),
+            ),
+            RecordingQueryError::SegmentContentNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "RECORDING_SEGMENT_CONTENT_NOT_FOUND",
+                "Recording segment content not found",
+                Some("The stored content for this segment is missing.".to_string()),
+            ),
+            RecordingQueryError::SegmentNotReady => Self::client(
+                StatusCode::CONFLICT,
+                "RECORDING_SEGMENT_NOT_READY",
+                "Recording segment is not ready",
+                Some("The segment has not been uploaded successfully yet.".to_string()),
+            ),
+            RecordingQueryError::SegmentNotRetryable => Self::client(
+                StatusCode::CONFLICT,
+                "RECORDING_SEGMENT_NOT_RETRYABLE",
+                "Recording segment is not retryable",
+                Some("Only failed recording segments can be retried manually.".to_string()),
+            ),
+            RecordingQueryError::Repository(error) => from_repository(error),
+            RecordingQueryError::Storage(error) => Self::internal(error),
+            RecordingQueryError::Recording(error) => Self::internal(error),
         }
     }
 }

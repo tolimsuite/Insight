@@ -157,6 +157,49 @@ pub trait RecordingRepository: Send + Sync {
     async fn update_segment(&self, segment: &RecordingSegment) -> Result<(), RepositoryError>;
 }
 
+/// Read-side queries over recording runs and finalized segments.
+#[async_trait]
+pub trait RecordingReadRepository: Send + Sync {
+    /// List recording runs for a room, newest first.
+    async fn list_runs(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<RecordingRun>, RepositoryError>;
+
+    /// Count recording runs for a room.
+    async fn count_runs(&self, room_id: Uuid) -> Result<u64, RepositoryError>;
+
+    /// Find one recording run belonging to a room.
+    async fn find_run(
+        &self,
+        room_id: Uuid,
+        run_id: Uuid,
+    ) -> Result<Option<RecordingRun>, RepositoryError>;
+
+    /// List finalized segments of a run in playback order.
+    async fn list_segments(
+        &self,
+        run_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<RecordingSegment>, RepositoryError>;
+
+    /// Count finalized segments of a run.
+    async fn count_segments(&self, run_id: Uuid) -> Result<u64, RepositoryError>;
+
+    /// Find one segment only when its run belongs to the room.
+    async fn find_segment(
+        &self,
+        room_id: Uuid,
+        segment_id: Uuid,
+    ) -> Result<Option<RecordingSegment>, RepositoryError>;
+
+    /// List all pending or failed segments that can still be uploaded.
+    async fn list_recoverable_segments(&self) -> Result<Vec<RecordingSegment>, RepositoryError>;
+}
+
 /// Errors returned by the recording object-storage port.
 #[derive(Debug, thiserror::Error)]
 pub enum RecordingStorageError {
@@ -174,6 +217,9 @@ pub trait RecordingStorage: Send + Sync {
         object_key: &str,
         bytes: Vec<u8>,
     ) -> Result<(), RecordingStorageError>;
+
+    /// Read stored bytes under a server-generated object key.
+    async fn get_bytes(&self, object_key: &str) -> Result<Option<Vec<u8>>, RecordingStorageError>;
 }
 
 /// Persistence port for collected danmaku messages.
@@ -181,4 +227,24 @@ pub trait RecordingStorage: Send + Sync {
 pub trait DanmakuRepository: Send + Sync {
     /// Store one validated chat message.
     async fn insert(&self, message: &DanmakuMessage) -> Result<(), RepositoryError>;
+}
+
+/// Read-side queries over stored danmaku messages.
+#[async_trait]
+pub trait DanmakuReadRepository: Send + Sync {
+    /// List messages for a room, newest first, optionally restricted to one live session.
+    async fn list_messages(
+        &self,
+        room_id: Uuid,
+        live_session_id: Option<Uuid>,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<DanmakuMessage>, RepositoryError>;
+
+    /// Count messages for a room, optionally restricted to one live session.
+    async fn count_messages(
+        &self,
+        room_id: Uuid,
+        live_session_id: Option<Uuid>,
+    ) -> Result<u64, RepositoryError>;
 }

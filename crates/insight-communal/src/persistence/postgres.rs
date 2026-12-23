@@ -5,10 +5,12 @@ use chrono::{DateTime, Utc};
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::platform::Platform;
 use insight_domain::ports::{
-    DanmakuRepository, MonitoringReadRepository, MonitoringRepository, RecordingRepository,
-    RepositoryError, RoomRepository,
+    DanmakuReadRepository, DanmakuRepository, MonitoringReadRepository, MonitoringRepository,
+    RecordingReadRepository, RecordingRepository, RepositoryError, RoomRepository,
 };
-use insight_domain::recording::{RecordingRun, RecordingSegment};
+use insight_domain::recording::{
+    RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
+};
 use insight_domain::room::MonitorRoom;
 use insight_domain::session::{LiveSession, LiveStatus};
 use insight_domain::snapshot::RoomSnapshot;
@@ -403,6 +405,102 @@ impl PostgresRecordingRepository {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct RecordingRunRow {
+    id: Uuid,
+    room_id: Uuid,
+    live_session_id: Uuid,
+    status: String,
+    started_at: DateTime<Utc>,
+    ended_at: Option<DateTime<Utc>>,
+    exit_code: Option<i32>,
+    failure: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RecordingSegmentRow {
+    id: Uuid,
+    run_id: Uuid,
+    sequence: i32,
+    object_key: String,
+    bucket: String,
+    content_type: String,
+    byte_size: Option<i64>,
+    sha256: Option<String>,
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+    status: String,
+    failure: Option<String>,
+    attempts: i32,
+    uploaded_at: Option<DateTime<Utc>>,
+}
+
+fn recording_run_from_row(row: RecordingRunRow) -> Result<RecordingRun, RepositoryError> {
+    let status = match row.status.as_str() {
+        "running" => RecordingRunStatus::Running,
+        "completed" => RecordingRunStatus::Completed,
+        "failed" => RecordingRunStatus::Failed,
+        "interrupted" => RecordingRunStatus::Interrupted,
+        other => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown recording run status: {other}"
+            )));
+        }
+    };
+    Ok(RecordingRun {
+        id: row.id,
+        room_id: row.room_id,
+        live_session_id: row.live_session_id,
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        status,
+        exit_code: row.exit_code,
+        failure: row.failure,
+    })
+}
+
+fn recording_segment_from_row(
+    row: RecordingSegmentRow,
+) -> Result<RecordingSegment, RepositoryError> {
+    let sequence = u32::try_from(row.sequence)
+        .map_err(|_| RepositoryError::InvalidData("segment sequence is negative".to_string()))?;
+    let status = match row.status.as_str() {
+        "pending" => RecordingSegmentStatus::Pending,
+        "ready" => RecordingSegmentStatus::Ready,
+        "failed" => RecordingSegmentStatus::Failed,
+        other => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown recording segment status: {other}"
+            )));
+        }
+    };
+    let byte_size = row
+        .byte_size
+        .map(|value| {
+            u64::try_from(value)
+                .map_err(|_| RepositoryError::InvalidData("segment size is negative".to_string()))
+        })
+        .transpose()?;
+    let attempts = u32::try_from(row.attempts)
+        .map_err(|_| RepositoryError::InvalidData("segment attempts is negative".to_string()))?;
+    Ok(RecordingSegment {
+        id: row.id,
+        run_id: row.run_id,
+        sequence,
+        object_key: row.object_key,
+        bucket: row.bucket,
+        content_type: row.content_type,
+        byte_size,
+        sha256: row.sha256,
+        started_at: row.started_at,
+        ended_at: row.ended_at,
+        status,
+        failure: row.failure,
+        attempts,
+        uploaded_at: row.uploaded_at,
+    })
+}
+
 #[async_trait]
 impl RecordingRepository for PostgresRecordingRepository {
     async fn insert_run(&self, run: &RecordingRun) -> Result<(), RepositoryError> {
@@ -526,6 +624,118 @@ impl RecordingRepository for PostgresRecordingRepository {
     }
 }
 
+#[async_trait]
+impl RecordingReadRepository for PostgresRecordingRepository {
+    async fn list_runs(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<RecordingRun>, RepositoryError> {
+        let offset = i64::try_from(offset).map_err(|_| {
+            RepositoryError::InvalidData("pagination offset is out of range".to_string())
+        })?;
+        let rows = sqlx::query_as::<_, RecordingRunRow>(
+            "SELECT id, room_id, live_session_id, status, started_at, ended_at, exit_code, failure FROM insight_recording_run WHERE room_id = $1 ORDER BY started_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+            .bind(room_id)
+            .bind(i64::from(limit))
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(recording_run_from_row).collect()
+    }
+
+    async fn count_runs(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM insight_recording_run WHERE room_id = $1",
+        )
+        .bind(room_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        u64::try_from(count)
+            .map_err(|_| RepositoryError::InvalidData("negative recording run count".to_string()))
+    }
+
+    async fn find_run(
+        &self,
+        room_id: Uuid,
+        run_id: Uuid,
+    ) -> Result<Option<RecordingRun>, RepositoryError> {
+        let row = sqlx::query_as::<_, RecordingRunRow>(
+            "SELECT id, room_id, live_session_id, status, started_at, ended_at, exit_code, failure FROM insight_recording_run WHERE id = $1 AND room_id = $2",
+        )
+            .bind(run_id)
+            .bind(room_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        row.map(recording_run_from_row).transpose()
+    }
+
+    async fn list_segments(
+        &self,
+        run_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<RecordingSegment>, RepositoryError> {
+        let offset = i64::try_from(offset).map_err(|_| {
+            RepositoryError::InvalidData("pagination offset is out of range".to_string())
+        })?;
+        let rows = sqlx::query_as::<_, RecordingSegmentRow>(
+            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at FROM insight_recording_segment WHERE run_id = $1 ORDER BY sequence ASC LIMIT $2 OFFSET $3",
+        )
+            .bind(run_id)
+            .bind(i64::from(limit))
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(recording_segment_from_row).collect()
+    }
+
+    async fn count_segments(&self, run_id: Uuid) -> Result<u64, RepositoryError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM insight_recording_segment WHERE run_id = $1",
+        )
+        .bind(run_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        u64::try_from(count).map_err(|_| {
+            RepositoryError::InvalidData("negative recording segment count".to_string())
+        })
+    }
+
+    async fn find_segment(
+        &self,
+        room_id: Uuid,
+        segment_id: Uuid,
+    ) -> Result<Option<RecordingSegment>, RepositoryError> {
+        let row = sqlx::query_as::<_, RecordingSegmentRow>(
+            "SELECT s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id WHERE s.id = $1 AND r.room_id = $2",
+        )
+            .bind(segment_id)
+            .bind(room_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        row.map(recording_segment_from_row).transpose()
+    }
+
+    async fn list_recoverable_segments(&self) -> Result<Vec<RecordingSegment>, RepositoryError> {
+        let rows = sqlx::query_as::<_, RecordingSegmentRow>(
+            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at FROM insight_recording_segment WHERE status IN ('pending', 'failed') ORDER BY created_at ASC, id ASC",
+        )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(recording_segment_from_row).collect()
+    }
+}
+
 /// PostgreSQL repository for collected danmaku messages.
 #[derive(Debug, Clone)]
 pub struct PostgresDanmakuRepository {
@@ -556,5 +766,73 @@ impl DanmakuRepository for PostgresDanmakuRepository {
         .await
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct DanmakuMessageRow {
+    id: Uuid,
+    room_id: Uuid,
+    live_session_id: Option<Uuid>,
+    platform_message_id: Option<String>,
+    username: Option<String>,
+    content: String,
+    received_at: DateTime<Utc>,
+}
+
+impl From<DanmakuMessageRow> for DanmakuMessage {
+    fn from(row: DanmakuMessageRow) -> Self {
+        Self {
+            id: row.id,
+            room_id: row.room_id,
+            live_session_id: row.live_session_id,
+            platform_message_id: row.platform_message_id,
+            username: row.username,
+            content: row.content,
+            received_at: row.received_at,
+        }
+    }
+}
+
+#[async_trait]
+impl DanmakuReadRepository for PostgresDanmakuRepository {
+    async fn list_messages(
+        &self,
+        room_id: Uuid,
+        live_session_id: Option<Uuid>,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<DanmakuMessage>, RepositoryError> {
+        let offset = i64::try_from(offset).map_err(|_| {
+            RepositoryError::InvalidData("pagination offset is out of range".to_string())
+        })?;
+        let rows = sqlx::query_as::<_, DanmakuMessageRow>(
+            "SELECT id, room_id, live_session_id, platform_message_id, username, content, received_at FROM insight_danmaku_message WHERE room_id = $1 AND ($2::uuid IS NULL OR live_session_id = $2) ORDER BY received_at DESC, id DESC LIMIT $3 OFFSET $4",
+        )
+        .bind(room_id)
+        .bind(live_session_id)
+        .bind(i64::from(limit))
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(rows.into_iter().map(DanmakuMessage::from).collect())
+    }
+
+    async fn count_messages(
+        &self,
+        room_id: Uuid,
+        live_session_id: Option<Uuid>,
+    ) -> Result<u64, RepositoryError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM insight_danmaku_message WHERE room_id = $1 AND ($2::uuid IS NULL OR live_session_id = $2)",
+        )
+        .bind(room_id)
+        .bind(live_session_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        u64::try_from(count)
+            .map_err(|_| RepositoryError::InvalidData("negative danmaku count".to_string()))
     }
 }

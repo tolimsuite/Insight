@@ -6,4 +6,5 @@
           http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/pro/liquibase-pro-4.3.xsd">
     <include file="0.1.0-changelog.xml" relativeToChangelogFile="true"/>
     <include file="0.2.0-changelog.xml" relativeToChangelogFile="true"/>
+    <include file="0.3.0-changelog.xml" relativeToChangelogFile="true"/>
 </databaseChangeLog>
