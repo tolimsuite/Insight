@@ -193,17 +193,20 @@ pub enum AuthFlowError {
 impl AuthState {
     /// Discover BrainID metadata and build the user and admin OIDC clients.
     pub async fn from_settings(settings: &OidcSettings) -> Result<Self, AuthInitError> {
-        let issuer = IssuerUrl::new(settings.issuer_url.clone())
-            .map_err(|error| AuthInitError::InvalidIssuer(error.to_string()))?;
         let http_client = openidconnect::reqwest::ClientBuilder::new()
             .redirect(openidconnect::reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| AuthInitError::HttpClient(error.to_string()))?;
-        let metadata = CoreProviderMetadata::discover_async(issuer, &http_client)
-            .await
-            .map_err(|error| AuthInitError::Discovery(error.to_string()))?;
-        let user_client = Self::build_client(&metadata, &settings.user)?;
-        let admin_client = Self::build_client(&metadata, &settings.admin)?;
+        let user_issuer_url = settings.client_issuer_url(&settings.user);
+        let admin_issuer_url = settings.client_issuer_url(&settings.admin);
+        let user_metadata = Self::discover_metadata(user_issuer_url, &http_client).await?;
+        let admin_metadata = if admin_issuer_url == user_issuer_url {
+            user_metadata.clone()
+        } else {
+            Self::discover_metadata(admin_issuer_url, &http_client).await?
+        };
+        let user_client = Self::build_client(&user_metadata, &settings.user)?;
+        let admin_client = Self::build_client(&admin_metadata, &settings.admin)?;
 
         Ok(Self {
             user_client,
@@ -211,6 +214,17 @@ impl AuthState {
             http_client,
             scopes: settings.scopes.iter().cloned().map(Scope::new).collect(),
         })
+    }
+
+    async fn discover_metadata(
+        issuer_url: &str,
+        http_client: &openidconnect::reqwest::Client,
+    ) -> Result<CoreProviderMetadata, AuthInitError> {
+        let issuer = IssuerUrl::new(issuer_url.to_string())
+            .map_err(|error| AuthInitError::InvalidIssuer(error.to_string()))?;
+        CoreProviderMetadata::discover_async(issuer, http_client)
+            .await
+            .map_err(|error| AuthInitError::Discovery(error.to_string()))
     }
 
     fn build_client(
@@ -399,12 +413,14 @@ impl AuthState {
             client_secret: "user-secret".to_string(),
             redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/user"
                 .to_string(),
+            issuer_url: String::new(),
         };
         let admin_settings = insight_shared::config::OidcClientSettings {
             client_id: "insight-admin".to_string(),
             client_secret: "admin-secret".to_string(),
             redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/admin"
                 .to_string(),
+            issuer_url: String::new(),
         };
         Self {
             user_client: Self::build_client(&metadata, &user_settings)

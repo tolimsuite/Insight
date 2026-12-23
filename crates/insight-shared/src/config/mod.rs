@@ -84,26 +84,29 @@ impl fmt::Debug for DatabaseSettings {
 }
 
 /// BrainID OpenID Connect settings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct OidcSettings {
-    /// BrainID issuer URL used for OpenID Connect discovery.
+    /// Shared BrainID issuer URL used for discovery when a client has no issuer URL.
     pub issuer_url: String,
     /// OIDC client used by the user-facing sign-in flow.
     pub user: OidcClientSettings,
     /// OIDC client used by the admin sign-in flow.
     pub admin: OidcClientSettings,
     /// Additional scopes requested after the mandatory `openid` scope.
+    ///
+    /// BrainID's `profile` claims currently include an `updated_at` string that openidconnect
+    /// rejects, so this defaults to empty. The `user_type` claim is emitted without `profile`.
     pub scopes: Vec<String>,
 }
 
-impl Default for OidcSettings {
-    fn default() -> Self {
-        Self {
-            issuer_url: String::new(),
-            user: OidcClientSettings::default(),
-            admin: OidcClientSettings::default(),
-            scopes: vec!["profile".to_string()],
+impl OidcSettings {
+    /// Return the issuer for `client`, falling back to the shared issuer URL.
+    pub fn client_issuer_url<'a>(&'a self, client: &'a OidcClientSettings) -> &'a str {
+        if client.issuer_url.trim().is_empty() {
+            &self.issuer_url
+        } else {
+            &client.issuer_url
         }
     }
 }
@@ -118,6 +121,8 @@ pub struct OidcClientSettings {
     pub client_secret: String,
     /// Absolute callback URL registered for this client.
     pub redirect_uri: String,
+    /// OIDC issuer URL for this client; falls back to `oidc.issuer_url` when empty.
+    pub issuer_url: String,
 }
 
 impl fmt::Debug for OidcClientSettings {
@@ -127,6 +132,7 @@ impl fmt::Debug for OidcClientSettings {
             .field("client_id", &self.client_id)
             .field("client_secret", &"<redacted>")
             .field("redirect_uri", &self.redirect_uri)
+            .field("issuer_url", &self.issuer_url)
             .finish()
     }
 }
@@ -592,13 +598,17 @@ impl Settings {
                 "database.max_connections must be greater than zero".to_string(),
             ));
         }
-        if self.oidc.issuer_url.trim().is_empty() {
-            return Err(SettingsError::Invalid(
-                "oidc.issuer_url must be configured".to_string(),
-            ));
+        for (prefix, client) in [
+            ("oidc.user", &self.oidc.user),
+            ("oidc.admin", &self.oidc.admin),
+        ] {
+            validate_oidc_client(prefix, client)?;
+            if self.oidc.client_issuer_url(client).trim().is_empty() {
+                return Err(SettingsError::Invalid(format!(
+                    "{prefix}.issuer_url or oidc.issuer_url must be configured"
+                )));
+            }
         }
-        validate_oidc_client("oidc.user", &self.oidc.user)?;
-        validate_oidc_client("oidc.admin", &self.oidc.admin)?;
         if self.session.cookie_name.trim().is_empty() {
             return Err(SettingsError::Invalid(
                 "session.cookie_name must not be empty".to_string(),
@@ -895,6 +905,7 @@ mod tests {
         assert_eq!(settings.recording.retention_days, 0);
         assert_eq!(settings.recording.retention_scan_interval_secs, 3_600);
         assert!(!settings.realtime.enabled);
+        assert!(settings.oidc.scopes.is_empty());
         assert_eq!(settings.realtime.sample_interval_secs, 5);
         assert_eq!(settings.realtime.present_confirmations, 2);
         assert_eq!(settings.realtime.absent_confirmations, 2);
@@ -972,6 +983,34 @@ mod tests {
             settings.validate(),
             Err(SettingsError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn per_client_oidc_issuers_override_the_shared_issuer() {
+        let shared = OidcSettings {
+            issuer_url: "https://shared.example".to_string(),
+            ..OidcSettings::default()
+        };
+        assert_eq!(
+            shared.client_issuer_url(&shared.user),
+            "https://shared.example"
+        );
+
+        let overridden = OidcSettings {
+            user: OidcClientSettings {
+                issuer_url: "https://user.example".to_string(),
+                ..OidcClientSettings::default()
+            },
+            ..shared.clone()
+        };
+        assert_eq!(
+            overridden.client_issuer_url(&overridden.user),
+            "https://user.example"
+        );
+        assert_eq!(
+            overridden.client_issuer_url(&overridden.admin),
+            "https://shared.example"
+        );
     }
 
     #[test]

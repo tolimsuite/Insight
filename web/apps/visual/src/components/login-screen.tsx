@@ -53,7 +53,7 @@ export function LoginScreen(): ReactElement {
           登录后进入监控墙
         </Button>
         <Typography.Text type="secondary" style={{ display: 'block', marginTop: 16 }}>
-          BrainID 统一身份认证 · 管理员会话
+          BrainID 统一身份认证
         </Typography.Text>
       </section>
     </main>
