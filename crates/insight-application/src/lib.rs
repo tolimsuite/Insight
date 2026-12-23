@@ -4,6 +4,8 @@
 //! on transport or concrete infrastructure crates.
 
 pub mod alerts;
+pub mod danmaku;
 pub mod monitoring;
 pub mod query;
+pub mod recording;
 pub mod targets;

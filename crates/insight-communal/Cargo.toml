@@ -11,13 +11,23 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
 governor.workspace = true
+insight-application.workspace = true
 insight-domain.workspace = true
 insight-shared.workspace = true
+md-5.workspace = true
+opendal.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

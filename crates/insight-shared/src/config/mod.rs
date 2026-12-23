@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -21,6 +22,8 @@ pub struct Settings {
     pub monitoring: MonitoringSettings,
     /// Douyin platform adapter settings.
     pub douyin: DouyinSettings,
+    /// Recording process and segment storage settings.
+    pub recording: RecordingSettings,
 }
 
 /// HTTP server settings.
@@ -209,6 +212,40 @@ impl fmt::Debug for DouyinSettings {
     }
 }
 
+/// Recording process and segment upload settings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RecordingSettings {
+    /// Whether live sessions should be handed to FFmpeg.
+    pub enabled: bool,
+    /// FFmpeg executable name or absolute path.
+    pub ffmpeg_path: String,
+    /// Local directory for active recording files.
+    pub spool_dir: PathBuf,
+    /// Root directory of the local object-storage backend.
+    pub storage_root: PathBuf,
+    /// Logical bucket name stored with segment metadata.
+    pub bucket: String,
+    /// Duration of each recorded segment in seconds.
+    pub segment_seconds: u32,
+    /// Number of upload attempts for each finalized segment.
+    pub upload_attempts: u32,
+}
+
+impl Default for RecordingSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ffmpeg_path: "ffmpeg".to_string(),
+            spool_dir: PathBuf::from("data/recording-spool"),
+            storage_root: PathBuf::from("data/recordings"),
+            bucket: "local".to_string(),
+            segment_seconds: 60,
+            upload_attempts: 3,
+        }
+    }
+}
+
 /// Errors returned while loading application settings.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -283,6 +320,36 @@ impl Settings {
         if self.douyin.request_timeout_secs == 0 {
             return Err(SettingsError::Invalid(
                 "douyin.request_timeout_secs must be greater than zero".to_string(),
+            ));
+        }
+        if self.recording.ffmpeg_path.trim().is_empty() {
+            return Err(SettingsError::Invalid(
+                "recording.ffmpeg_path must not be empty".to_string(),
+            ));
+        }
+        if self.recording.spool_dir.as_os_str().is_empty() {
+            return Err(SettingsError::Invalid(
+                "recording.spool_dir must not be empty".to_string(),
+            ));
+        }
+        if self.recording.storage_root.as_os_str().is_empty() {
+            return Err(SettingsError::Invalid(
+                "recording.storage_root must not be empty".to_string(),
+            ));
+        }
+        if self.recording.bucket.trim().is_empty() {
+            return Err(SettingsError::Invalid(
+                "recording.bucket must not be empty".to_string(),
+            ));
+        }
+        if !(1..=3_600).contains(&self.recording.segment_seconds) {
+            return Err(SettingsError::Invalid(
+                "recording.segment_seconds must be between 1 and 3600".to_string(),
+            ));
+        }
+        if !(1..=10).contains(&self.recording.upload_attempts) {
+            return Err(SettingsError::Invalid(
+                "recording.upload_attempts must be between 1 and 10".to_string(),
             ));
         }
         Ok(())

@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
+use insight_application::danmaku::DanmakuService;
 use insight_application::monitoring::{MonitoringOutcome, MonitoringService};
+use insight_application::recording::RecordingService;
 use insight_application::targets::RoomService;
 use insight_domain::ports::LiveStatusProbe;
 use tokio::task::JoinSet;
@@ -20,6 +22,8 @@ pub struct MonitoringScheduler {
     probe: Arc<dyn LiveStatusProbe>,
     scan_interval: Duration,
     max_concurrent_polls: usize,
+    recording: Option<Arc<RecordingService>>,
+    danmaku: Option<Arc<DanmakuService>>,
 }
 
 impl MonitoringScheduler {
@@ -37,7 +41,21 @@ impl MonitoringScheduler {
             probe,
             scan_interval,
             max_concurrent_polls,
+            recording: None,
+            danmaku: None,
         }
+    }
+
+    /// Attach recording supervision for live sessions.
+    pub fn with_recording(mut self, recording: Arc<RecordingService>) -> Self {
+        self.recording = Some(recording);
+        self
+    }
+
+    /// Attach realtime danmaku collection for live sessions.
+    pub fn with_danmaku(mut self, danmaku: Arc<DanmakuService>) -> Self {
+        self.danmaku = Some(danmaku);
+        self
     }
 
     /// Run until the cancellation token is triggered.
@@ -67,6 +85,8 @@ impl MonitoringScheduler {
                         );
                         let monitoring = self.monitoring.clone();
                         let probe = self.probe.clone();
+                        let recording = self.recording.clone();
+                        let danmaku = self.danmaku.clone();
                         let semaphore = semaphore.clone();
                         let token = cancellation.clone();
                         tasks.spawn(async move {
@@ -93,13 +113,34 @@ impl MonitoringScheduler {
                                 .await
                             {
                                 Ok(MonitoringOutcome::Started { session_id }) => {
+                                    if let Some(recording) = &recording {
+                                        recording.ensure_recording(&room, session_id).await;
+                                    }
+                                    if let Some(danmaku) = &danmaku {
+                                        danmaku.ensure_collecting(&room, session_id).await;
+                                    }
                                     tracing::info!(
                                         room_id = %room.id,
                                         %session_id,
                                         "live session started"
                                     );
                                 }
+                                Ok(MonitoringOutcome::Continued { session_id }) => {
+                                    if let Some(recording) = &recording {
+                                        recording.ensure_recording(&room, session_id).await;
+                                    }
+                                    if let Some(danmaku) = &danmaku {
+                                        danmaku.ensure_collecting(&room, session_id).await;
+                                    }
+                                    tracing::debug!(room_id = %room.id, %session_id, "live session continued");
+                                }
                                 Ok(MonitoringOutcome::Ended { session_id }) => {
+                                    if let Some(recording) = &recording {
+                                        recording.stop_recording(session_id).await;
+                                    }
+                                    if let Some(danmaku) = &danmaku {
+                                        danmaku.stop_collecting(session_id).await;
+                                    }
                                     tracing::info!(
                                         room_id = %room.id,
                                         %session_id,

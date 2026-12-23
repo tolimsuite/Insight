@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd
+          http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/pro/liquibase-pro-4.3.xsd">
+    <changeSet id="0.2.0-recording-and-danmaku" author="Insight">
+        <createTable tableName="insight_recording_run">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_recording_run"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="live_session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ended_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="exit_code" type="INTEGER"/>
+            <column name="failure" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_recording_run" baseColumnNames="room_id, live_session_id"
+                                 constraintName="fk_insight_recording_run_live_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="room_id, id"
+                                 onDelete="CASCADE"/>
+        <createIndex tableName="insight_recording_run" indexName="idx_insight_recording_run_room_started">
+            <column name="room_id"/>
+            <column name="started_at"/>
+        </createIndex>
+        <createIndex tableName="insight_recording_run" indexName="idx_insight_recording_run_live_session">
+            <column name="live_session_id"/>
+        </createIndex>
+        <sql>ALTER TABLE insight_recording_run ADD CONSTRAINT ck_insight_recording_run_status CHECK (status IN ('running', 'completed', 'failed', 'interrupted'));</sql>
+        <sql>ALTER TABLE insight_recording_run ADD CONSTRAINT ck_insight_recording_run_time_order CHECK (ended_at IS NULL OR ended_at &gt;= started_at);</sql>
+        <createTable tableName="insight_recording_segment">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_recording_segment"/>
+            </column>
+            <column name="run_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="sequence" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="object_key" type="VARCHAR(1024)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="bucket" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="content_type" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="byte_size" type="BIGINT"/>
+            <column name="sha256" type="VARCHAR(64)"/>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="ended_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="failure" type="TEXT"/>
+            <column name="attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="uploaded_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_recording_segment" baseColumnNames="run_id"
+                                 constraintName="fk_insight_recording_segment_run"
+                                 referencedTableName="insight_recording_run" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addUniqueConstraint tableName="insight_recording_segment" columnNames="run_id, sequence"
+                             constraintName="uq_insight_recording_segment_run_sequence"/>
+        <addUniqueConstraint tableName="insight_recording_segment" columnNames="object_key"
+                             constraintName="uq_insight_recording_segment_object_key"/>
+        <sql>ALTER TABLE insight_recording_segment ADD CONSTRAINT ck_insight_recording_segment_status CHECK (status IN ('pending', 'ready', 'failed'));</sql>
+        <sql>ALTER TABLE insight_recording_segment ADD CONSTRAINT ck_insight_recording_segment_time_order CHECK (ended_at &gt;= started_at);</sql>
+        <sql>ALTER TABLE insight_recording_segment ADD CONSTRAINT ck_insight_recording_segment_attempts CHECK (attempts &gt;= 0);</sql>
+        <createTable tableName="insight_danmaku_message">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_danmaku_message"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="live_session_id" type="UUID"/>
+            <column name="platform_message_id" type="TEXT"/>
+            <column name="username" type="TEXT"/>
+            <column name="content" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="received_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_danmaku_message" baseColumnNames="room_id"
+                                 constraintName="fk_insight_danmaku_message_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_danmaku_message" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_danmaku_message_live_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id"
+                                 onDelete="SET NULL"/>
+        <createIndex tableName="insight_danmaku_message" indexName="idx_insight_danmaku_message_room_received">
+            <column name="room_id"/>
+            <column name="received_at"/>
+        </createIndex>
+        <createIndex tableName="insight_danmaku_message" indexName="idx_insight_danmaku_message_live_session">
+            <column name="live_session_id"/>
+        </createIndex>
+        <addUniqueConstraint tableName="insight_danmaku_message" columnNames="room_id, platform_message_id"
+                             constraintName="uq_insight_danmaku_message_room_message"/>
+    </changeSet>
+</databaseChangeLog>

@@ -1,18 +1,29 @@
 //! Insight main entry point.
 
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use insight_application::danmaku::{DanmakuHub, DanmakuService};
 use insight_application::monitoring::MonitoringService;
+use insight_application::query::MonitoringQueryService;
+use insight_application::recording::RecordingService;
 use insight_application::targets::RoomService;
-use insight_communal::persistence::{PostgresMonitoringRepository, PostgresRoomRepository};
-use insight_communal::platform::DouyinLiveProbe;
+use insight_communal::persistence::{
+    PostgresDanmakuRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
+    PostgresRoomRepository,
+};
+use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
+use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorage};
 use insight_control::auth::AuthState;
 use insight_control::http::router::{router, session_manager_layer};
 use insight_control::http::state::AppState;
-use insight_domain::ports::{LiveStatusProbe, MonitoringRepository, RoomRepository};
+use insight_domain::ports::{
+    DanmakuRepository, LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository,
+    MonitoringRepository, RecordingRepository, RoomRepository,
+};
 use insight_scheduler::scheduler::MonitoringScheduler;
 use insight_shared::config::Settings;
 use insight_shared::telemetry;
@@ -34,10 +45,16 @@ async fn main() -> anyhow::Result<()> {
 
     let room_repository: Arc<dyn RoomRepository> =
         Arc::new(PostgresRoomRepository::new(pool.clone()));
-    let monitoring_repository: Arc<dyn MonitoringRepository> =
-        Arc::new(PostgresMonitoringRepository::new(pool.clone()));
+    let monitoring_store = Arc::new(PostgresMonitoringRepository::new(pool.clone()));
+    let monitoring_repository: Arc<dyn MonitoringRepository> = monitoring_store.clone();
+    let monitoring_read_repository: Arc<dyn MonitoringReadRepository> = monitoring_store;
     let rooms = Arc::new(RoomService::new(room_repository));
-    let monitoring = Arc::new(MonitoringService::new(monitoring_repository));
+    let monitoring = Arc::new(MonitoringService::new(monitoring_repository.clone()));
+    let monitoring_queries = Arc::new(MonitoringQueryService::new(
+        rooms.clone(),
+        monitoring_read_repository,
+        monitoring_repository,
+    ));
 
     let auth = Arc::new(
         AuthState::from_settings(&settings.oidc)
@@ -54,12 +71,53 @@ async fn main() -> anyhow::Result<()> {
         .context("build Douyin HTTP client")?;
     let requests_per_second = NonZeroU32::new(settings.douyin.requests_per_second)
         .context("validate Douyin rate limit")?;
-    let probe: Arc<dyn LiveStatusProbe> = Arc::new(DouyinLiveProbe::new(
-        douyin_http,
-        douyin_base_url,
+    let douyin_probe = Arc::new(DouyinLiveProbe::new(
+        douyin_http.clone(),
+        douyin_base_url.clone(),
         settings.douyin.cookie.clone(),
         requests_per_second,
     ));
+    let danmaku_http = douyin_http.clone();
+    let danmaku_base_url = douyin_base_url.clone();
+    let probe: Arc<dyn LiveStatusProbe> = douyin_probe.clone();
+    let stream_provider: Arc<dyn LiveStreamProvider> = douyin_probe;
+    let danmaku_source = Arc::new(DouyinDanmakuSource::new(
+        danmaku_http,
+        danmaku_base_url,
+        settings.douyin.cookie.clone(),
+    ));
+    let danmaku_hub = Arc::new(DanmakuHub::new(512));
+    let danmaku_repository: Arc<dyn DanmakuRepository> =
+        Arc::new(PostgresDanmakuRepository::new(pool.clone()));
+    let danmaku = Arc::new(DanmakuService::new(
+        danmaku_repository,
+        danmaku_source,
+        danmaku_hub.clone(),
+    ));
+
+    let recording = if settings.recording.enabled {
+        let spool_dir = absolute_directory(&settings.recording.spool_dir)
+            .context("prepare recording spool directory")?;
+        let storage_root = absolute_directory(&settings.recording.storage_root)
+            .context("prepare recording storage root")?;
+        let storage = OpenDalRecordingStorage::filesystem(&storage_root)
+            .map_err(|error| anyhow::anyhow!("initialize recording storage: {error}"))?;
+        let recording_repository: Arc<dyn RecordingRepository> =
+            Arc::new(PostgresRecordingRepository::new(pool.clone()));
+        let recorder =
+            FfmpegLiveRecorder::new(PathBuf::from(&settings.recording.ffmpeg_path), spool_dir);
+        Some(Arc::new(RecordingService::new(
+            recording_repository,
+            Arc::new(storage),
+            Arc::new(recorder),
+            stream_provider,
+            settings.recording.bucket.clone(),
+            settings.recording.segment_seconds,
+            settings.recording.upload_attempts,
+        )))
+    } else {
+        None
+    };
 
     let session_store = PostgresStore::new(pool.clone())
         .with_schema_name("public")
@@ -69,17 +127,24 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         rooms: rooms.clone(),
+        monitoring: monitoring_queries,
         auth,
+        danmaku_hub,
     };
     let app = router(state).layer(session_manager_layer(session_store, &settings.session));
 
-    let scheduler = MonitoringScheduler::new(
+    let mut scheduler = MonitoringScheduler::new(
         rooms,
         monitoring,
         probe,
         Duration::from_secs(settings.monitoring.scan_interval_secs),
         settings.monitoring.max_concurrent_polls,
     );
+    if let Some(recording) = &recording {
+        scheduler = scheduler.with_recording(recording.clone());
+        tracing::info!("live recording is enabled");
+    }
+    scheduler = scheduler.with_danmaku(danmaku.clone());
     let cancellation = CancellationToken::new();
     let scheduler_handle = tokio::spawn(scheduler.run(cancellation.child_token()));
 
@@ -102,8 +167,22 @@ async fn main() -> anyhow::Result<()> {
             tracing::error!(%error, "monitoring scheduler task failed");
         }
     }
+    if let Some(recording) = &recording {
+        recording.shutdown().await;
+    }
+    danmaku.shutdown().await;
     serve_result.context("serve HTTP API")?;
     Ok(())
+}
+
+fn absolute_directory(path: &Path) -> anyhow::Result<PathBuf> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    std::fs::create_dir_all(&path)?;
+    Ok(path)
 }
 
 async fn shutdown_signal() {

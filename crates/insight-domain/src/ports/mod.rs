@@ -1,9 +1,12 @@
 //! Port traits implemented by infrastructure adapters.
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::danmaku::DanmakuMessage;
 use crate::platform::Platform;
+use crate::recording::{RecordingRun, RecordingSegment};
 use crate::room::MonitorRoom;
 use crate::session::{LiveRoomObservation, LiveSession};
 use crate::snapshot::RoomSnapshot;
@@ -69,6 +72,36 @@ pub trait MonitoringRepository: Send + Sync {
     async fn insert_snapshot(&self, snapshot: &RoomSnapshot) -> Result<(), RepositoryError>;
 }
 
+/// Read-side queries over live sessions and snapshots.
+#[async_trait]
+pub trait MonitoringReadRepository: Send + Sync {
+    /// Return the most recent snapshot for a room.
+    async fn latest_snapshot(&self, room_id: Uuid)
+    -> Result<Option<RoomSnapshot>, RepositoryError>;
+
+    /// List snapshots for a room, newest first.
+    async fn list_snapshots(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<RoomSnapshot>, RepositoryError>;
+
+    /// Count snapshots recorded for a room.
+    async fn count_snapshots(&self, room_id: Uuid) -> Result<u64, RepositoryError>;
+
+    /// List live sessions for a room, newest first.
+    async fn list_sessions(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<LiveSession>, RepositoryError>;
+
+    /// Count live sessions recorded for a room.
+    async fn count_sessions(&self, room_id: Uuid) -> Result<u64, RepositoryError>;
+}
+
 /// Errors returned by a platform live-status probe.
 #[derive(Debug, thiserror::Error)]
 pub enum LiveStatusProbeError {
@@ -88,4 +121,64 @@ pub enum LiveStatusProbeError {
 pub trait LiveStatusProbe: Send + Sync {
     /// Fetch the current live status and viewer count for a room.
     async fn probe(&self, room: &MonitorRoom) -> Result<LiveRoomObservation, LiveStatusProbeError>;
+}
+
+/// Port that resolves a temporary media URL for a live room.
+#[async_trait]
+pub trait LiveStreamProvider: Send + Sync {
+    /// Return the current stream URL when the room is live.
+    async fn resolve_stream_url(
+        &self,
+        room: &MonitorRoom,
+    ) -> Result<Option<String>, LiveStatusProbeError>;
+}
+
+/// Persistence port for recording runs and finalized media segments.
+#[async_trait]
+pub trait RecordingRepository: Send + Sync {
+    /// Insert a newly started recording run.
+    async fn insert_run(&self, run: &RecordingRun) -> Result<(), RepositoryError>;
+
+    /// Update an existing recording run.
+    async fn update_run(&self, run: &RecordingRun) -> Result<(), RepositoryError>;
+
+    /// Mark stale running attempts for a session as interrupted and return how many were changed.
+    async fn interrupt_running_runs(
+        &self,
+        live_session_id: Uuid,
+        ended_at: DateTime<Utc>,
+        failure: &str,
+    ) -> Result<u64, RepositoryError>;
+
+    /// Insert a pending segment row before uploading its bytes.
+    async fn insert_segment(&self, segment: &RecordingSegment) -> Result<(), RepositoryError>;
+
+    /// Persist the latest upload state of a segment.
+    async fn update_segment(&self, segment: &RecordingSegment) -> Result<(), RepositoryError>;
+}
+
+/// Errors returned by the recording object-storage port.
+#[derive(Debug, thiserror::Error)]
+pub enum RecordingStorageError {
+    /// The storage adapter could not complete the operation.
+    #[error("recording storage operation failed")]
+    Unavailable(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+/// Port that stores finalized segment bytes outside PostgreSQL.
+#[async_trait]
+pub trait RecordingStorage: Send + Sync {
+    /// Store bytes under a server-generated object key.
+    async fn put_bytes(
+        &self,
+        object_key: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), RecordingStorageError>;
+}
+
+/// Persistence port for collected danmaku messages.
+#[async_trait]
+pub trait DanmakuRepository: Send + Sync {
+    /// Store one validated chat message.
+    async fn insert(&self, message: &DanmakuMessage) -> Result<(), RepositoryError>;
 }

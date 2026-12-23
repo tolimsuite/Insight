@@ -18,6 +18,7 @@ openidconnect.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tower-sessions.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
@@ -27,7 +28,9 @@ uuid.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+futures-util.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 tower.workspace = true
 wiremock.workspace = true

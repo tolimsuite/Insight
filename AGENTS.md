@@ -46,7 +46,7 @@ These instructions apply to the entire repository.
 
 - `insight-domain` has no internal dependencies and must stay free of database, HTTP, WebSocket, runtime and adapter concerns.
 - `insight-application` may depend on `insight-domain` and `insight-shared`.
-- `insight-communal` implements domain ports and may depend on `insight-domain` and `insight-shared`.
+- `insight-communal` implements domain ports and application-owned adapter traits (recording and danmaku), and may depend on `insight-domain`, `insight-shared`, and `insight-application`. `insight-application` must not depend on `insight-communal`; do not introduce a dependency cycle.
 - `insight-control` and `insight-scheduler` may depend on `insight-application`, `insight-domain` and `insight-shared`.
 - `insight-api-docs` may depend on `insight-control` and `utoipa`; it contains no business logic.
 - `insight-shared` has no internal dependencies.
@@ -74,7 +74,14 @@ These instructions apply to the entire repository.
   applied centrally in `insight-control` middleware. See `.agents/rules/authentication-session.md`.
 - The monitoring scheduler polls enabled rooms at each room's configured interval through the
   Douyin live-status probe. It records snapshots and opens or closes live sessions from the
-  observed state. See `.agents/rules/tech-stack.md`.
+  observed state. Admins can read the current status, snapshot history and live sessions at
+  `/rooms/{id}/live-status`, `/rooms/{id}/snapshots` and `/rooms/{id}/live-sessions`.
+- Live sessions drive recording and danmaku collection. Recording runs FFmpeg as an external
+  `tokio::process` child, writes segments to a local spool, uploads finalized segments through
+  OpenDAL filesystem storage and keeps run/segment metadata in PostgreSQL. The admin WebSocket
+  at `/rooms/{id}/danmaku` pushes validated messages as JSON. The Douyin adapter bootstraps an
+  anonymous site cookie when no Cookie is configured and signs its own WebSocket handshake; do
+  not log stream URLs, cookies or signatures. See `.agents/rules/tech-stack.md`.
 - All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
   Define the prefix once; it is independent of the workspace package version.
 - Video analytics use the approved ONNX Runtime path (`ort`) in Rust for person detection,

@@ -6,3 +6,4 @@ pub mod cache;
 pub mod notify;
 pub mod persistence;
 pub mod platform;
+pub mod recording;

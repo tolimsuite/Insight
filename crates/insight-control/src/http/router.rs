@@ -15,12 +15,15 @@ use utoipa_axum::routes;
 use crate::http::error::attach_request_context;
 use crate::http::handlers::{
     __path_complete_login, __path_create_room, __path_current_user, __path_delete_room,
-    __path_get_room, __path_health, __path_list_rooms, __path_logout, __path_start_login,
-    __path_update_room, complete_login, create_room, current_user, delete_room, get_room, health,
+    __path_get_current_room_status, __path_get_room, __path_health, __path_list_room_live_sessions,
+    __path_list_room_snapshots, __path_list_rooms, __path_logout, __path_start_login,
+    __path_update_room, complete_login, create_room, current_user, delete_room,
+    get_current_room_status, get_room, health, list_room_live_sessions, list_room_snapshots,
     list_rooms, logout, route_not_found, start_login, update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
+use crate::http::ws::{__path_stream_danmaku, stream_danmaku};
 
 /// Every business route lives below this prefix.
 pub const API_PREFIX: &str = "/apis/insight.tolim.cn/v1";
@@ -66,6 +69,10 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_room))
         .routes(routes!(update_room))
         .routes(routes!(delete_room))
+        .routes(routes!(get_current_room_status))
+        .routes(routes!(list_room_snapshots))
+        .routes(routes!(list_room_live_sessions))
+        .routes(routes!(stream_danmaku))
         .route_layer(middleware::from_fn(require_admin));
 
     OpenApiRouter::new().nest(API_PREFIX, public.merge(authenticated).merge(admin))
@@ -104,9 +111,15 @@ mod tests {
     use tower::ServiceExt;
     use tower_sessions::{MemoryStore, Session};
 
+    use insight_application::danmaku::DanmakuHub;
+    use insight_application::query::MonitoringQueryService;
     use insight_application::targets::RoomService;
-    use insight_domain::ports::{RepositoryError, RoomRepository};
+    use insight_domain::ports::{
+        MonitoringReadRepository, MonitoringRepository, RepositoryError, RoomRepository,
+    };
     use insight_domain::room::MonitorRoom;
+    use insight_domain::session::{LiveSession, LiveStatus};
+    use insight_domain::snapshot::RoomSnapshot;
     use insight_shared::config::SessionSettings;
     use uuid::Uuid;
 
@@ -172,6 +185,135 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeMonitoringRepository {
+        state: Mutex<FakeMonitoringState>,
+    }
+
+    #[derive(Default)]
+    struct FakeMonitoringState {
+        sessions: Vec<LiveSession>,
+        snapshots: Vec<RoomSnapshot>,
+    }
+
+    #[async_trait]
+    impl MonitoringRepository for FakeMonitoringRepository {
+        async fn find_open_session(
+            &self,
+            room_id: Uuid,
+        ) -> Result<Option<LiveSession>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .sessions
+                .iter()
+                .find(|session| session.room_id == room_id && session.is_open())
+                .cloned())
+        }
+
+        async fn insert_session(&self, session: &LiveSession) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().sessions.push(session.clone());
+            Ok(())
+        }
+
+        async fn update_session(&self, session: &LiveSession) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.sessions.iter_mut().find(|s| s.id == session.id) else {
+                return Err(RepositoryError::InvalidData(
+                    "session disappeared".to_string(),
+                ));
+            };
+            *stored = session.clone();
+            Ok(())
+        }
+
+        async fn insert_snapshot(&self, snapshot: &RoomSnapshot) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().snapshots.push(snapshot.clone());
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl MonitoringReadRepository for FakeMonitoringRepository {
+        async fn latest_snapshot(
+            &self,
+            room_id: Uuid,
+        ) -> Result<Option<RoomSnapshot>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            Ok(state
+                .snapshots
+                .iter()
+                .filter(|snapshot| snapshot.room_id == room_id)
+                .max_by_key(|snapshot| snapshot.captured_at)
+                .cloned())
+        }
+
+        async fn list_snapshots(
+            &self,
+            room_id: Uuid,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<RoomSnapshot>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            let mut items: Vec<_> = state
+                .snapshots
+                .iter()
+                .filter(|snapshot| snapshot.room_id == room_id)
+                .cloned()
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse(item.captured_at));
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_snapshots(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .snapshots
+                .iter()
+                .filter(|snapshot| snapshot.room_id == room_id)
+                .count() as u64)
+        }
+
+        async fn list_sessions(
+            &self,
+            room_id: Uuid,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<LiveSession>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            let mut items: Vec<_> = state
+                .sessions
+                .iter()
+                .filter(|session| session.room_id == room_id)
+                .cloned()
+                .collect();
+            items.sort_by_key(|item| std::cmp::Reverse(item.started_at));
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_sessions(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .sessions
+                .iter()
+                .filter(|session| session.room_id == room_id)
+                .count() as u64)
+        }
+    }
+
     async fn set_session_identity(session: &Session, user_type: UserType) {
         let identity = SessionIdentity {
             subject: "subject-1".to_string(),
@@ -195,10 +337,24 @@ mod tests {
     }
 
     fn test_app() -> Router {
+        test_app_with_monitoring().0
+    }
+
+    fn test_app_with_monitoring() -> (Router, Arc<FakeMonitoringRepository>, Arc<DanmakuHub>) {
         let repository: Arc<dyn RoomRepository> = Arc::new(FakeRoomRepository::default());
+        let rooms = Arc::new(RoomService::new(repository));
+        let monitoring_store = Arc::new(FakeMonitoringRepository::default());
+        let monitoring = Arc::new(MonitoringQueryService::new(
+            rooms.clone(),
+            monitoring_store.clone(),
+            monitoring_store.clone(),
+        ));
+        let danmaku_hub = Arc::new(DanmakuHub::new(32));
         let state = AppState {
-            rooms: Arc::new(RoomService::new(repository)),
+            rooms,
+            monitoring,
             auth: Arc::new(AuthState::test_state()),
+            danmaku_hub: danmaku_hub.clone(),
         };
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
@@ -210,7 +366,11 @@ mod tests {
                 ..SessionSettings::default()
             },
         );
-        router(state).merge(session_routes).layer(session_layer)
+        (
+            router(state).merge(session_routes).layer(session_layer),
+            monitoring_store,
+            danmaku_hub,
+        )
     }
 
     async fn send(app: &Router, request: Request<Body>) -> Response {
@@ -565,5 +725,194 @@ mod tests {
             response_json(callback).await["code"],
             "INVALID_AUTH_CALLBACK"
         );
+    }
+
+    #[tokio::test]
+    async fn monitoring_queries_return_latest_status_history_and_sessions() {
+        let (app, monitoring, _) = test_app_with_monitoring();
+        let cookie = login_cookie(&app, "admin").await;
+        let rooms_uri = format!("{API_PREFIX}/rooms");
+        let created = send(
+            &app,
+            room_request(
+                Method::POST,
+                &rooms_uri,
+                &cookie,
+                Some(json!({"platform":"douyin","platformRoomId":"q1","pollIntervalSecs":30})),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = response_json(created).await;
+        let id = created["id"].as_str().unwrap().to_string();
+        let room_id = Uuid::parse_str(&id).unwrap();
+        let started_at = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let session = LiveSession::start(room_id, started_at);
+        {
+            let mut state = monitoring.state.lock().unwrap();
+            state.sessions.push(session.clone());
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    Some(&session),
+                    started_at,
+                    LiveStatus::Live,
+                    Some(12),
+                )
+                .unwrap(),
+            );
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    Some(&session),
+                    started_at + chrono::Duration::seconds(30),
+                    LiveStatus::Live,
+                    Some(42),
+                )
+                .unwrap(),
+            );
+        }
+
+        let status = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/live-status"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status.status(), StatusCode::OK);
+        let status = response_json(status).await;
+        assert_eq!(status["live"], true);
+        assert_eq!(status["viewerCount"], 42);
+        assert_eq!(status["liveSessionId"], session.id.to_string());
+        assert!(status["capturedAt"].is_string());
+
+        let snapshots = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/snapshots?page=1&size=1"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(snapshots.status(), StatusCode::OK);
+        let snapshots = response_json(snapshots).await;
+        assert_eq!(snapshots["total"], 2);
+        assert_eq!(snapshots["page"], 1);
+        assert_eq!(snapshots["size"], 1);
+        assert_eq!(snapshots["items"].as_array().unwrap().len(), 1);
+        assert_eq!(snapshots["items"][0]["viewerCount"], 42);
+
+        let sessions = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/live-sessions?page=1&size=10"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(sessions.status(), StatusCode::OK);
+        let sessions = response_json(sessions).await;
+        assert_eq!(sessions["total"], 1);
+        assert_eq!(sessions["items"][0]["id"], session.id.to_string());
+        assert!(sessions["items"][0]["endedAt"].is_null());
+
+        let missing = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{}/live-status", Uuid::now_v7()),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(missing).await["code"], "ROOM_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn websocket_pushes_only_the_requested_room_danmaku() {
+        use futures_util::StreamExt as _;
+        use tokio_tungstenite::tungstenite::Message as ClientMessage;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let (app, _, hub) = test_app_with_monitoring();
+        let cookie = login_cookie(&app, "admin").await;
+        let rooms_uri = format!("{API_PREFIX}/rooms");
+        let create = send(
+            &app,
+            room_request(
+                Method::POST,
+                &rooms_uri,
+                &cookie,
+                Some(json!({"platform":"douyin","platformRoomId":"ws1","pollIntervalSecs":30})),
+            ),
+        )
+        .await;
+        let created = response_json(create).await;
+        let id = created["id"].as_str().unwrap().to_string();
+        let room_id = Uuid::parse_str(&id).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_app = app.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, server_app).await.unwrap();
+        });
+        let mut request = format!("ws://{address}{API_PREFIX}/rooms/{id}/danmaku")
+            .into_client_request()
+            .unwrap();
+        request.headers_mut().insert(
+            "cookie",
+            cookie
+                .parse::<tokio_tungstenite::tungstenite::http::HeaderValue>()
+                .unwrap(),
+        );
+        let (mut websocket, response) = tokio_tungstenite::connect_async(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+
+        let other = insight_domain::danmaku::DanmakuMessage::new(
+            Uuid::now_v7(),
+            None,
+            None,
+            Some("other".to_string()),
+            "wrong room".to_string(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+        hub.publish(&other);
+        let message = insight_domain::danmaku::DanmakuMessage::new(
+            room_id,
+            None,
+            Some("msg-1".to_string()),
+            Some("alice".to_string()),
+            "hello".to_string(),
+            chrono::Utc::now(),
+        )
+        .unwrap();
+        hub.publish(&message);
+        let incoming = tokio::time::timeout(std::time::Duration::from_secs(2), websocket.next())
+            .await
+            .expect("websocket receives a message in time")
+            .expect("websocket stream is readable")
+            .expect("websocket frame is not an error");
+        match incoming {
+            ClientMessage::Text(text) => {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!(value["roomId"], id);
+                assert_eq!(value["username"], "alice");
+                assert_eq!(value["content"], "hello");
+            }
+            other => panic!("expected a text danmaku frame, got {other:?}"),
+        }
+        let _ = websocket.close(None).await;
+        server.abort();
     }
 }

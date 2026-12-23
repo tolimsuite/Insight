@@ -51,7 +51,8 @@ impl PageRequest {
         self.size
     }
 
-    fn offset(self) -> u64 {
+    /// Zero-based offset for the requested page.
+    pub fn offset(self) -> u64 {
         u64::from(self.page - 1) * u64::from(self.size)
     }
 }

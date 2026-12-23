@@ -1,9 +1,19 @@
 //! PostgreSQL integration tests for the persistence adapters.
 
 use chrono::{DateTime, Utc};
-use insight_communal::persistence::{PostgresMonitoringRepository, PostgresRoomRepository};
+use insight_communal::persistence::{
+    PostgresDanmakuRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
+    PostgresRoomRepository,
+};
+use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::platform::Platform;
-use insight_domain::ports::{MonitoringRepository, RepositoryError, RoomRepository};
+use insight_domain::ports::{
+    DanmakuRepository, MonitoringReadRepository, MonitoringRepository, RecordingRepository,
+    RepositoryError, RoomRepository,
+};
+use insight_domain::recording::{
+    RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
+};
 use insight_domain::room::{MonitorRoom, NewMonitorRoom};
 use insight_domain::session::{LiveSession, LiveStatus};
 use insight_domain::snapshot::RoomSnapshot;
@@ -101,7 +111,7 @@ async fn rooms_round_trip_through_postgres() {
 async fn monitoring_round_trip_through_postgres() {
     let pool = test_pool().await;
     let room_repository = PostgresRoomRepository::new(pool.clone());
-    let monitoring = PostgresMonitoringRepository::new(pool);
+    let monitoring = PostgresMonitoringRepository::new(pool.clone());
     let platform_room_id = format!("test-{}", Uuid::now_v7());
     let room = MonitorRoom::create(
         NewMonitorRoom::new(Platform::Douyin, &platform_room_id, 30),
@@ -159,6 +169,27 @@ async fn monitoring_round_trip_through_postgres() {
         .insert_snapshot(&snapshot)
         .await
         .expect("snapshot insert succeeds");
+    assert_eq!(
+        monitoring
+            .latest_snapshot(room.id)
+            .await
+            .expect("latest snapshot succeeds"),
+        Some(snapshot.clone())
+    );
+    assert_eq!(
+        monitoring
+            .list_snapshots(room.id, 10, 0)
+            .await
+            .expect("snapshot history succeeds"),
+        vec![snapshot.clone()]
+    );
+    assert_eq!(
+        monitoring
+            .count_snapshots(room.id)
+            .await
+            .expect("snapshot count succeeds"),
+        1
+    );
 
     session.end(now(1_790_000_030)).expect("session ends");
     monitoring
@@ -172,9 +203,123 @@ async fn monitoring_round_trip_through_postgres() {
             .expect("session lookup succeeds"),
         None
     );
+    assert_eq!(
+        monitoring
+            .count_sessions(room.id)
+            .await
+            .expect("session count succeeds"),
+        1
+    );
+    assert_eq!(
+        monitoring
+            .list_sessions(room.id, 10, 0)
+            .await
+            .expect("session history succeeds")
+            .len(),
+        1
+    );
 
     room_repository
         .delete(room.id)
         .await
         .expect("room delete cascades");
+}
+
+#[ignore = "requires INSIGHT_TEST_DATABASE_URL with Liquibase migrations applied"]
+#[tokio::test]
+async fn recording_and_danmaku_round_trip_through_postgres() {
+    let pool = test_pool().await;
+    let rooms = PostgresRoomRepository::new(pool.clone());
+    let monitoring = PostgresMonitoringRepository::new(pool.clone());
+    let room = MonitorRoom::create(
+        NewMonitorRoom::new(Platform::Douyin, format!("test-{}", Uuid::now_v7()), 30),
+        now(1_790_000_000),
+    )
+    .unwrap();
+    rooms.insert(&room).await.unwrap();
+    let session = LiveSession::start(room.id, now(1_790_000_010));
+    monitoring.insert_session(&session).await.unwrap();
+
+    let recordings = PostgresRecordingRepository::new(pool.clone());
+    let mut first_run = RecordingRun::start(room.id, session.id, now(1_790_000_010));
+    recordings.insert_run(&first_run).await.unwrap();
+    first_run.finish(
+        RecordingRunStatus::Failed,
+        now(1_790_000_020),
+        Some(1),
+        Some("test failure".to_string()),
+    );
+    recordings.update_run(&first_run).await.unwrap();
+
+    let second_run = RecordingRun::start(room.id, session.id, now(1_790_000_030));
+    recordings.insert_run(&second_run).await.unwrap();
+    assert_eq!(
+        recordings
+            .interrupt_running_runs(session.id, now(1_790_000_040), "restart")
+            .await
+            .unwrap(),
+        1
+    );
+    let run_status: String =
+        sqlx::query_scalar("SELECT status FROM insight_recording_run WHERE id = $1")
+            .bind(second_run.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(run_status, "interrupted");
+
+    let segment = RecordingSegment::pending(
+        second_run.id,
+        0,
+        format!("recordings/{}/0.ts", second_run.id),
+        "test".to_string(),
+        "video/mp2t".to_string(),
+        now(1_790_000_030),
+        now(1_790_000_040),
+    );
+    recordings.insert_segment(&segment).await.unwrap();
+    let mut ready = segment.clone();
+    ready.status = RecordingSegmentStatus::Ready;
+    ready.byte_size = Some(123);
+    ready.sha256 = Some("a".repeat(64));
+    ready.attempts = 2;
+    ready.uploaded_at = Some(now(1_790_000_050));
+    recordings.update_segment(&ready).await.unwrap();
+    let stored: (String, Option<i64>, i32) = sqlx::query_as(
+        "SELECT status, byte_size, attempts FROM insight_recording_segment WHERE id = $1",
+    )
+    .bind(segment.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, ("ready".to_string(), Some(123), 2));
+
+    let danmaku = PostgresDanmakuRepository::new(pool.clone());
+    let message = DanmakuMessage::new(
+        room.id,
+        Some(session.id),
+        Some("message-1".to_string()),
+        Some("tester".to_string()),
+        "hello".to_string(),
+        now(1_790_000_045),
+    )
+    .unwrap();
+    danmaku.insert(&message).await.unwrap();
+    danmaku.insert(&message).await.unwrap();
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM insight_danmaku_message WHERE room_id = $1")
+            .bind(room.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+
+    rooms.delete(room.id).await.unwrap();
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM insight_recording_run WHERE room_id = $1")
+            .bind(room.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(count, 0);
 }

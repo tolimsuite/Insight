@@ -686,6 +686,395 @@
           }
         ]
       }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/danmaku": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Upgrade an authenticated admin request to a room's realtime danmaku stream.",
+        "operationId": "stream_danmaku",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "WebSocket upgrade; text messages are DanmakuMessageResponse JSON objects"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/live-sessions": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "List live sessions recorded for a room, newest first.",
+        "operationId": "list_room_live_sessions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of live sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSessionListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/live-status": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Return the latest known live status and viewer count for a room.",
+        "operationId": "get_current_room_status",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Latest room monitoring state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentMonitoringResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/snapshots": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "List recorded status snapshots for a room, newest first.",
+        "operationId": "list_room_snapshots",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of room snapshots",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SnapshotListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -729,6 +1118,50 @@
           }
         }
       },
+      "CurrentMonitoringResponse": {
+        "type": "object",
+        "description": "Latest known monitoring state for one room.",
+        "required": [
+          "roomId"
+        ],
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Time of the latest observation.",
+            "nullable": true
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Latest live state, or null before the first observation.",
+            "nullable": true
+          },
+          "liveSessionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Open live session, when currently live.",
+            "nullable": true
+          },
+          "liveStartedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Start time of the open live session, when currently live.",
+            "nullable": true
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room identifier."
+          },
+          "viewerCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Latest viewer count, when reported.",
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
       "CurrentUserResponse": {
         "type": "object",
         "description": "Identity attached to the current server-side session.",
@@ -762,6 +1195,81 @@
           "status": {
             "type": "string",
             "description": "Liveness indicator; `ok` means the HTTP process is accepting requests."
+          }
+        }
+      },
+      "LiveSessionListResponse": {
+        "type": "object",
+        "description": "One page of live sessions.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LiveSessionResponse"
+            },
+            "description": "Sessions on this page."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of sessions for the room.",
+            "minimum": 0
+          }
+        }
+      },
+      "LiveSessionResponse": {
+        "type": "object",
+        "description": "One live session of a room.",
+        "required": [
+          "id",
+          "roomId",
+          "startedAt",
+          "lastSeenLiveAt"
+        ],
+        "properties": {
+          "endedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Session end time, or null while still live.",
+            "nullable": true
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Session identifier."
+          },
+          "lastSeenLiveAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Latest time the session was observed live."
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room this session belongs to."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the session was first observed live."
           }
         }
       },
@@ -897,6 +1405,87 @@
             "type": "string",
             "format": "date-time",
             "description": "Last update timestamp."
+          }
+        }
+      },
+      "RoomSnapshotResponse": {
+        "type": "object",
+        "description": "One recorded room status and viewer-count snapshot.",
+        "required": [
+          "id",
+          "roomId",
+          "capturedAt",
+          "status"
+        ],
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Observation time."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Snapshot identifier."
+          },
+          "liveSessionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Live session linked to the observation, when known.",
+            "nullable": true
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room this observation belongs to."
+          },
+          "status": {
+            "type": "string",
+            "description": "Observed live state: `live` or `offline`."
+          },
+          "viewerCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Observed viewer count, when reported.",
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
+      "SnapshotListResponse": {
+        "type": "object",
+        "description": "One page of room snapshots.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoomSnapshotResponse"
+            },
+            "description": "Snapshots on this page."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of snapshots for the room.",
+            "minimum": 0
           }
         }
       },

@@ -1,10 +1,14 @@
 //! Transport request and response types.
 
 use chrono::{DateTime, Utc};
+use insight_application::query::{CurrentMonitoringStatus, MonitoringPage};
 use insight_application::targets::RoomPage;
+use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::error::DomainError;
 use insight_domain::platform::Platform;
 use insight_domain::room::{MonitorRoom, MonitorRoomUpdate, NewMonitorRoom};
+use insight_domain::session::LiveSession;
+use insight_domain::snapshot::RoomSnapshot;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -165,6 +169,185 @@ impl From<RoomPage> for RoomListResponse {
             total: page.total,
             page: page.page,
             size: page.size,
+        }
+    }
+}
+
+/// Latest known monitoring state for one room.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CurrentMonitoringResponse {
+    /// Room identifier.
+    pub room_id: Uuid,
+    /// Latest live state, or null before the first observation.
+    pub live: Option<bool>,
+    /// Latest viewer count, when reported.
+    pub viewer_count: Option<u32>,
+    /// Time of the latest observation.
+    pub captured_at: Option<DateTime<Utc>>,
+    /// Open live session, when currently live.
+    pub live_session_id: Option<Uuid>,
+    /// Start time of the open live session, when currently live.
+    pub live_started_at: Option<DateTime<Utc>>,
+}
+
+impl From<CurrentMonitoringStatus> for CurrentMonitoringResponse {
+    fn from(status: CurrentMonitoringStatus) -> Self {
+        Self {
+            room_id: status.room_id,
+            live: status.status.map(|status| status.is_live()),
+            viewer_count: status.viewer_count,
+            captured_at: status.captured_at,
+            live_session_id: status.live_session_id,
+            live_started_at: status.live_started_at,
+        }
+    }
+}
+
+/// One recorded room status and viewer-count snapshot.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSnapshotResponse {
+    /// Snapshot identifier.
+    pub id: Uuid,
+    /// Room this observation belongs to.
+    pub room_id: Uuid,
+    /// Live session linked to the observation, when known.
+    pub live_session_id: Option<Uuid>,
+    /// Observation time.
+    pub captured_at: DateTime<Utc>,
+    /// Observed live state: `live` or `offline`.
+    pub status: String,
+    /// Observed viewer count, when reported.
+    pub viewer_count: Option<u32>,
+}
+
+impl From<RoomSnapshot> for RoomSnapshotResponse {
+    fn from(snapshot: RoomSnapshot) -> Self {
+        Self {
+            id: snapshot.id,
+            room_id: snapshot.room_id,
+            live_session_id: snapshot.live_session_id,
+            captured_at: snapshot.captured_at,
+            status: snapshot.status.as_str().to_string(),
+            viewer_count: snapshot.viewer_count,
+        }
+    }
+}
+
+/// One page of room snapshots.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotListResponse {
+    /// Snapshots on this page.
+    pub items: Vec<RoomSnapshotResponse>,
+    /// Total number of snapshots for the room.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<MonitoringPage<RoomSnapshot>> for SnapshotListResponse {
+    fn from(page: MonitoringPage<RoomSnapshot>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(RoomSnapshotResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// One live session of a room.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSessionResponse {
+    /// Session identifier.
+    pub id: Uuid,
+    /// Room this session belongs to.
+    pub room_id: Uuid,
+    /// When the session was first observed live.
+    pub started_at: DateTime<Utc>,
+    /// Latest time the session was observed live.
+    pub last_seen_live_at: DateTime<Utc>,
+    /// Session end time, or null while still live.
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+impl From<LiveSession> for LiveSessionResponse {
+    fn from(session: LiveSession) -> Self {
+        Self {
+            id: session.id,
+            room_id: session.room_id,
+            started_at: session.started_at,
+            last_seen_live_at: session.last_seen_live_at,
+            ended_at: session.ended_at,
+        }
+    }
+}
+
+/// One page of live sessions.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSessionListResponse {
+    /// Sessions on this page.
+    pub items: Vec<LiveSessionResponse>,
+    /// Total number of sessions for the room.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<MonitoringPage<LiveSession>> for LiveSessionListResponse {
+    fn from(page: MonitoringPage<LiveSession>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(LiveSessionResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// One realtime danmaku message pushed over a WebSocket.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuMessageResponse {
+    /// Local message identifier.
+    pub id: Uuid,
+    /// Room that produced the message.
+    pub room_id: Uuid,
+    /// Live session active when the message was received.
+    pub live_session_id: Option<Uuid>,
+    /// Display name of the sender, when observed.
+    pub username: Option<String>,
+    /// Untrusted chat message text.
+    pub content: String,
+    /// When this process received the message.
+    pub received_at: DateTime<Utc>,
+}
+
+impl From<DanmakuMessage> for DanmakuMessageResponse {
+    fn from(message: DanmakuMessage) -> Self {
+        Self {
+            id: message.id,
+            room_id: message.room_id,
+            live_session_id: message.live_session_id,
+            username: message.username,
+            content: message.content,
+            received_at: message.received_at,
         }
     }
 }

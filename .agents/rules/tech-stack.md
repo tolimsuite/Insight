@@ -20,7 +20,11 @@ code depends on a new or replacement choice. Versions were checked against crate
 - HTTP and WebSocket server: Axum 0.8.9, using Axum's WebSocket support for WebSocket endpoints.
 - HTTP middleware: tower-http 0.7.1 for tracing, request IDs, CORS and response compression.
 - Outbound HTTP: reqwest 0.13.5 with rustls, cookies and JSON support; do not use native-tls.
-- Outbound WebSocket: tokio-tungstenite 0.30.0 for platform streams such as danmaku.
+- Outbound WebSocket: tokio-tungstenite 0.30.0 with futures-util 0.3.34 for platform streams
+  such as danmaku. The Douyin adapter implements native MD5/RC4 handshake signing with md-5
+  0.11.0 and gzip payload decoding with flate2 1.1.11. Because sqlx and reqwest enable both
+  rustls providers, the danmaku connector installs the aws-lc-rs process provider once (rustls
+  0.23.49) before opening its WebSocket.
 - Platform support: Douyin only in v0. Keep platform-specific requests, signatures and parsing in
   a Douyin adapter under `insight-communal`; do not add other platforms without a recorded
   decision.
@@ -32,7 +36,10 @@ code depends on a new or replacement choice. Versions were checked against crate
   via FFI. Start recording as soon as a monitored room goes live and record continuously for the
   whole live session (24/7 coverage). Split output into configurable-length segments, write to a
   local temp directory, upload finalized segments to object storage, and keep metadata in
-  PostgreSQL.
+  PostgreSQL. Segment SHA-256 hashes use sha2 0.11.3. This slice wires OpenDAL's `services-fs`
+  provider for local storage only; OSS/COS/S3 provider wiring remains deferred. Segment files
+  stay in the spool until upload succeeds so they can be retried; metadata records failures
+  and restart recovery interrupts stale running runs.
 
 ## API surface
 
@@ -80,6 +87,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   - Do not use `sqlx::migrate!` or SQLx's migrate feature; do not add a second migration tool.
   - Liquibase metadata tables: `insight_changelog_table` and `insight_changelog_lock_table`.
   - Table prefix: `insight_`.
+  - Migration 0.2.0 adds `insight_recording_run`, `insight_recording_segment` and
+    `insight_danmaku_message`; run records are keyed by the live session and segment rows carry
+    object key, checksum, status and upload attempts.
 
 ## Supporting infrastructure
 

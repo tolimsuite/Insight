@@ -2,4 +2,7 @@
 
 mod postgres;
 
-pub use postgres::{PostgresMonitoringRepository, PostgresRoomRepository};
+pub use postgres::{
+    PostgresDanmakuRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
+    PostgresRoomRepository,
+};

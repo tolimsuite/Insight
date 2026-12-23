@@ -28,20 +28,27 @@ insight-scheduler = { path = "crates/insight-scheduler" }
 
 anyhow = "1.0.105"
 async-trait = "0.1.92"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 chrono = { version = "0.4.46", features = ["serde"] }
 config = "0.15.27"
 dotenvy = "0.15.7"
+flate2 = "1.1.11"
+futures-util = "0.3.34"
 governor = "0.10.4"
+md-5 = "0.11.0"
 openidconnect = "4.1.0"
 openapi-spec-validator-rs = "0.2.4"
+opendal = { version = "0.60.0", default-features = false, features = ["services-fs"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "chrono", "uuid"] }
 thiserror = "2.0.21"
-tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.7.1", features = ["request-id", "trace"] }
 tower-sessions = "0.15.0"

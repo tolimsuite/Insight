@@ -9,13 +9,15 @@ use chrono::Utc;
 use tower_sessions::Session;
 use uuid::Uuid;
 
+use insight_application::query::MonitoringQueryError;
 use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceError};
 use insight_domain::room::MonitorRoomUpdate;
 
 use crate::auth::{Audience, AuthState, SessionIdentity};
 use crate::http::dto::{
-    CallbackQuery, CreateRoomRequest, CurrentUserResponse, HealthResponse, ListRoomsQuery,
-    ProblemDetails, RoomListResponse, RoomResponse, UpdateRoomRequest,
+    CallbackQuery, CreateRoomRequest, CurrentMonitoringResponse, CurrentUserResponse,
+    HealthResponse, ListRoomsQuery, LiveSessionListResponse, ProblemDetails, RoomListResponse,
+    RoomResponse, SnapshotListResponse, UpdateRoomRequest,
 };
 use crate::http::error::{ApiError, RequestContext};
 use crate::http::extract::{ApiJson, ApiPath, ApiQuery};
@@ -198,6 +200,125 @@ pub async fn delete_room(
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => context.reject(ApiError::from(error)),
     }
+}
+
+/// Return the latest known live status and viewer count for a room.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/live-status",
+    tag = "monitoring",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Latest room monitoring state", body = CurrentMonitoringResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn get_current_room_status(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    context.finish(
+        state
+            .monitoring
+            .current_status(id)
+            .await
+            .map(|status| Json(CurrentMonitoringResponse::from(status)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// List recorded status snapshots for a room, newest first.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/snapshots",
+    tag = "monitoring",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ListRoomsQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of room snapshots", body = SnapshotListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn list_room_snapshots(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::from(MonitoringQueryError::Invalid(error)));
+        }
+    };
+    context.finish(
+        state
+            .monitoring
+            .list_snapshots(id, page)
+            .await
+            .map(|page| Json(SnapshotListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// List live sessions recorded for a room, newest first.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/live-sessions",
+    tag = "monitoring",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ListRoomsQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of live sessions", body = LiveSessionListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn list_room_live_sessions(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::from(MonitoringQueryError::Invalid(error)));
+        }
+    };
+    context.finish(
+        state
+            .monitoring
+            .list_sessions(id, page)
+            .await
+            .map(|page| Json(LiveSessionListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
 }
 
 /// Start a BrainID OIDC authorization-code flow.

@@ -6,6 +6,7 @@ use axum::Json;
 use axum::http::{HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use insight_application::query::MonitoringQueryError;
 use insight_application::targets::RoomServiceError;
 use insight_domain::ports::RepositoryError;
 use uuid::Uuid;
@@ -167,6 +168,26 @@ impl From<AuthFlowError> for ApiError {
                 api
             }
             AuthFlowError::Session(_) => Self::internal(error),
+        }
+    }
+}
+
+impl From<MonitoringQueryError> for ApiError {
+    fn from(error: MonitoringQueryError) -> Self {
+        match error {
+            MonitoringQueryError::Invalid(domain) => Self::client(
+                StatusCode::BAD_REQUEST,
+                domain.code(),
+                "Invalid monitoring query",
+                Some(domain.to_string()),
+            ),
+            MonitoringQueryError::RoomNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ROOM_NOT_FOUND",
+                "Room not found",
+                Some("The requested room does not exist.".to_string()),
+            ),
+            MonitoringQueryError::Repository(error) => from_repository(error),
         }
     }
 }
