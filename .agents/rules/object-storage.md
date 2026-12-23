@@ -28,7 +28,7 @@ These rules apply to storing recording segments and other large blobs.
 
 ## Writes and reads
 
-- FFmpeg writes to a local temp/spool directory; after finalizing a segment, the recorder
+- The recorder writes to a local temp/spool directory; after finalizing a segment, the recorder
   uploads it through the storage adapter and marks the database record ready only after
   success.
 - Do not delete an active segment. Apply retention only to finalized objects.

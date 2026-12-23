@@ -7,9 +7,9 @@ These instructions apply to the entire repository.
 ## Project
 
 - Insight is a live room monitoring system. The backend is written in Rust. `web/` is a
-  Bun workspace for the generated API client; there is no frontend UI yet. Do not add a
-  frontend, deployment stack, documentation, or extra service processes without explicit user
-  approval.
+  Bun workspace for the generated API client, shared web packages, and the `visual` and `mgt`
+  Umi Max frontends. Do not add a deployment stack, documentation, or extra service processes
+  without explicit user approval.
 - The project is in its skeleton stage. Existing crates and module placeholders record
   intended boundaries; they are not completed functionality. Do not assume behavior that
   has not been implemented.
@@ -45,6 +45,11 @@ These instructions apply to the entire repository.
 | `apps/insight-worker` | Standalone worker entry point. |
 | `web/packages/api-client` | Generated TypeScript API client (`@insight/api-client`) for the committed OpenAPI contract. |
 | `web/packages/site-authentication` | Browser OIDC session service and React `AuthProvider` for Insight authentication. |
+| `web/packages/site-utils` | Shared date/API-error helpers and room overview loaders. |
+| `web/apps/visual` | Umi Max + Ant Design monitoring wall for live rooms (dev port 4200). |
+| `web/apps/mgt` | Umi Max + Ant Design admin console (dev port 4300). |
+| `web/e2e` | Playwright end-to-end baseline for the API and the `visual` / `mgt` apps. |
+| `web/scripts` | Web version synchronization and workspace verification scripts. |
 
 ## Dependency direction
 
@@ -85,16 +90,44 @@ These instructions apply to the entire repository.
   `/auth/login/{audience}` URLs and posts `/auth/logout`; its `./react` entry exports
   `AuthProvider`/`useAuth` with session refresh, expiry handling and an `isAdmin` convenience.
   It relies on the `insight_session` cookie and implements no local password login.
+- `web/apps/visual` and `web/apps/mgt` are Umi Max 4.7.49 + Ant Design 6.7.4 apps. Both use
+  `AuthProvider` behind a route guard. All current monitoring endpoints require an admin
+  session, so both apps log in with the `admin` audience for now and show a forbidden state
+  for authenticated non-admin users. Login starts at the API `/auth/login/{audience}` URL;
+  the registered OIDC `redirect_uri` is the frontend route `/auth/callback/{audience}`
+  (dev: `http://localhost:4200/auth/callback/user` and
+  `http://localhost:4300/auth/callback/admin`). That page calls `auth.completeLogin` and
+  returns to the path remembered in session storage. Umi proxies `/apis` to
+  `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
+- `visual` currently provides the live monitor wall at `/` and a room detail page at
+  `/rooms/:id`: auto-refresh, status filter and search, viewer count, live duration, host-live
+  state, recent sessions, snapshots, recording runs, and host-live alerts.
+- `mgt` currently provides a dashboard (`/dashboard`), room list with create/edit/delete
+  (`/rooms`), room detail (`/rooms/:id`), and operations (`/operations`) with outbox/inbox
+  tables, dead-letter inspection, and replay. All of these are behind the admin guard.
+- `@insight/site-utils` holds shared date/duration/viewer formatting, API problem helpers,
+  and `RoomOverview` loaders used by both apps; its tests run in the normal web test script.
+- `web/e2e` is the Playwright package (`@insight/e2e`). Its `api` project covers the health
+  endpoint and anonymous authentication boundaries by default; the `visual` and `mgt`
+  browser projects are reserved for the two login-protected apps and use storage state under
+  `web/e2e/tests/.auth/`. End-to-end tests require running services and are not part of the
+  default `bun run check`.
+- `web/scripts/sync-version.mjs` syncs root `VERSIONS` from `Cargo.toml` (`bun run
+  version:sync`) or checks it (`bun run version:check`). `web/scripts/check.sh` (`bun run
+  check` from `web/`) runs frozen install, version check, typecheck, unit tests, the API
+  client build, both Umi app builds, and an API-client generation drift check.
 - Room management is admin-only and lives under `/rooms`. OIDC login starts at
-  `/auth/login/{audience}`; callbacks land at `/auth/callback/{audience}` and the protected
-  `/auth/me` and `/auth/logout` routes use the session. Authentication and admin checks are
-  applied centrally in `insight-control` middleware. See `.agents/rules/authentication-session.md`.
+  `/auth/login/{audience}`; the frontend callback page at `/auth/callback/{audience}` calls
+  the API callback at the same suffix under the API prefix, and the protected `/auth/me` and
+  `/auth/logout` routes use the session. Authentication and admin checks are applied
+  centrally in `insight-control` middleware. See `.agents/rules/authentication-session.md`.
 - The monitoring scheduler polls enabled rooms at each room's configured interval through the
   Douyin live-status probe. It records snapshots and opens or closes live sessions from the
   observed state. Admins can read the current status, snapshot history and live sessions at
   `/rooms/{id}/live-status`, `/rooms/{id}/snapshots` and `/rooms/{id}/live-sessions`.
-- Live sessions drive recording and danmaku collection. Recording runs FFmpeg as an external
-  `tokio::process` child, writes segments to a local spool, uploads finalized segments through
+- Live sessions drive recording and danmaku collection. Recording uses the embedded
+  `ffmpeg-next` libraries (statically built FFmpeg, no external `ffmpeg` executable) to
+  stream-copy the live input into local MPEG-TS segments, uploads finalized segments through
   the configured OpenDAL provider (filesystem by default; OSS, COS, or S3-compatible Qiniu
   Kodo) and keeps run/segment metadata in PostgreSQL. Provider, endpoint, region and credentials
   come from `storage` settings; never log credentials. The admin WebSocket
@@ -144,7 +177,8 @@ These instructions apply to the entire repository.
 - Video analytics are opt-in and currently offline, admin-triggered per ready recording
   segment through `POST /rooms/{id}/recording-segments/{segment_id}/analyze`; when enabled,
   `insight-worker` also runs the same analysis automatically for `segment_ready` events. The service reads
-  the stored segment, samples bounded frames with FFmpeg at a configured interval, runs
+  the stored segment, samples bounded frames with embedded `ffmpeg-next` at a configured
+  interval, runs
   YOLOX-nano person detection, SCRFD-2.5g-bnkps face detection with five landmarks and
   MobileFaceNet embeddings on blocking threads, aligns faces, compares each face with the room
   host profile at a configured threshold, and stores run/detection rows with model name and
@@ -165,8 +199,8 @@ These instructions apply to the entire repository.
   disabled by default. Do not add a Python sidecar or OpenCV C++ bindings in v0.
 - Real-time host-live detection is opt-in through `realtime.enabled` (requires
   `analytics.enabled`, pinned models, and a room host-face enrollment). The scheduler leader
-  starts one sampling task per live session, runs FFmpeg MJPEG sampling every
-  `sample_interval_secs`, analyzes on blocking threads, and confirms `host_present` after
+  starts one sampling task per live session, decodes live frames with embedded `ffmpeg-next`
+  every `sample_interval_secs`, analyzes on blocking threads, and confirms `host_present` after
   `present_confirmations` consecutive host-face-matched samples or `host_absent` after
   `absent_confirmations` misses. Only a completed sample with a host-face match counts as
   present; person counts are evidence, not a generic face/person-count trigger. Initial
@@ -175,8 +209,10 @@ These instructions apply to the entire repository.
   tables; admins read `GET /rooms/{id}/host-live` and `/rooms/{id}/host-live-alerts`. A generic
   JSON webhook (`realtime.webhook_url`) receives transition alerts with bounded attempts and
   timeout; alerts remain stored if no URL is configured. Never log the webhook URL.
-- There is no frontend application in this repository yet (only the generated API client in
-  `web/`), no deployment stack, and no CI workflow yet.
+- The frontend is an initial slice only: visual has the monitor wall and room detail; mgt has
+  the dashboard, room management, room detail, and operations pages. Recording/analysis
+  control views, danmaku display, and most other admin screens are not built yet. There is
+  still no deployment stack or CI workflow.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.
 
 ## Build and Verification
@@ -185,10 +221,10 @@ These instructions apply to the entire repository.
 - Useful targeted commands: `cargo check --workspace --all-targets`, `cargo test -p <package>`, `cargo run -p insight-apps`, and `cargo run -p insight-worker`.
 - Run the full verification after every completed change; skip it only when the user explicitly waives testing. If it cannot run, say so and do not report the task as complete.
 - A passing test run with 0 tests is not evidence of behavior coverage. Do not claim behavior is verified until tests for it exist and pass.
-- Web workspace verification from `web/`: `bun install --frozen-lockfile`,
-  `bun run typecheck`, `bun run test`, and `bun run build:api-client`. After a contract change,
-  run `bun run openapi:generate` and confirm the generated client diff is expected. These
-  checks are separate from `./scripts/check.sh`.
+- Web workspace verification from `web/`: `bun run check` runs frozen install, the version
+  check, typecheck, tests, the API-client build, both Umi app builds, and an API-client
+  regeneration diff check. Run `bun run test:e2e` separately when the services and apps are
+  available. These checks remain separate from `./scripts/check.sh`.
 
 ## Rule Loading
 
@@ -210,7 +246,7 @@ Read the rules that apply before changing files:
 - `.agents/rules/api-docs.md` before changing the OpenAPI generator or committed contract.
 - `.agents/rules/database.md` before changing schemas, migrations, storage names, or cache keys.
 - `.agents/rules/error-handling.md` before changing error handling or error responses.
-- `.agents/rules/frontend-ui.md` before changing frontend UI code, components, styles, motion, charts, or UI dependencies (only once a frontend exists).
+- `.agents/rules/frontend-ui.md` before changing frontend UI code, components, styles, motion, charts, or UI dependencies.
 - `.agents/rules/testing.md` before adding or changing tests.
 - `.agents/rules/comment.md` before adding, changing, or reviewing comments.
 - `.agents/rules/logging.md` before adding or changing log statements.

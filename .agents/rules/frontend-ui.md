@@ -2,17 +2,17 @@
 
 These rules apply to every frontend application and shared UI package in the repository.
 
-> Insight has no frontend UI or design system yet. `web/packages` currently contains the
-> generated API client and authentication provider/hooks, not a UI. These rules apply once a
-> frontend UI is approved and added; do not add UI directories, components, or style assets
-> before that.
+> Insight has two initial frontend apps: `web/apps/visual` (monitor wall) and `web/apps/mgt`
+> (admin console). Both use Umi Max and Ant Design. Their `ConfigProvider` theme in
+> `src/theme.ts` is the design-token source. Apply these rules to these apps and to any future
+> shared UI package.
 
 ## Design System
 
 - Build on one component library and one design-token source. Do not mix component libraries or
   copy primitives from another library.
-- Put shared components and tokens in the shared UI package; app code consumes them instead of
-  re-implementing primitives.
+- Put components or tokens shared by both apps in a shared web package; app code consumes them
+  instead of re-implementing primitives. Keep per-app visuals in the app that owns them.
 - Extend a library component instead of hand-rolling the same primitive.
 - Before adding a UI dependency, confirm the existing library does not already cover the need.
 - Keep library and token versions aligned across apps in one place.

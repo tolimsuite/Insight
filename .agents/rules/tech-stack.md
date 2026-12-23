@@ -37,11 +37,16 @@ code depends on a new or replacement choice. Versions were checked against crate
   stays a single-process loop in `insight-apps`.
 - Platform rate limiting: governor 0.10.4. Apply a separate limiter per platform and keep
   concurrency bounded with a Tokio Semaphore. Cancellation uses tokio-util 0.7.20.
-- Recording: run FFmpeg as an external subprocess through `tokio::process`; do not embed FFmpeg
-  via FFI. Start recording as soon as a monitored room goes live and record continuously for the
-  whole live session (24/7 coverage). Split output into configurable-length segments, write to a
-  local temp directory, upload finalized segments to object storage, and keep metadata in
-  PostgreSQL. Segment SHA-256 hashes use sha2 0.11.3. Storage is selected by `storage.provider`:
+- Recording: use `ffmpeg-next` 9.1.0 with `ffmpeg-sys-next` 9.1.1 and the `build` feature to
+  statically compile FFmpeg 9.1 (`default-features = false`; `codec`, `format`,
+  `software-scaling`, `software-resampling`, `build`). The `build` feature fetches FFmpeg 9.1
+  source and statically compiles it with the host C toolchain; no system FFmpeg package or
+  executable is required. Do not add FFmpeg FFI outside the safe `ffmpeg-next` API. Start
+  recording as soon as a monitored room goes live and record continuously for the whole live
+  session (24/7 coverage). Demux and stream-copy into configurable-length MPEG-TS segments,
+  write to a local temp directory, upload finalized segments to object storage, and keep
+  metadata in PostgreSQL. Segment SHA-256 hashes use sha2 0.11.3. Storage is selected by
+  `storage.provider`:
   filesystem (default), Alibaba OSS (`services-oss`), Tencent COS (`services-cos`), or an
   S3-compatible endpoint such as Qiniu Kodo (`services-s3`). Remote providers use only configured
   endpoint/region/credentials; OpenDAL default credential loading is disabled, request signing
@@ -145,6 +150,57 @@ code depends on a new or replacement choice. Versions were checked against crate
   @types/react-dom 19.3.0, and Vitest. The package depends on the workspace
   `@insight/api-client` and axios; exact resolutions are locked in `web/bun.lock`.
 
+## Web frontends
+
+- `web/apps/visual` (dev port 4200) and `web/apps/mgt` (dev port 4300) use @umijs/max 4.7.49,
+  React 19.3.1 / react-dom 19.3.1, antd 6.7.4, @ant-design/pro-components 3.1.16-2, and
+  @ant-design/icons 6.3.4. Do not add another router, UI library, or state library without a
+  decision. Umi `mfsu` is disabled because workspace packages are consumed as source.
+- Dev commands from `web`: `bun run --filter @insight/visual dev` and
+  `bun run --filter @insight/mgt dev`. The Umi dev servers proxy `/apis` to
+  `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
+- Apps use Umi file config (`config/config.ts`, `config/routes.tsx`) and an Ant Design
+  `ConfigProvider` theme from `src/theme.ts`; use `theme.useToken()` for component styling.
+  Features live under `src/modules/<feature>`, with shared layout and guard code under
+  `src/layouts` and `src/components`. `src/.umi` and `dist` are generated and git-ignored.
+- Both apps wrap the router with `AuthProvider` and a route guard. `/auth/callback/:audience`
+  is the only unguarded page: it calls `apiClient.auth.completeLogin` and redirects to the
+  stored return path. The dev OIDC redirect URIs are `http://localhost:4200/auth/callback/user`
+  and `http://localhost:4300/auth/callback/admin`. Both apps currently use the `admin`
+  audience because every monitoring data endpoint is admin-only; an authenticated non-admin
+  user sees a forbidden state. Do not add another client-side permission mechanism beyond the
+  provider's `isAdmin` hint.
+- Current page slices: visual monitor wall `/` and room detail `/rooms/:id`; mgt dashboard
+  `/dashboard`, room list `/rooms`, room detail `/rooms/:id`, and operations `/operations`.
+  Recording/analysis controls, host-face management, danmaku display, and other admin screens
+  are not implemented yet.
+- `web/packages/site-utils` (`@insight/site-utils`) is a source-only shared helper package:
+  date/duration/viewer formatting, Axios problem-details helpers, and room overview loaders.
+  It depends on `@insight/api-client`; its tests use Vitest.
+- `web/scripts/check.sh` (`bun run check`) also runs `build:apps` (both Umi builds) after the
+  API-client build.
+
+## Web end-to-end tests
+
+- `web/e2e` is the private `@insight/e2e` package. It uses @playwright/test 1.66.1,
+  @types/node 26.6.12, and TypeScript 7.1.2. It depends on the workspace
+  `@insight/api-client` for `apiBasePath`.
+- `playwright.config.ts` defines an `api` project (base URL from
+  `INSIGHT_E2E_API_URL`, default `http://127.0.0.1:8080`) plus browser projects for the
+  login-protected `visual` (default `http://localhost:4200`) and `mgt` (default
+  `http://localhost:4300`) apps. `INSIGHT_E2E_BROWSER_CHANNEL` selects an installed browser
+  channel. Browser projects read Playwright storage state from
+  `web/e2e/tests/.auth/{visual,mgt}.json`; those files are git-ignored.
+- Baseline tests in `tests/api.spec.ts` check `/health`, anonymous 401 responses for
+  `/auth/me` and `/rooms`, and the invalid-audience login rejection. They require a running
+  API process. App/login flows need the real apps and BrainID OIDC accounts, so they are not
+  part of `bun run check`; run `bun run test:e2e` only when those services are available.
+- `web/scripts/sync-version.mjs` implements `bun run version:sync` (write root `VERSIONS`
+  from `Cargo.toml`) and `bun run version:check` (fail on mismatch or missing contract).
+  `web/scripts/check.sh` implements `bun run check`: frozen install, version check,
+  workspace typecheck, unit tests, API-client build, and a snapshot diff after
+  `bun run openapi:generate` to detect generated-client drift.
+
 ## Video analytics
 
 - Inference: `ort` 2.0.0-rc.15 (pinned, ONNX Runtime). Do not add a Python sidecar or OpenCV
@@ -160,7 +216,8 @@ code depends on a new or replacement choice. Versions were checked against crate
   live. Host-face matches plus person detections are evidence of host presence; do not treat
   arbitrary person/face counts as host presence or as generic face recognition.
 - First offline analytics slice: opt-in and admin-triggered for ready stored segments only.
-  FFmpeg samples at a configured interval up to a configured frame cap. The adapter targets
+  Embedded `ffmpeg-next` decodes samples at a configured interval up to a configured frame
+  cap. The adapter targets
   YOLOX-nano (416 square, class-0 person), SCRFD-2.5g-bnkps (640, score/bbox/kps outputs),
   and MobileFaceNet (112, `img1`/`img2` inputs, 128-d output). Face alignment uses the five
   SCRFD landmarks. `image` 0.25.10 is used directly for decoding/resizing; `imageproc`
@@ -178,8 +235,8 @@ code depends on a new or replacement choice. Versions were checked against crate
   groups the latest run per ready segment by clipped start time, and reports counts plus
   `hostPresentSegments`/`hostPresentSeconds` only for completed runs with host-face matches.
 - Real-time host-live detection (`realtime.enabled`, requires analytics): the scheduler leader
-  starts one per-live-session task that resolves the stream URL and runs FFmpeg MJPEG sampling
-  over stdout every `sample_interval_secs`; frames are decoded and analyzed on blocking threads.
+  starts one per-live-session task that resolves the stream URL and decodes frames with
+  `ffmpeg-next` every `sample_interval_secs`; demux/decode and analysis run on blocking threads.
   `host_present` requires `present_confirmations` consecutive samples with at least one
   host-face match; `host_absent` requires `absent_confirmations` consecutive misses. Person
   detections are recorded as evidence, not used as a generic trigger; initial absence emits no
@@ -293,8 +350,8 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 ## Deferred (do not add yet)
 
-- Metrics exporters / OpenTelemetry, an input-validation library, headless browser automation,
-  OpenCV C++ bindings, and GPU inference.
+- Metrics exporters / OpenTelemetry, an input-validation library, OpenCV C++ bindings, and
+  GPU inference.
 - Do not add another cache, broker, object-store SDK, or OpenAPI generator without a recorded
   decision.
 - `insight-apps` and `insight-worker` run as separate processes. Monitoring scheduler replicas

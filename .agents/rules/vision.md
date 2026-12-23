@@ -9,13 +9,14 @@ streamer recognition.
   starts recording immediately; do not wait for a manual command or a schedule.
 - Record every live session continuously for as long as the room is live. Cover all 24 hours;
   there must be no schedule gap that leaves a live session unrecorded.
-- Use FFmpeg as an external subprocess through `tokio::process`; do not link FFmpeg via FFI.
+- Use the safe `ffmpeg-next` wrapper with embedded, statically built FFmpeg libraries;
+  do not call an `ffmpeg` executable and do not write raw FFmpeg FFI.
 - Split output into configurable-length segments. Record the live session, segment paths,
   start/end times, size, status and failures.
 - If the recorder fails or the process restarts while the room is still live, record the
   failure and resume recording; never silently skip a live period.
 - Recording settings (object-storage bucket/prefix, segment length, retention) are
-  configuration. FFmpeg writes to a local temp/spool directory; finalized segments are
+  configuration. The recorder writes to a local temp/spool directory; finalized segments are
   uploaded to object storage through the storage adapter. Apply retention only to finalized
   recordings, never to an active file.
 
