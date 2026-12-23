@@ -1,0 +1,55 @@
+name: insight
+
+networks:
+  1panel-network:
+    external: true
+
+services:
+  insight:
+    container_name: insight
+    image: ${INSIGHT_IMAGE:-ccr.ccs.tencentyun.com/tolim/insight:latest}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - 1panel-network
+    environment:
+      TZ: Asia/Shanghai
+      RUST_LOG: info
+      INSIGHT_HTTP_ONLY: "true"
+      INSIGHT_SESSION__COOKIE_SECURE: ${INSIGHT_SESSION__COOKIE_SECURE:-false}
+      INSIGHT_VISUAL_DOMAIN: ${INSIGHT_VISUAL_DOMAIN:?INSIGHT_VISUAL_DOMAIN is required}
+      INSIGHT_MGT_DOMAIN: ${INSIGHT_MGT_DOMAIN:?INSIGHT_MGT_DOMAIN is required}
+      INSIGHT_DATABASE__URL: postgres://${INSIGHT_DB_USER:-insight}:${INSIGHT_DB_PASSWORD:?INSIGHT_DB_PASSWORD is required}@${INSIGHT_DB_HOST:-1Panel-postgresql-k9kz}:${INSIGHT_DB_PORT:-5432}/${INSIGHT_DB_NAME:-insight}
+      INSIGHT_REDIS__URL: ${INSIGHT_REDIS__URL:-}
+      INSIGHT_MESSAGING__URL: amqp://${INSIGHT_RABBITMQ_USERNAME:-insight}:${INSIGHT_RABBITMQ_PASSWORD:?INSIGHT_RABBITMQ_PASSWORD is required}@${INSIGHT_RABBITMQ_HOST:-rabbitmq-insight}:${INSIGHT_RABBITMQ_PORT:-5672}/%2f
+      INSIGHT_OIDC__ISSUER_URL: ${INSIGHT_OIDC__ISSUER_URL:-}
+      INSIGHT_OIDC__USER__ISSUER_URL: ${INSIGHT_OIDC__USER__ISSUER_URL:-}
+      INSIGHT_OIDC__ADMIN__ISSUER_URL: ${INSIGHT_OIDC__ADMIN__ISSUER_URL:-}
+      INSIGHT_OIDC__USER__CLIENT_ID: ${INSIGHT_OIDC__USER__CLIENT_ID:?INSIGHT_OIDC__USER__CLIENT_ID is required}
+      INSIGHT_OIDC__USER__CLIENT_SECRET: ${INSIGHT_OIDC__USER__CLIENT_SECRET:?INSIGHT_OIDC__USER__CLIENT_SECRET is required}
+      INSIGHT_OIDC__USER__REDIRECT_URI: ${INSIGHT_OIDC__USER__REDIRECT_URI:?INSIGHT_OIDC__USER__REDIRECT_URI is required}
+      INSIGHT_OIDC__ADMIN__CLIENT_ID: ${INSIGHT_OIDC__ADMIN__CLIENT_ID:?INSIGHT_OIDC__ADMIN__CLIENT_ID is required}
+      INSIGHT_OIDC__ADMIN__CLIENT_SECRET: ${INSIGHT_OIDC__ADMIN__CLIENT_SECRET:?INSIGHT_OIDC__ADMIN__CLIENT_SECRET is required}
+      INSIGHT_OIDC__ADMIN__REDIRECT_URI: ${INSIGHT_OIDC__ADMIN__REDIRECT_URI:?INSIGHT_OIDC__ADMIN__REDIRECT_URI is required}
+    ports:
+      - "${INSIGHT_HTTP_PORT:-18080}:8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    deploy:
+      resources:
+        limits:
+          memory: 4g
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
+      - insight-data:/data
+      - insight-logs:/app/logs
+
+volumes:
+  insight-data:
+  insight-logs:
