@@ -18,7 +18,7 @@ const routes: AppRoute[] = [
     component: '@/layouts/app-shell',
     routes: [
       { path: '/', component: '@/modules/monitor-wall' },
-      { path: '/rooms/:id', component: '@/modules/room-detail' }
+      { path: '/rooms/:id', component: '@/modules/monitor-wall' }
     ]
   },
   { path: '*', component: '@/modules/error/not-found' }

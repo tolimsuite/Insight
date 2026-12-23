@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   formatDurationSeconds,
+  formatLiveClock,
   formatRelativeTime,
   formatViewerCount,
   getApiErrorMessage,
@@ -14,6 +15,14 @@ describe('format helpers', () => {
     expect(formatDurationSeconds(125)).toBe('2 分 5 秒');
     expect(formatDurationSeconds(3720)).toBe('1 小时 2 分');
     expect(formatDurationSeconds(undefined)).toBe('—');
+  });
+
+  it('formats a seconds-inclusive live clock that ticks with a supplied time', () => {
+    const start = '2026-12-23T10:00:00Z';
+    expect(formatLiveClock(start, Date.parse('2026-12-23T10:00:45Z'))).toBe('00:00:45');
+    expect(formatLiveClock(start, Date.parse('2026-12-23T12:02:05Z'))).toBe('02:02:05');
+    expect(formatLiveClock(undefined, Date.now())).toBe('—');
+    expect(formatLiveClock('not-a-date', Date.now())).toBe('—');
   });
 
   it('formats relative times against a fixed clock', () => {

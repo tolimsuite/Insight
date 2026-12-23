@@ -16,3 +16,35 @@ body {
 *::after {
   box-sizing: border-box;
 }
+/* The visual live console mirrors the mgt sider: full-height, spacing matches the menu. */
+.visual-status-tabs .ant-tabs-nav {
+  margin-bottom: 12px;
+}
+
+.visual-status-tabs.ant-tabs .ant-tabs-nav-list {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  width: 100% !important;
+}
+
+.visual-status-tabs.ant-tabs .ant-tabs-tab {
+  margin: 0 !important;
+  padding: 0 0 6px !important;
+  justify-content: center !important;
+}
+
+.visual-status-tabs.ant-tabs .ant-tabs-tab + .ant-tabs-tab {
+  margin-left: 0 !important;
+}
+
+.visual-status-tabs.ant-tabs .ant-tabs-tab-btn {
+  width: 100% !important;
+}
+
+.visual-status-tabs .ant-tabs-ink-bar {
+  height: 2px;
+}
+
+.visual-room-link:hover {
+  background: var(--visual-room-link-hover);
+}
