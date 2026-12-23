@@ -1,30 +1,28 @@
-//! FFmpeg-based frame sampling for finalized recording segments.
+//! ffmpeg-next based frame sampling for finalized recording segments.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use ffmpeg_next as ffmpeg;
 use insight_application::analytics::{AnalyticsError, FrameExtractor, SampledFrame};
 use insight_domain::recording::RecordingSegment;
-use tokio::process::Command;
 use uuid::Uuid;
+
+use crate::media::{RgbVideoDecoder, error_text, init_ffmpeg, timestamp_seconds};
 
 const FFMPEG_EXTRACTION_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Extract JPEG frames from a finalized MPEG-TS segment using an external FFmpeg process.
+/// Extract frames from a finalized MPEG-TS segment through the embedded FFmpeg libraries.
 #[derive(Debug, Clone)]
 pub struct FfmpegFrameExtractor {
-    ffmpeg_path: PathBuf,
     spool_root: PathBuf,
 }
 
 impl FfmpegFrameExtractor {
-    /// Create an extractor that writes temporary frames below `spool_root`.
-    pub fn new(ffmpeg_path: PathBuf, spool_root: PathBuf) -> Self {
-        Self {
-            ffmpeg_path,
-            spool_root,
-        }
+    /// Create an extractor that writes temporary segment files below `spool_root`.
+    pub fn new(spool_root: PathBuf) -> Self {
+        Self { spool_root }
     }
 }
 
@@ -51,117 +49,148 @@ impl FrameExtractor for FfmpegFrameExtractor {
         tokio::fs::create_dir_all(&work_dir)
             .await
             .map_err(|error| AnalyticsError::FrameExtraction(error.to_string()))?;
-        let result = match tokio::time::timeout(
-            FFMPEG_EXTRACTION_TIMEOUT,
-            self.extract_inner(&work_dir, segment, segment_bytes, interval_secs, max_frames),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(AnalyticsError::FrameExtraction(
-                "ffmpeg frame extraction timed out".to_string(),
-            )),
+        let input = work_dir.join("segment.ts");
+        let result = match tokio::fs::write(&input, segment_bytes).await {
+            Ok(()) => {
+                let segment = segment.clone();
+                match tokio::time::timeout(
+                    FFMPEG_EXTRACTION_TIMEOUT,
+                    tokio::task::spawn_blocking(move || {
+                        decode_sampled_frames(&input, &segment, interval_secs, max_frames)
+                    }),
+                )
+                .await
+                {
+                    Ok(joined) => match joined {
+                        Ok(result) => result.map_err(AnalyticsError::FrameExtraction),
+                        Err(error) => Err(AnalyticsError::FrameExtraction(format!(
+                            "frame decoding worker failed: {error}"
+                        ))),
+                    },
+                    Err(_) => Err(AnalyticsError::FrameExtraction(
+                        "frame extraction timed out".to_string(),
+                    )),
+                }
+            }
+            Err(error) => Err(AnalyticsError::FrameExtraction(error.to_string())),
         };
         let _ = tokio::fs::remove_dir_all(&work_dir).await;
         result
     }
 }
 
-impl FfmpegFrameExtractor {
-    async fn extract_inner(
-        &self,
-        work_dir: &std::path::Path,
-        segment: &RecordingSegment,
-        segment_bytes: &[u8],
-        interval_secs: u32,
-        max_frames: u32,
-    ) -> Result<Vec<SampledFrame>, AnalyticsError> {
-        let input = work_dir.join("segment.ts");
-        tokio::fs::write(&input, segment_bytes)
-            .await
-            .map_err(|error| AnalyticsError::FrameExtraction(error.to_string()))?;
-        let output = work_dir.join("frame_%06d.jpg");
-        let filter = format!("fps=1/{interval_secs}");
-        let frames_arg = max_frames.to_string();
-        let process = Command::new(&self.ffmpeg_path)
-            .arg("-hide_banner")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-y")
-            .arg("-i")
-            .arg(&input)
-            .arg("-vf")
-            .arg(&filter)
-            .arg("-frames:v")
-            .arg(&frames_arg)
-            .arg("-q:v")
-            .arg("2")
-            .arg(&output)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|error| AnalyticsError::FrameExtraction(format!("start ffmpeg: {error}")))?;
-        if !process.status.success() {
-            let stderr = String::from_utf8_lossy(&process.stderr);
-            let stderr = stderr.trim();
-            let detail: String = stderr.chars().take(400).collect();
-            return Err(AnalyticsError::FrameExtraction(format!(
-                "ffmpeg exited with {}{}",
-                process.status,
-                if detail.is_empty() {
-                    String::new()
-                } else {
-                    format!(": {detail}")
-                }
-            )));
+struct SampleClock {
+    interval_secs: f64,
+    origin: Option<f64>,
+    next_due: f64,
+}
+
+impl SampleClock {
+    fn new(interval_secs: u32) -> Self {
+        Self {
+            interval_secs: f64::from(interval_secs),
+            origin: None,
+            next_due: 0.0,
         }
-        let mut paths = Vec::new();
-        let mut entries = tokio::fs::read_dir(work_dir)
-            .await
-            .map_err(|error| AnalyticsError::FrameExtraction(error.to_string()))?;
-        while let Some(entry) = entries
-            .next_entry()
-            .await
-            .map_err(|error| AnalyticsError::FrameExtraction(error.to_string()))?
-        {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("frame_") && name.ends_with(".jpg") {
-                paths.push(entry.path());
-            }
-        }
-        paths.sort();
-        paths.truncate(max_frames as usize);
-        if paths.is_empty() {
-            return Err(AnalyticsError::FrameExtraction(
-                "ffmpeg produced no frames".to_string(),
-            ));
-        }
-        let mut frames = Vec::with_capacity(paths.len());
-        for (index, path) in paths.into_iter().enumerate() {
-            let bytes = tokio::fs::read(&path)
-                .await
-                .map_err(|error| AnalyticsError::FrameExtraction(error.to_string()))?;
-            let image = tokio::task::spawn_blocking(move || {
-                image::load_from_memory(&bytes).map(|image| image.to_rgb8())
-            })
-            .await
-            .map_err(|error| AnalyticsError::FrameExtraction(format!("decode worker: {error}")))?
-            .map_err(|error| AnalyticsError::FrameExtraction(format!("decode frame: {error}")))?;
-            let index = index as u32;
-            let timestamp = segment.started_at
-                + chrono::Duration::seconds(i64::from(index.saturating_mul(interval_secs)));
-            frames.push(SampledFrame {
-                index,
-                timestamp,
-                width: image.width(),
-                height: image.height(),
-                rgb: image.into_raw(),
-            });
-        }
-        Ok(frames)
     }
+
+    fn is_due(&mut self, frame_time: Option<f64>) -> Option<f64> {
+        let origin = *self.origin.get_or_insert_with(|| frame_time.unwrap_or(0.0));
+        let relative = frame_time.map_or(self.next_due, |time| (time - origin).max(0.0));
+        if relative + 1e-6 >= self.next_due {
+            self.next_due = relative + self.interval_secs;
+            Some(relative)
+        } else {
+            None
+        }
+    }
+}
+
+fn decode_sampled_frames(
+    input_path: &Path,
+    segment: &RecordingSegment,
+    interval_secs: u32,
+    max_frames: u32,
+) -> Result<Vec<SampledFrame>, String> {
+    init_ffmpeg()?;
+    let mut input = ffmpeg::format::input(input_path)
+        .map_err(|error| error_text("open recording segment for analysis", error))?;
+    let (video_index, time_base, parameters) = {
+        let stream = input
+            .streams()
+            .best(ffmpeg::media::Type::Video)
+            .ok_or_else(|| "recording segment has no video stream".to_string())?;
+        (stream.index(), stream.time_base(), stream.parameters())
+    };
+    let mut decoder = RgbVideoDecoder::new(parameters)?;
+    let mut clock = SampleClock::new(interval_secs);
+    let mut frames = Vec::new();
+    let max_frames = max_frames as usize;
+    let mut packet = ffmpeg::Packet::empty();
+    loop {
+        match packet.read(&mut input) {
+            Ok(()) => {
+                if packet.stream() == video_index {
+                    decoder.send_packet(&packet)?;
+                    if drain_frames(
+                        &mut decoder,
+                        time_base,
+                        segment,
+                        &mut clock,
+                        max_frames,
+                        &mut frames,
+                    )? {
+                        break;
+                    }
+                }
+            }
+            Err(ffmpeg::Error::Eof) => break,
+            Err(error) => return Err(error_text("read recording segment", error)),
+        }
+    }
+    if frames.len() < max_frames {
+        decoder.send_eof()?;
+        let _ = drain_frames(
+            &mut decoder,
+            time_base,
+            segment,
+            &mut clock,
+            max_frames,
+            &mut frames,
+        )?;
+    }
+    if frames.is_empty() {
+        return Err("video decoder produced no frames".to_string());
+    }
+    Ok(frames)
+}
+
+fn drain_frames(
+    decoder: &mut RgbVideoDecoder,
+    time_base: ffmpeg::Rational,
+    segment: &RecordingSegment,
+    clock: &mut SampleClock,
+    max_frames: usize,
+    frames: &mut Vec<SampledFrame>,
+) -> Result<bool, String> {
+    while let Some(frame) = decoder.receive_frame()? {
+        let time = timestamp_seconds(frame.timestamp.or(frame.pts), time_base);
+        let Some(relative) = clock.is_due(time) else {
+            continue;
+        };
+        let index = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+        let timestamp = segment.started_at
+            + chrono::Duration::milliseconds((relative * 1_000.0).round() as i64);
+        frames.push(SampledFrame {
+            index,
+            timestamp,
+            width: frame.width,
+            height: frame.height,
+            rgb: frame.rgb,
+        });
+        if frames.len() >= max_frames {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+ffmpeg-next.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 governor.workspace = true

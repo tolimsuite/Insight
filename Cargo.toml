@@ -34,6 +34,7 @@ config = "0.15.27"
 dotenvy = "0.15.7"
 flate2 = "1.1.11"
 futures-util = "0.3.34"
+ffmpeg-next = { version = "=9.1.0", default-features = false, features = ["codec", "format", "software-scaling", "software-resampling", "build"] }
 governor = "0.10.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 lapin = "4.13.0"

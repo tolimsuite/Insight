@@ -1,12 +1,15 @@
-//! Ignored smoke tests for the real FFmpeg and ONNX Runtime analytics adapters.
+//! Smoke tests for the embedded ffmpeg-next and real ONNX Runtime analytics adapters.
 //!
-//! Set the environment variables described by each test. These tests never run in the
-//! default unit-test suite and never download models.
+//! Tests that need ONNX models read the environment variables described beside each test
+//! and are ignored by default. Media fixtures are generated through ffmpeg-next itself.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use common::generate_mpegts_fixture;
 use insight_application::analytics::{
     FrameExtractor, SampledFrame, VideoAnalysisOptions, VideoAnalysisService, VisionEngine,
 };
@@ -29,7 +32,6 @@ use insight_domain::session::LiveSession;
 use insight_shared::config::AnalyticsSettings;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgPoolOptions;
-use tokio::process::Command;
 use uuid::Uuid;
 
 fn model_path(variable: &str) -> PathBuf {
@@ -153,38 +155,13 @@ fn real_onnx_models_detect_people_faces_and_match_the_host_reference() {
     }));
 }
 
-#[ignore = "requires INSIGHT_TEST_FFMPEG_PATH pointing to a real FFmpeg executable"]
 #[tokio::test]
-async fn real_ffmpeg_samples_configured_frames_from_a_generated_mpegts_segment() {
-    let ffmpeg =
-        PathBuf::from(std::env::var("INSIGHT_TEST_FFMPEG_PATH").expect("FFmpeg path is set"));
+async fn ffmpeg_next_samples_configured_frames_from_a_generated_mpegts_segment() {
     let workdir = std::env::temp_dir().join(format!("insight-ffmpeg-smoke-{}", Uuid::now_v7()));
     tokio::fs::create_dir_all(&workdir).await.unwrap();
     let segment_path = workdir.join("fixture.ts");
-    let status = Command::new(&ffmpeg)
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=320x240:rate=10",
-            "-t",
-            "4",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:v",
-            "mpeg2video",
-            "-f",
-            "mpegts",
-        ])
-        .arg(&segment_path)
-        .status()
-        .await
-        .expect("real FFmpeg starts");
-    assert!(status.success(), "FFmpeg fixture generation failed");
+    generate_mpegts_fixture(&segment_path, 320, 240, 10, 4, None)
+        .expect("ffmpeg-next generates the MPEG-TS fixture");
     let bytes = tokio::fs::read(&segment_path).await.unwrap();
     let started_at = DateTime::from_timestamp(1_790_000_000, 0).unwrap();
     let segment = RecordingSegment::pending(
@@ -196,11 +173,11 @@ async fn real_ffmpeg_samples_configured_frames_from_a_generated_mpegts_segment()
         started_at,
         started_at + chrono::Duration::seconds(4),
     );
-    let extractor = FfmpegFrameExtractor::new(ffmpeg, workdir.join("frame-spool"));
+    let extractor = FfmpegFrameExtractor::new(workdir.join("frame-spool"));
     let frames = extractor
         .extract(&segment, &bytes, 1, 3)
         .await
-        .expect("real FFmpeg frame extraction succeeds");
+        .expect("embedded ffmpeg-next frame extraction succeeds");
     assert_eq!(frames.len(), 3);
     assert!(frames.iter().all(|frame| {
         frame.width == 320 && frame.height == 240 && frame.rgb.len() == 320 * 240 * 3
@@ -222,11 +199,9 @@ async fn real_ffmpeg_samples_configured_frames_from_a_generated_mpegts_segment()
     let _ = tokio::fs::remove_dir_all(&workdir).await;
 }
 
-#[ignore = "requires INSIGHT_TEST_DATABASE_URL, pinned ONNX models, FFmpeg, and sample images"]
+#[ignore = "requires INSIGHT_TEST_DATABASE_URL, pinned ONNX models, and sample images"]
 #[tokio::test]
 async fn full_offline_pipeline_uses_postgres_storage_ffmpeg_models_and_admin_queries() {
-    let ffmpeg =
-        PathBuf::from(std::env::var("INSIGHT_TEST_FFMPEG_PATH").expect("FFmpeg path is set"));
     let images = PathBuf::from(
         std::env::var("INSIGHT_TEST_VISION_IMAGE_DIR").expect("sample image directory is set"),
     );
@@ -242,36 +217,15 @@ async fn full_offline_pipeline_uses_postgres_storage_ffmpeg_models_and_admin_que
         std::env::temp_dir().join(format!("insight-analytics-pipeline-{}", Uuid::now_v7()));
     tokio::fs::create_dir_all(&workdir).await.unwrap();
     let fixture = workdir.join("host-obama.ts");
-    let status = Command::new(&ffmpeg)
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-loop",
-            "1",
-            "-i",
-        ])
-        .arg(image_path(&images, "obama2.jpg"))
-        .args([
-            "-t",
-            "4",
-            "-r",
-            "5",
-            "-vf",
-            "scale=640:-2",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:v",
-            "mpeg2video",
-            "-f",
-            "mpegts",
-        ])
-        .arg(&fixture)
-        .status()
-        .await
-        .expect("real FFmpeg starts");
-    assert!(status.success(), "FFmpeg host fixture generation failed");
+    generate_mpegts_fixture(
+        &fixture,
+        640,
+        480,
+        5,
+        4,
+        Some(&image_path(&images, "obama2.jpg")),
+    )
+    .expect("ffmpeg-next generates the host fixture");
     let bytes = tokio::fs::read(&fixture).await.unwrap();
 
     let started_at = DateTime::from_timestamp(1_790_000_000, 0).unwrap();
@@ -334,7 +288,7 @@ async fn full_offline_pipeline_uses_postgres_storage_ffmpeg_models_and_admin_que
     let analytics_store = Arc::new(PostgresAnalyticsRepository::new(pool.clone()));
     let analyses: Arc<dyn AnalysisRepository> = analytics_store.clone();
     let host_faces: Arc<dyn HostFaceRepository> = analytics_store;
-    let frames = Arc::new(FfmpegFrameExtractor::new(ffmpeg, workdir.join("frames")));
+    let frames = Arc::new(FfmpegFrameExtractor::new(workdir.join("frames")));
     let vision = Arc::new(
         OrtVisionEngine::from_settings(&settings).expect("real ONNX Runtime sessions load"),
     );

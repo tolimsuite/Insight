@@ -228,10 +228,8 @@ impl fmt::Debug for DouyinSettings {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct RecordingSettings {
-    /// Whether live sessions should be handed to FFmpeg.
+    /// Whether live sessions should be recorded through the embedded FFmpeg libraries.
     pub enabled: bool,
-    /// FFmpeg executable name or absolute path.
-    pub ffmpeg_path: String,
     /// Local directory for active recording files.
     pub spool_dir: PathBuf,
     /// Duration of each recorded segment in seconds.
@@ -248,7 +246,6 @@ impl Default for RecordingSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            ffmpeg_path: "ffmpeg".to_string(),
             spool_dir: PathBuf::from("data/recording-spool"),
             segment_seconds: 60,
             upload_attempts: 3,
@@ -444,8 +441,6 @@ impl Default for ModelSettings {
 pub struct AnalyticsSettings {
     /// Whether offline segment analysis and host face enrollment are enabled.
     pub enabled: bool,
-    /// FFmpeg executable used only to sample frames from finalized segments.
-    pub ffmpeg_path: String,
     /// Temporary directory for extracted frame files.
     pub spool_dir: PathBuf,
     /// Sampling interval in seconds.
@@ -470,7 +465,6 @@ impl Default for AnalyticsSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            ffmpeg_path: "ffmpeg".to_string(),
             spool_dir: PathBuf::from("data/analytics-spool"),
             frame_interval_secs: 10,
             max_frames_per_segment: 12,
@@ -633,11 +627,6 @@ impl Settings {
         if self.douyin.request_timeout_secs == 0 {
             return Err(SettingsError::Invalid(
                 "douyin.request_timeout_secs must be greater than zero".to_string(),
-            ));
-        }
-        if self.recording.ffmpeg_path.trim().is_empty() {
-            return Err(SettingsError::Invalid(
-                "recording.ffmpeg_path must not be empty".to_string(),
             ));
         }
         if self.recording.spool_dir.as_os_str().is_empty() {
@@ -818,11 +807,6 @@ fn validate_worker_settings(settings: &WorkerSettings) -> Result<(), SettingsErr
 }
 
 fn validate_analytics_settings(settings: &AnalyticsSettings) -> Result<(), SettingsError> {
-    if settings.ffmpeg_path.trim().is_empty() {
-        return Err(SettingsError::Invalid(
-            "analytics.ffmpeg_path must not be empty".to_string(),
-        ));
-    }
     if settings.spool_dir.as_os_str().is_empty() {
         return Err(SettingsError::Invalid(
             "analytics.spool_dir must not be empty".to_string(),

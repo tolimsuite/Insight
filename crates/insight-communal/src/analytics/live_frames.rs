@@ -1,28 +1,28 @@
-//! FFmpeg-backed frame sampling for live streams.
+//! ffmpeg-next backed frame sampling for live streams.
 
-use std::path::PathBuf;
-use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::Utc;
+use ffmpeg_next as ffmpeg;
 use insight_application::analytics::{
     AnalyticsError, LiveFrameSource, LiveFrameSourceFactory, SampledFrame,
 };
-use tokio::io::AsyncReadExt;
-use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
-const MAX_JPEG_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+use crate::media::{RgbVideoDecoder, error_text, init_ffmpeg};
 
-/// Starts live FFmpeg processes that emit sampled MJPEG frames over stdout.
-#[derive(Debug, Clone)]
-pub struct FfmpegLiveFrameSampler {
-    ffmpeg_path: PathBuf,
-}
+/// Starts embedded FFmpeg decoders that sample live streams on blocking threads.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FfmpegLiveFrameSampler;
 
 impl FfmpegLiveFrameSampler {
-    /// Create a sampler using the configured FFmpeg executable.
-    pub fn new(ffmpeg_path: PathBuf) -> Self {
-        Self { ffmpeg_path }
+    /// Create a live frame sampler using the embedded FFmpeg libraries.
+    pub fn new() -> Self {
+        Self
     }
 }
 
@@ -38,124 +38,154 @@ impl LiveFrameSourceFactory for FfmpegLiveFrameSampler {
                 "live sampling interval must be positive".to_string(),
             ));
         }
-        let filter = format!("fps=1/{interval_secs}");
-        let mut child = Command::new(&self.ffmpeg_path)
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
-            .arg(stream_url)
-            .arg("-an")
-            .arg("-vf")
-            .arg(&filter)
-            .args([
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "mjpeg",
-                "-q:v",
-                "2",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|error| {
-                AnalyticsError::FrameExtraction(format!("start live FFmpeg sampler: {error}"))
-            })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            AnalyticsError::FrameExtraction("live FFmpeg stdout is unavailable".to_string())
-        })?;
+        let (sender, receiver) = mpsc::channel(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let stream_url = stream_url.to_string();
+        let task = tokio::task::spawn_blocking(move || {
+            run_live_decoder(&stream_url, interval_secs, worker_stop, sender);
+        });
         Ok(Box::new(FfmpegLiveFrameSource {
-            _child: child,
-            stdout,
-            buffer: Vec::with_capacity(256 * 1024),
-            next_index: 0,
+            receiver,
+            stop,
+            task,
         }))
     }
 }
 
 struct FfmpegLiveFrameSource {
-    _child: Child,
-    stdout: ChildStdout,
-    buffer: Vec<u8>,
-    next_index: u32,
+    receiver: mpsc::Receiver<Result<SampledFrame, String>>,
+    stop: Arc<AtomicBool>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for FfmpegLiveFrameSource {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.task.abort();
+    }
 }
 
 #[async_trait]
 impl LiveFrameSource for FfmpegLiveFrameSource {
     async fn next_frame(&mut self) -> Result<Option<SampledFrame>, AnalyticsError> {
-        loop {
-            if let Some(jpeg) = take_jpeg_frame(&mut self.buffer) {
-                let index = self.next_index;
-                self.next_index = self.next_index.saturating_add(1);
-                let timestamp = Utc::now();
-                let decoded = tokio::task::spawn_blocking(move || {
-                    image::load_from_memory(&jpeg).map(|image| image.to_rgb8())
-                })
-                .await
-                .map_err(|error| {
-                    AnalyticsError::FrameExtraction(format!("live decode worker: {error}"))
-                })?
-                .map_err(|error| {
-                    AnalyticsError::FrameExtraction(format!("decode live frame: {error}"))
-                })?;
-                return Ok(Some(SampledFrame {
-                    index,
-                    timestamp,
-                    width: decoded.width(),
-                    height: decoded.height(),
-                    rgb: decoded.into_raw(),
-                }));
-            }
-            let mut chunk = [0_u8; 8192];
-            let read = self.stdout.read(&mut chunk).await.map_err(|error| {
-                AnalyticsError::FrameExtraction(format!("read live FFmpeg output: {error}"))
-            })?;
-            if read == 0 {
-                return Ok(None);
-            }
-            self.buffer.extend_from_slice(&chunk[..read]);
-            if self.buffer.len() > MAX_JPEG_BUFFER_BYTES {
-                return Err(AnalyticsError::FrameExtraction(
-                    "live frame buffer exceeded its bound".to_string(),
-                ));
-            }
+        match self.receiver.recv().await {
+            Some(Ok(frame)) => Ok(Some(frame)),
+            Some(Err(message)) => Err(AnalyticsError::FrameExtraction(message)),
+            None => Ok(None),
         }
     }
 }
 
-fn take_jpeg_frame(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let start = buffer
-        .windows(2)
-        .position(|window| window == [0xFF, 0xD8])?;
-    if start > 0 {
-        buffer.drain(..start);
-    }
-    let end = buffer[2..]
-        .windows(2)
-        .position(|window| window == [0xFF, 0xD9])?;
-    let frame_end = 2 + end + 2;
-    let frame = buffer[..frame_end].to_vec();
-    buffer.drain(..frame_end);
-    Some(frame)
+fn send_failure(sender: &mpsc::Sender<Result<SampledFrame, String>>, message: String) {
+    let _ = sender.blocking_send(Err(message));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::take_jpeg_frame;
+fn run_live_decoder(
+    stream_url: &str,
+    interval_secs: u32,
+    stop: Arc<AtomicBool>,
+    sender: mpsc::Sender<Result<SampledFrame, String>>,
+) {
+    if let Err(error) = init_ffmpeg() {
+        send_failure(&sender, error);
+        return;
+    }
+    let interrupt_flag = Arc::clone(&stop);
+    let mut input = match ffmpeg::format::input_with_interrupt(stream_url, move || {
+        interrupt_flag.load(Ordering::Relaxed)
+    }) {
+        Ok(input) => input,
+        Err(error) => {
+            if !stop.load(Ordering::Relaxed) {
+                send_failure(&sender, error_text("open live stream for sampling", error));
+            }
+            return;
+        }
+    };
+    let (video_index, parameters) = {
+        let Some(stream) = input.streams().best(ffmpeg::media::Type::Video) else {
+            send_failure(
+                &sender,
+                "live stream has no video stream for sampling".to_string(),
+            );
+            return;
+        };
+        (stream.index(), stream.parameters())
+    };
+    let mut decoder = match RgbVideoDecoder::new(parameters) {
+        Ok(decoder) => decoder,
+        Err(error) => {
+            send_failure(&sender, error);
+            return;
+        }
+    };
+    let interval = Duration::from_secs(u64::from(interval_secs));
+    let mut next_index = 0_u32;
+    let mut last_emitted: Option<Instant> = None;
+    let mut packet = ffmpeg::Packet::empty();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        match packet.read(&mut input) {
+            Ok(()) => {
+                if packet.stream() != video_index {
+                    continue;
+                }
+                if let Err(error) = decoder.send_packet(&packet) {
+                    sent_failure_and_return(&sender, &stop, error);
+                    return;
+                }
+            }
+            Err(ffmpeg::Error::Eof) => break,
+            Err(ffmpeg::Error::Exit) => break,
+            Err(error) => {
+                if !stop.load(Ordering::Relaxed) {
+                    send_failure(&sender, error_text("read live stream for sampling", error));
+                }
+                return;
+            }
+        }
+        loop {
+            match decoder.receive_frame() {
+                Ok(Some(frame)) => {
+                    let due = last_emitted.is_none_or(|last| last.elapsed() >= interval);
+                    if due {
+                        let sampled = SampledFrame {
+                            index: next_index,
+                            timestamp: Utc::now(),
+                            width: frame.width,
+                            height: frame.height,
+                            rgb: frame.rgb,
+                        };
+                        next_index = next_index.saturating_add(1);
+                        if sender.blocking_send(Ok(sampled)).is_err() {
+                            stop.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        last_emitted = Some(Instant::now());
+                    }
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    sent_failure_and_return(&sender, &stop, error);
+                    return;
+                }
+            }
+        }
+    }
+    if !stop.load(Ordering::Relaxed) && next_index == 0 {
+        send_failure(&sender, "live decoder produced no frames".to_string());
+    }
+}
 
-    #[test]
-    fn extracts_concatenated_jpeg_frames_and_discards_garbage() {
-        let mut buffer = b"garbage\xFF\xD8one\xFF\xD9\xFF\xD8two\xFF\xD9tail".to_vec();
-        assert_eq!(
-            take_jpeg_frame(&mut buffer).unwrap(),
-            b"\xFF\xD8one\xFF\xD9"
-        );
-        assert_eq!(
-            take_jpeg_frame(&mut buffer).unwrap(),
-            b"\xFF\xD8two\xFF\xD9"
-        );
-        assert_eq!(buffer, b"tail");
-        assert!(take_jpeg_frame(&mut buffer).is_none());
+fn sent_failure_and_return(
+    sender: &mpsc::Sender<Result<SampledFrame, String>>,
+    stop: &Arc<AtomicBool>,
+    message: String,
+) {
+    if !stop.load(Ordering::Relaxed) {
+        send_failure(sender, message);
     }
 }

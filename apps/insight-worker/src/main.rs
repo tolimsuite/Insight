@@ -1,6 +1,5 @@
 //! Insight standalone worker: outbox relay plus idempotent RabbitMQ analytics consumer.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -130,7 +129,6 @@ fn build_analytics_service(
     let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
     let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store;
     let frames = Arc::new(FfmpegFrameExtractor::new(
-        PathBuf::from(&settings.analytics.ffmpeg_path),
         settings.analytics.spool_dir.clone(),
     ));
     let vision = Arc::new(

@@ -156,10 +156,7 @@ async fn main() -> anyhow::Result<()> {
         let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
         let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store.clone();
         let host_live_repository: Arc<dyn HostLiveRepository> = analytics_store;
-        let frames = Arc::new(FfmpegFrameExtractor::new(
-            PathBuf::from(&settings.analytics.ffmpeg_path),
-            analytics_spool,
-        ));
+        let frames = Arc::new(FfmpegFrameExtractor::new(analytics_spool));
         let vision: Arc<dyn VisionEngine> = Arc::new(
             OrtVisionEngine::from_settings(&settings.analytics)
                 .map_err(|error| anyhow::anyhow!("initialize video analytics models: {error}"))?,
@@ -212,9 +209,7 @@ async fn main() -> anyhow::Result<()> {
                     .context("initialize host-live webhook notifier")?,
                 ))
             };
-        let frames: Arc<dyn LiveFrameSourceFactory> = Arc::new(FfmpegLiveFrameSampler::new(
-            PathBuf::from(&settings.analytics.ffmpeg_path),
-        ));
+        let frames: Arc<dyn LiveFrameSourceFactory> = Arc::new(FfmpegLiveFrameSampler::new());
         let rules = HostLiveRules {
             sample_interval_secs: settings.realtime.sample_interval_secs,
             present_confirmations: settings.realtime.present_confirmations,
@@ -236,8 +231,7 @@ async fn main() -> anyhow::Result<()> {
         None
     };
     let recording = if settings.recording.enabled {
-        let recorder =
-            FfmpegLiveRecorder::new(PathBuf::from(&settings.recording.ffmpeg_path), spool_dir);
+        let recorder = FfmpegLiveRecorder::new(spool_dir);
         Some(Arc::new(RecordingService::new(
             recording_repository,
             storage,

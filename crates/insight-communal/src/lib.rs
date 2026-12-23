@@ -4,6 +4,7 @@
 
 pub mod analytics;
 pub mod cache;
+pub(crate) mod media;
 pub mod messaging;
 pub mod notify;
 pub mod persistence;
