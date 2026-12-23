@@ -22,27 +22,39 @@ streamer recognition.
 
 ## Vision
 
-- Use the approved Rust ONNX path: `ort` 2.0.0-rc.15 (pinned) with `image` 0.25.10,
-  `imageproc` 0.27.0 and `ndarray` 0.17.2. Do not add a Python sidecar or C++ OpenCV bindings
-  without a recorded decision.
-- Person detection uses a YOLO-family ONNX model (COCO person class or a fine-tuned host model).
-- Face detection uses an SCRFD-family ONNX model. Face identity uses an ArcFace/AdaFace-family
-  embedding model compared with the room host's reference embedding at a configurable threshold.
-- Person detection and host-face matching exist to determine whether the host is live. Treat
-  person detections plus matches against that room's enrolled host face as evidence of host
-  presence; do not treat arbitrary faces or person counts as host-presence confirmation.
+- Use the approved Rust ONNX path for offline video analysis: `ort` 2.0.0-rc.15 (pinned)
+  with `image` 0.25.10, `imageproc` 0.27.0 and `ndarray` 0.17.2. Do not add a Python sidecar.
+- Realtime host presence uses the approved `opencv` 0.102.0 Rust binding with the official
+  OpenCV Zoo YuNet 2023mar detector `face_detection_yunet_2023mar.onnx` bundled under
+  `crates/insight-communal/assets/` with its MIT license and a pinned SHA-256 test. The
+  OpenCV binding is approved only for this face-box-only path; do not use it for offline
+  analysis.
+- Offline person detection uses a YOLO-family ONNX model (COCO person class or a fine-tuned host
+  model). Offline face detection uses an SCRFD-family ONNX model; face identity uses an
+  ArcFace/AdaFace-family embedding model compared with the room host's reference embedding at
+  a configurable threshold.
+- Offline video analysis uses person detections plus matches against that room's enrolled host
+  face as host-presence evidence; arbitrary faces or person counts are not host-presence
+  confirmation in that offline path. Real-time presence is the separate, face-box-only path
+  below.
 - Backfill retries only segments whose latest analysis failed (plus never-analyzed segments)
   and never replaces old runs; time-range summaries must count `hostPresent*` only from the
   latest completed analysis with at least one match to that room's host face. A failed or
   running analysis is not host-present evidence.
-- Real-time sampling uses the same host-face reference and threshold as offline analysis and
-  must not scan/store biometric embeddings or raw crops in alerts. A host is confirmed only by
-  consecutive host-face matches; absence requires consecutive misses. Sampler/inference errors
-  set `last_error` and do not count as absence or emit alerts. A live-session end is confirmed
-  absence (ended alert only if present); process shutdown or leader loss stops tasks without
-  emitting `host_live_ended`. Webhooks carry only ids, timestamps, reason, and aggregate counts.
-- Sampling rate, confidence thresholds and similarity thresholds are configuration; do not
-  hard-code them and do not run inference on every frame by default.
+- Real-time host presence is face-box-only via bundled YuNet through
+  `FaceDetectorYN`. Take the largest confidence-qualified face box as the primary host face;
+  do not load or compare the host-face reference, compute embeddings, or require host-face
+  enrollment or any user-supplied model config/hash. Consecutive face-detected samples confirm
+  `host_present`; consecutive samples with no face box confirm `host_absent`.
+  Sampler/inference errors set `last_error` and do not count as absence or emit alerts. A
+  live-session end is confirmed absence (ended alert only if present); process shutdown or
+  leader loss stops tasks without emitting `host_live_ended`. Webhooks carry only ids,
+  timestamps, reason, and aggregate counts. The latest normalized boxes are stored in
+  `insight_host_live_state.last_face_boxes` (migration 0.8.0) and returned as `faceBoxes` for
+  the visual overlay; they are display-only, never identity evidence.
+- Sampling interval and confirmation counts are configuration; do not hard-code them and do not
+  run inference on every frame by default. The bundled YuNet model, confidence threshold, and
+  OpenCV adapter live in the realtime detector adapter.
 - Run inference on dedicated blocking threads or `spawn_blocking`; never block the Tokio async
   worker pool. Bound the frame queue and drop stale frames when inference falls behind.
 - Persist detection results with session id, timestamp, box/confidence, model name and model

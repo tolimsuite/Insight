@@ -156,6 +156,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   React 19.3.1 / react-dom 19.3.1, antd 6.7.4, @ant-design/pro-components 3.1.16-2, and
   @ant-design/icons 6.3.4. Do not add another router, UI library, or state library without a
   decision. Umi `mfsu` is disabled because workspace packages are consumed as source.
+  `visual` additionally uses mpegts.js 1.8.2 to play the FLV URL from
+  `GET /rooms/{id}/live-stream`; `mgt` remains on the existing dark theme while visual uses
+  Ant Design's default light algorithm.
 - Dev commands from `web`: `bun run --filter @insight/visual dev` and
   `bun run --filter @insight/mgt dev`. The Umi dev servers proxy `/apis` to
   `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
@@ -166,11 +169,14 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Both apps wrap the router with `AuthProvider` and a route guard. `/auth/callback/:audience`
   is the only unguarded page: it calls `apiClient.auth.completeLogin` and redirects to the
   stored return path. The dev OIDC redirect URIs are `http://localhost:4200/auth/callback/user`
-  and `http://localhost:4300/auth/callback/admin`. Both apps currently use the `admin`
-  audience because every monitoring data endpoint is admin-only; an authenticated non-admin
-  user sees a forbidden state. Do not add another client-side permission mechanism beyond the
-  provider's `isAdmin` hint.
-- Current page slices: visual monitor wall `/` and room detail `/rooms/:id`; mgt dashboard
+  and `http://localhost:4300/auth/callback/admin`. Visual logs in with the `user` OIDC
+  client and mgt with the `admin` client; the `user_type` claim still decides access. Every
+  monitoring endpoint is admin-only, so an authenticated non-admin user sees a forbidden
+  state. Do not add another client-side permission mechanism beyond the provider's `isAdmin`
+  hint.
+- Current page slices: visual has one live console at `/` and `/rooms/:id` (sidebar room
+  tabs, fixed-left 9:16 live FLV stage with a separately scrolling multi-column info pane,
+  history drawer); mgt dashboard
   `/dashboard`, room list `/rooms`, room detail `/rooms/:id`, and operations `/operations`.
   Recording/analysis controls, host-face management, danmaku display, and other admin screens
   are not implemented yet.
@@ -212,9 +218,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   the Tokio worker pool.
 - Model artifacts are pinned by name, version and hash and license-checked. See
   `.agents/rules/vision.md` for the recording and biometric-data rules.
-- The purpose of person detection and host-face matching is to determine whether the host is
-  live. Host-face matches plus person detections are evidence of host presence; do not treat
-  arbitrary person/face counts as host presence or as generic face recognition.
+- Offline video analysis may use person detection and host-face matching as host-presence
+  evidence; do not treat arbitrary person/face counts as host presence in that path. Real-time
+  host presence is the separate face-box-only path below, with no identity matching.
 - First offline analytics slice: opt-in and admin-triggered for ready stored segments only.
   Embedded `ffmpeg-next` decodes samples at a configured interval up to a configured frame
   cap. The adapter targets
@@ -234,17 +240,27 @@ code depends on a new or replacement choice. Versions were checked against crate
   required RFC 3339 `from`/`to` and optional `bucketSecs` (default 3600, at most 1000 buckets),
   groups the latest run per ready segment by clipped start time, and reports counts plus
   `hostPresentSegments`/`hostPresentSeconds` only for completed runs with host-face matches.
-- Real-time host-live detection (`realtime.enabled`, requires analytics): the scheduler leader
-  starts one per-live-session task that resolves the stream URL and decodes frames with
-  `ffmpeg-next` every `sample_interval_secs`; demux/decode and analysis run on blocking threads.
-  `host_present` requires `present_confirmations` consecutive samples with at least one
-  host-face match; `host_absent` requires `absent_confirmations` consecutive misses. Person
-  detections are recorded as evidence, not used as a generic trigger; initial absence emits no
-  alert, and live session end emits `host_live_ended` only when the state was present. State and
-  alerts are in `insight_host_live_state` / `insight_host_live_alert`; admin reads are
-  `GET /rooms/{id}/host-live` and `/rooms/{id}/host-live-alerts`. Generic JSON webhooks POST to
-  `realtime.webhook_url` (bounded attempts/timeout, no redirects, URL never logged); without a
-  URL alerts are stored but not delivered.
+- Real-time host-live detection (`realtime.enabled`) is face-box-only. It uses the
+  `opencv` 0.102.0 Rust binding (feature `objdetect`) and the official OpenCV Zoo YuNet
+  2023mar model `face_detection_yunet_2023mar.onnx` (MIT) bundled at
+  `crates/insight-communal/assets/` with a pinned SHA-256 test. It requires no user-supplied
+  model path/hash, face confidence threshold, `analytics.enabled`, YOLOX person model,
+  embedding model, or host-face enrollment. `OpenCvFaceDetector` converts the sampled RGB
+  frame to a BGR Mat, sets the YuNet input size, runs `FaceDetectorYN::detect` on a blocking
+  thread, and returns normalized face boxes with the detector score without embedding or
+  alignment. The scheduler leader starts one task per live
+  session, resolves the stream URL and decodes frames with `ffmpeg-next` every
+  `sample_interval_secs`. `host_present` requires `present_confirmations` consecutive samples
+  with at least one face box; `host_absent` requires `absent_confirmations` consecutive
+  samples with no face box. Inference errors never count as absence. Initial absence emits no
+  alert, and live session end emits `host_live_ended` only when the state was present. The
+  legacy `lastMatchedFaces` and `matchedFaces` fields carry the detected face-box count;
+  legacy person counts are empty/0. State and alerts are in `insight_host_live_state` /
+  `insight_host_live_alert`; admin reads are `GET /rooms/{id}/host-live` and
+  `/rooms/{id}/host-live-alerts`. Generic JSON webhooks POST to `realtime.webhook_url`
+  (bounded attempts/timeout, no redirects, URL never logged); without a URL alerts are stored
+  but not delivered. OpenCV is approved for this realtime path only; offline video analysis
+  stays on the approved ONNX models.
 
 ## Data and migrations
 
@@ -309,7 +325,13 @@ code depends on a new or replacement choice. Versions were checked against crate
   client is used for OIDC discovery and token requests; the Douyin adapter uses reqwest
   0.13.5.
 - Register two BrainID OIDC clients: `insight-user` and `insight-admin`. Each has an explicit
-  redirect URI; never accept a dynamic redirect target.
+  redirect URI; never accept a dynamic redirect target. BrainID app-scoped OIDC issues a
+  separate issuer for each app code, so `oidc.user.issuer_url` and `oidc.admin.issuer_url`
+  (env: `INSIGHT_OIDC__USER__ISSUER_URL`, `INSIGHT_OIDC__ADMIN__ISSUER_URL`) may point at their
+  app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuers. Empty per-client
+  values fall back to `oidc.issuer_url`; each distinct issuer is discovered at startup. The
+  default additional OIDC scopes are empty because BrainID's `profile` claims contain an
+  `updated_at` string that openidconnect's Timestamp type rejects; `user_type` is still sent.
 - Server-side session: tower-sessions 0.15.0 with tower-sessions-sqlx-store 0.16.0
   (PostgreSQL). The browser gets only an HttpOnly, Secure, SameSite=Lax session cookie.
 - Role source: the `user_type` claim in the validated ID token. Valid values are `user` and
@@ -348,15 +370,50 @@ code depends on a new or replacement choice. Versions were checked against crate
   in-memory/filesystem store only where that store's semantics match.
 - Never call live platform APIs in tests.
 
+## Deployment
+
+- Deployment is a single container modeled after BrainID: the root `Dockerfile` uses
+  `node:26-alpine`, `oven/bun:1.5.0-alpine`, `rust:1.95-trixie`, and
+  `debian:trixie-slim` (trixie provides the newer libstdc++ required by prebuilt ort-sys);
+  it builds the Umi visual/mgt apps, then the `insight-apps` and `insight-worker` binaries,
+  and runs them with nginx and supervisord as UID/GID 10001.
+  FFmpeg is statically embedded via ffmpeg-next, so no FFmpeg executable is installed.
+  The Rust build stage installs build-essential, clang, libclang-dev, nasm, pkg-config,
+  and perl for the ffmpeg-next bindgen/FFmpeg build.
+- `deploy/docker-compose.yml` defines exactly one service, `insight`, built from the
+  repository root. Do not add compose services for PostgreSQL, Redis, RabbitMQ, or object
+  storage; they stay external. Copy `deploy/.env.example` to `deploy/.env`, apply the
+  Liquibase migrations before first start, and start with `docker compose up -d --build`.
+- 1Panel uses `deploy/docker-compose-1panel.yml` with the external `1panel-network` and
+  `deploy/.env.1panel.example`. It is the same single `insight` service, pulls
+  `ccr.ccs.tencentyun.com/tolim/insight:latest`, publishes
+  `${INSIGHT_HTTP_PORT:-18080}:8080`, and derives the PostgreSQL/AMQP URLs from the
+  `INSIGHT_DB_*` and `INSIGHT_RABBITMQ_*` variables. Redis is optional through
+  `INSIGHT_REDIS__URL`.
+- Inside the container, supervisord runs `insight-apps`, `insight-worker`, and nginx. The API
+  binds `127.0.0.1:18080` (image default `INSIGHT_HTTP__BIND`); nginx is the only public
+  listener on 8080/8443. Nginx host-routes `INSIGHT_VISUAL_DOMAIN` (default
+  `visual.localhost`) to `/app/frontends/visual` and `INSIGHT_MGT_DOMAIN` (default
+  `mgt.localhost`) to `/app/frontends/mgt`, and proxies `/apis/` with WebSocket upgrade
+  headers to the API. Optional TLS uses `deploy/certs/fullchain.pem` and `privkey.pem` when
+  `INSIGHT_HTTP_ONLY=false`; `INSIGHT_HTTPS_PUBLIC_PORT` defaults to 8443.
+- `/data` and `/app/logs` are named volumes; `deploy/certs` is mounted read-only. Runtime
+  path defaults are `/data/recording-spool`, `/data/recordings`, and
+  `/data/analytics-spool`. The compose service has a 4 GiB memory limit and json-file log
+  rotation of 50 MiB x 5.
+- `deploy/nginx/snippets/insight-api.conf` is the shared `/apis` reverse proxy, and the
+  security header snippet is shared by both app servers.
+
 ## Deferred (do not add yet)
 
 - Metrics exporters / OpenTelemetry, an input-validation library, OpenCV C++ bindings, and
   GPU inference.
 - Do not add another cache, broker, object-store SDK, or OpenAPI generator without a recorded
   decision.
-- `insight-apps` and `insight-worker` run as separate processes. Monitoring scheduler replicas
-  are coordinated by the Redis leader lease when configured; worker replicas are coordinated by
-  outbox claims, manual-ack queue delivery and the inbox. There is no deployment stack yet.
+- `insight-apps` and `insight-worker` run as separate processes in one container. Monitoring
+  scheduler replicas are coordinated by the Redis leader lease when configured; worker
+  replicas are coordinated by outbox claims, manual-ack queue delivery and the inbox. See
+  Deployment above for the single-container setup.
 
 ## Change record
 

@@ -50,6 +50,7 @@ These instructions apply to the entire repository.
 | `web/apps/mgt` | Umi Max + Ant Design admin console (dev port 4300). |
 | `web/e2e` | Playwright end-to-end baseline for the API and the `visual` / `mgt` apps. |
 | `web/scripts` | Web version synchronization and workspace verification scripts. |
+| `deploy` | Single-container deployment: Docker compose, supervisor, nginx, and environment example. |
 
 ## Dependency direction
 
@@ -90,18 +91,53 @@ These instructions apply to the entire repository.
   `/auth/login/{audience}` URLs and posts `/auth/logout`; its `./react` entry exports
   `AuthProvider`/`useAuth` with session refresh, expiry handling and an `isAdmin` convenience.
   It relies on the `insight_session` cookie and implements no local password login.
+- BrainID app-scoped OIDC has one issuer per application code. Set
+  `INSIGHT_OIDC__USER__ISSUER_URL` and `INSIGHT_OIDC__ADMIN__ISSUER_URL` to the corresponding
+  `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` URLs; an empty per-client value falls
+  back to `INSIGHT_OIDC__ISSUER_URL`. Auth startup discovers each distinct issuer separately.
+- Do not request BrainID's `profile` scope by default: it currently emits `updated_at` as a
+  non-RFC3339 string, which makes `openidconnect` reject the token response. `user_type` is
+  emitted without `profile`, so the default additional scopes stay empty. BrainID's password
+  login also leaves the auth-session `applications` list empty, so app-scoped authorization
+  returns 403 even with an access-policy row; its own OIDC app E2E patches that Redis session
+  field to include the app code. Treat that as a BrainID provider blocker, not an Insight
+  config workaround.
 - `web/apps/visual` and `web/apps/mgt` are Umi Max 4.7.49 + Ant Design 6.7.4 apps. Both use
-  `AuthProvider` behind a route guard. All current monitoring endpoints require an admin
-  session, so both apps log in with the `admin` audience for now and show a forbidden state
-  for authenticated non-admin users. Login starts at the API `/auth/login/{audience}` URL;
+  `AuthProvider` behind a route guard. Visual logs in with the `user` OIDC client and mgt with
+  the `admin` client; the `user_type` claim still decides access, and all current monitoring
+  endpoints require an admin session. Authenticated non-admin users see a forbidden state.
+  Login starts at the API `/auth/login/{audience}` URL;
   the registered OIDC `redirect_uri` is the frontend route `/auth/callback/{audience}`
   (dev: `http://localhost:4200/auth/callback/user` and
   `http://localhost:4300/auth/callback/admin`). That page calls `auth.completeLogin` and
   returns to the path remembered in session storage. Umi proxies `/apis` to
   `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
-- `visual` currently provides the live monitor wall at `/` and a room detail page at
-  `/rooms/:id`: auto-refresh, status filter and search, viewer count, live duration, host-live
-  state, recent sessions, snapshots, recording runs, and host-live alerts.
+- `visual` uses the same `ProLayout` shell as mgt (`layout="mix"`, light nav, fixed header,
+  fixed 216px sider) for its live console at `/` and `/rooms/:id`. The sider's own collapse
+  control shrinks it to a 64px icon rail. Its `menuContentRender` holds equal-width
+  `全部` / `直播中` / `未直播` / `暂无观测` tabs (count badges), search, and the room list.
+  The collapsed rail keeps the same four filters in a plain menu-style filter-icon dropdown
+  above the room icons. Its 40px square targets with centered 16px icons match mgt; only the
+  active room has a gray background, with no count badge or status dot on the rail.
+  On wide screens the live view is a fixed, non-scrolling 9:16 portrait stage at the left of
+  a viewport-height console; only the right details pane scrolls. It holds a single compact
+  responsive summary card (`直播间详情`) with a top line pairing the live tag, platform /
+  room / monitor status, and host-live state + primary face-box count with 查看详情 in the
+  card header. A hairline separates a bottom row of viewer-count and live-duration metrics
+  from compact session/snapshot/recording counters. Detailed timestamps, session IDs, update
+  time, and polling interval are intentionally omitted so the lower area of the pane stays
+  free for future content; both rows wrap naturally on narrow widths. Narrower viewports stack
+  the same 9:16 stage above the details and resume normal page scroll. While a room is open,
+  its current monitoring status is polled every second (paused when the document is hidden);
+  viewer count and live state feed the summary and matching sidebar row, and the elapsed time
+  renders `HH:MM:SS` from a one-second tick so it advances without a detail refresh.
+  A history drawer shows recent live sessions, snapshots, recording runs, and host-live alerts.
+  The heavier detail/overview refresh still runs every 15 seconds and `/` redirects to the
+  first live room when present.
+- Frontend data-load failures are surfaced through Ant Design global `notification`
+  (the per-app `useErrorNotification` hook: stable key, optional retry action, cleared when
+  the error resolves). Do not render inline error/warning `Alert` banners; informational
+  disabled/empty states remain inline.
 - `mgt` currently provides a dashboard (`/dashboard`), room list with create/edit/delete
   (`/rooms`), room detail (`/rooms/:id`), and operations (`/operations`) with outbox/inbox
   tables, dead-letter inspection, and replay. All of these are behind the admin guard.
@@ -116,7 +152,9 @@ These instructions apply to the entire repository.
   version:sync`) or checks it (`bun run version:check`). `web/scripts/check.sh` (`bun run
   check` from `web/`) runs frozen install, version check, typecheck, unit tests, the API
   client build, both Umi app builds, and an API-client generation drift check.
-- Room management is admin-only and lives under `/rooms`. OIDC login starts at
+- Room management is admin-only and lives under `/rooms`. The add form parses a numeric
+  Douyin `web_rid` from a `https://live.douyin.com/<web_rid>` URL into `platform_room_id`
+  and rejects a mismatch; `platform_room_id` is immutable after creation. OIDC login starts at
   `/auth/login/{audience}`; the frontend callback page at `/auth/callback/{audience}` calls
   the API callback at the same suffix under the API prefix, and the protected `/auth/me` and
   `/auth/logout` routes use the session. Authentication and admin checks are applied
@@ -192,27 +230,56 @@ These instructions apply to the entire repository.
   time-bucket summaries at `GET /rooms/{id}/analysis-summary`. Summaries use the latest
   analysis per segment; `hostPresent` fields require a completed run with at least one
   host-face match, not merely any person or face.
-  The product purpose is detecting whether the host is live: person detections and matches
-  against the enrolled room host face are evidence of host presence, not generic face
-  recognition or arbitrary people counting.
-  Model files are local configured artifacts pinned by SHA-256; analytics is
-  disabled by default. Do not add a Python sidecar or OpenCV C++ bindings in v0.
-- Real-time host-live detection is opt-in through `realtime.enabled` (requires
-  `analytics.enabled`, pinned models, and a room host-face enrollment). The scheduler leader
-  starts one sampling task per live session, decodes live frames with embedded `ffmpeg-next`
-  every `sample_interval_secs`, analyzes on blocking threads, and confirms `host_present` after
-  `present_confirmations` consecutive host-face-matched samples or `host_absent` after
-  `absent_confirmations` misses. Only a completed sample with a host-face match counts as
-  present; person counts are evidence, not a generic face/person-count trigger. Initial
-  absence emits no transition alert; an ended live session confirms absence and emits
-  `host_live_ended` only when the state was present. State and alerts live in migration 0.7.0
-  tables; admins read `GET /rooms/{id}/host-live` and `/rooms/{id}/host-live-alerts`. A generic
-  JSON webhook (`realtime.webhook_url`) receives transition alerts with bounded attempts and
-  timeout; alerts remain stored if no URL is configured. Never log the webhook URL.
-- The frontend is an initial slice only: visual has the monitor wall and room detail; mgt has
+  Offline host-present summaries use these host-face matches. Real-time host presence is the
+  separate face-box-only path below and does not compare identities.
+  Offline model files are local configured artifacts pinned by SHA-256; analytics is
+  disabled by default. Do not add a Python sidecar. The approved OpenCV Rust binding is used
+  for the realtime YuNet face-box path only.
+- Real-time host-live detection is opt-in through `realtime.enabled` and is face-box-only. It
+  uses the `opencv` Rust binding with the official OpenCV Zoo YuNet `2023mar` model bundled in
+  `insight-communal/assets` (MIT license, pinned SHA-256 test); it needs no user-supplied
+  model path/hash, `analytics.enabled`, person/embedding models, or host-face enrollment. The scheduler leader starts one sampling task per live
+  session, decodes live frames with embedded `ffmpeg-next` every `sample_interval_secs`,
+  detects face boxes on blocking threads with `OpenCvFaceDetector`, and confirms
+  `host_present` after `present_confirmations` consecutive samples with at least one face box
+  or `host_absent` after `absent_confirmations` samples without. Inference errors are not
+  counted as absence. Initial absence emits no transition alert; an ended live session
+  confirms absence and emits `host_live_ended` only when the state was present. State and
+  alerts live in migration 0.7.0 tables; admins read `GET /rooms/{id}/host-live` and
+  `/rooms/{id}/host-live-alerts`. Legacy person/match fields remain for API compatibility;
+  the face-box-only sampler stores the detected face-box count in
+  `lastMatchedFaces`/`matchedFaces` and leaves person counts empty or zero. A generic JSON
+  webhook (`realtime.webhook_url`) receives transition alerts with bounded attempts and
+  timeout; alerts remain stored if no URL is configured. Never log the webhook URL. When the
+  host-live endpoints answer `HOST_LIVE_DISABLED` (the default when realtime is off), the
+  visual live console and mgt room detail remember that state and stop re-requesting them on
+  later polls; the visual sidebar and mgt dashboard share the same disabled guard in
+  `@insight/site-utils`. Migration 0.8.0 stores the latest normalized face boxes in
+  `insight_host_live_state.last_face_boxes` (JSONB); `GET /rooms/{id}/host-live` returns
+  the largest YuNet face box as the primary host face in `faceBoxes`. The visual live
+  console polls host-live every 500 ms while the room is live and draws the box over the video
+  on the actual `object-fit: contain` content rect (transform transitions; it holds the last
+  box for up to 2.5 s across a single-frame miss unless the state is `host_absent`, and hides
+  once the sample is older than 6 s).
+- `GET /rooms/{id}/live-stream` is an admin-only read that resolves the current FLV URL from
+  the existing `LiveStreamProvider`, returns `LIVE_STREAM_UNAVAILABLE` (409 offline, 502
+  provider failure) without leaking provider details, and sends `Cache-Control: no-store`.
+  Visual plays the URL with `mpegts.js` 1.8.2; signed media URLs must never be logged.
+- The frontend is an initial slice only: visual has the unified live console; mgt has
   the dashboard, room management, room detail, and operations pages. Recording/analysis
   control views, danmaku display, and most other admin screens are not built yet. There is
-  still no deployment stack or CI workflow.
+  no CI workflow yet.
+- Deployment follows BrainID's single-container model: the root `Dockerfile` builds both Umi
+  frontends and the two Rust binaries; `deploy/docker-compose.yml` defines one `insight`
+  service. `deploy/supervisord.conf` runs `insight-apps`, `insight-worker`, and nginx inside
+  that container. Nginx host-routes `INSIGHT_VISUAL_DOMAIN` to visual and `INSIGHT_MGT_DOMAIN`
+  to mgt, proxies `/apis/` to `127.0.0.1:18080`, and exposes 8080 (or optional 8443 TLS with
+  certificates from `deploy/certs/`). PostgreSQL, Redis, RabbitMQ, object storage, and OIDC
+  stay external; load a Liquibase-migrated database before first start. Persistent local data
+  is under `/data`. Use `deploy/.env.example` as the deployment configuration template.
+  The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external
+  `1panel-network`, pulls the registry image, publishes `${INSIGHT_HTTP_PORT:-18080}:8080`,
+  and uses `deploy/.env.1panel.example` for its DB/broker/OIDC variable names.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.
 
 ## Build and Verification
@@ -225,6 +292,12 @@ These instructions apply to the entire repository.
   check, typecheck, tests, the API-client build, both Umi app builds, and an API-client
   regeneration diff check. Run `bun run test:e2e` separately when the services and apps are
   available. These checks remain separate from `./scripts/check.sh`.
+- Container verification: copy `deploy/.env.example` to `deploy/.env`, then run
+  `docker compose config` from `deploy/`. `docker compose build` builds the root `Dockerfile`
+  (both frontends and both Rust binaries); `docker compose up -d` needs the external
+  PostgreSQL with migrations, RabbitMQ, and OIDC settings configured. For 1Panel, copy
+  `deploy/.env.1panel.example` to `deploy/.env` and run
+  `docker compose -f docker-compose-1panel.yml config` from `deploy/`.
 
 ## Rule Loading
 
