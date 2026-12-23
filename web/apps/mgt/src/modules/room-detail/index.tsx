@@ -19,10 +19,11 @@ import {
 import { PageContainer } from '@ant-design/pro-components';
 import { Alert, Button, Card, Col, Descriptions, Empty, Row, Skeleton, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { Link, useParams } from '@umijs/max';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { apiClient } from '@/requests';
+import { useErrorNotification } from '@/components/use-error-notification';
 
 interface DetailData {
   room: RoomResponse;
@@ -71,6 +72,7 @@ export default function RoomDetailPage(): ReactElement {
   const [data, setData] = useState<DetailData>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const hostLiveDisabledRef = useRef(false);
 
   const load = useCallback(async (showSpinner = true): Promise<void> => {
     if (!id) {
@@ -93,23 +95,26 @@ export default function RoomDetailPage(): ReactElement {
 
       let hostLive: HostLiveStatusResponse | undefined;
       let alerts: HostLiveAlertResponse[] = [];
-      let hostLiveDisabled = false;
+      let hostLiveDisabled = hostLiveDisabledRef.current;
       let hostLiveError: string | undefined;
-      const [hostResult, alertResult] = await Promise.allSettled([
-        apiClient.hostLive.getHostLiveStatus({ id }),
-        apiClient.hostLive.listHostLiveAlerts({ id, page: 1, size: 5 })
-      ]);
-      if (hostResult.status === 'fulfilled') {
-        hostLive = hostResult.value.data;
-      } else if (isApiErrorCode(hostResult.reason, 'HOST_LIVE_DISABLED')) {
-        hostLiveDisabled = true;
-      } else {
-        hostLiveError = getApiErrorMessage(hostResult.reason, '无法加载主播在线检测状态。');
-      }
-      if (alertResult.status === 'fulfilled') {
-        alerts = alertResult.value.data.items;
-      } else if (!isApiErrorCode(alertResult.reason, 'HOST_LIVE_DISABLED') && !hostLiveError) {
-        hostLiveError = getApiErrorMessage(alertResult.reason, '无法加载主播在线检测告警。');
+      if (!hostLiveDisabled) {
+        const [hostResult, alertResult] = await Promise.allSettled([
+          apiClient.hostLive.getHostLiveStatus({ id }),
+          apiClient.hostLive.listHostLiveAlerts({ id, page: 1, size: 5 })
+        ]);
+        if (hostResult.status === 'fulfilled') {
+          hostLive = hostResult.value.data;
+        } else if (isApiErrorCode(hostResult.reason, 'HOST_LIVE_DISABLED')) {
+          hostLiveDisabled = true;
+          hostLiveDisabledRef.current = true;
+        } else {
+          hostLiveError = getApiErrorMessage(hostResult.reason, '无法加载主播在线检测状态。');
+        }
+        if (alertResult.status === 'fulfilled') {
+          alerts = alertResult.value.data.items;
+        } else if (!isApiErrorCode(alertResult.reason, 'HOST_LIVE_DISABLED') && !hostLiveError) {
+          hostLiveError = getApiErrorMessage(alertResult.reason, '无法加载主播在线检测告警。');
+        }
       }
 
       setData({
@@ -136,6 +141,26 @@ export default function RoomDetailPage(): ReactElement {
     const timer = window.setInterval(() => void load(false), 15_000);
     return () => window.clearInterval(timer);
   }, [load]);
+
+  useErrorNotification({
+    key: 'mgt-room-detail-error',
+    title: '直播间详情加载失败',
+    error,
+    onRetry: () => void load()
+  });
+  useErrorNotification({
+    key: 'mgt-room-detail-host-live-error',
+    title: '主播在线检测暂不可用',
+    error: data?.hostLiveError,
+    onRetry: () => void load(),
+    type: 'warning'
+  });
+  useErrorNotification({
+    key: 'mgt-room-detail-sampling-error',
+    title: '最近一次采样出错',
+    error: data?.hostLive?.lastError,
+    type: 'warning'
+  });
 
   if (loading && !data) {
     return (
@@ -209,15 +234,6 @@ export default function RoomDetailPage(): ReactElement {
         <Button key="refresh" icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>刷新</Button>
       ]}
     >
-      {error && (
-        <Alert
-          showIcon
-          type="error"
-          title="直播间详情刷新失败"
-          description={error}
-          style={{ marginBottom: 16 }}
-        />
-      )}
       <Tabs
         defaultActiveKey="monitor"
         items={[
@@ -256,10 +272,8 @@ export default function RoomDetailPage(): ReactElement {
                           type="info"
                           showIcon
                           title="主播在线检测未启用"
-                          description="在服务端开启 analytics 与 realtime 设置后，这里会显示主播在席状态与告警。"
+                          description="开启 realtime 后，OpenCV 会在检测到人脸框时显示主播在席。"
                         />
-                      ) : data.hostLiveError ? (
-                        <Alert type="warning" showIcon title="主播在线检测暂不可用" description={data.hostLiveError} />
                       ) : hostLive ? (
                         <>
                           <Descriptions column={{ xs: 1, sm: 2 }} size="small" colon={false}>
@@ -271,12 +285,8 @@ export default function RoomDetailPage(): ReactElement {
                             </Descriptions.Item>
                             <Descriptions.Item label="连续在席次数">{hostLive.consecutivePresent}</Descriptions.Item>
                             <Descriptions.Item label="连续离席次数">{hostLive.consecutiveAbsent}</Descriptions.Item>
-                            <Descriptions.Item label="最近匹配人脸">{hostLive.lastMatchedFaces ?? '—'}</Descriptions.Item>
-                            <Descriptions.Item label="最近检测到的人脸">{hostLive.lastPersonDetections ?? '—'}</Descriptions.Item>
+                            <Descriptions.Item label="最近检测到的人脸框">{hostLive.lastMatchedFaces ?? '—'}</Descriptions.Item>
                           </Descriptions>
-                          {hostLive.lastError && (
-                            <Alert type="warning" showIcon title="最近一次采样出错" description={hostLive.lastError} />
-                          )}
                         </>
                       ) : (
                         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有主播在线检测结果" />
