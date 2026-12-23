@@ -14,13 +14,17 @@ use utoipa_axum::routes;
 
 use crate::http::error::attach_request_context;
 use crate::http::handlers::{
-    __path_complete_login, __path_create_room, __path_current_user, __path_delete_room,
-    __path_get_current_room_status, __path_get_recording_segment_content, __path_get_room,
-    __path_health, __path_list_recording_run_segments, __path_list_room_danmaku_messages,
-    __path_list_room_live_sessions, __path_list_room_recording_runs, __path_list_room_snapshots,
-    __path_list_rooms, __path_logout, __path_retry_recording_segment, __path_start_login,
-    __path_update_room, complete_login, create_room, current_user, delete_room,
-    get_current_room_status, get_recording_segment_content, get_room, health,
+    __path_analyze_recording_segment, __path_complete_login, __path_create_room,
+    __path_current_user, __path_delete_host_face, __path_delete_room, __path_enroll_host_face,
+    __path_get_analysis_run, __path_get_current_room_status, __path_get_host_face_profile,
+    __path_get_recording_segment_content, __path_get_room, __path_health,
+    __path_list_analysis_runs, __path_list_recording_run_segments,
+    __path_list_room_danmaku_messages, __path_list_room_live_sessions,
+    __path_list_room_recording_runs, __path_list_room_snapshots, __path_list_rooms, __path_logout,
+    __path_retry_recording_segment, __path_start_login, __path_update_room,
+    analyze_recording_segment, complete_login, create_room, current_user, delete_host_face,
+    delete_room, enroll_host_face, get_analysis_run, get_current_room_status,
+    get_host_face_profile, get_recording_segment_content, get_room, health, list_analysis_runs,
     list_recording_run_segments, list_room_danmaku_messages, list_room_live_sessions,
     list_room_recording_runs, list_room_snapshots, list_rooms, logout, retry_recording_segment,
     route_not_found, start_login, update_room,
@@ -82,6 +86,12 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_recording_segment_content))
         .routes(routes!(retry_recording_segment))
         .routes(routes!(list_room_danmaku_messages))
+        .routes(routes!(analyze_recording_segment))
+        .routes(routes!(list_analysis_runs))
+        .routes(routes!(get_analysis_run))
+        .routes(routes!(get_host_face_profile))
+        .routes(routes!(enroll_host_face))
+        .routes(routes!(delete_host_face))
         .route_layer(middleware::from_fn(require_admin));
 
     OpenApiRouter::new().nest(API_PREFIX, public.merge(authenticated).merge(admin))
@@ -122,17 +132,26 @@ mod tests {
     use tower::ServiceExt;
     use tower_sessions::{MemoryStore, Session};
 
+    use insight_application::analytics::{
+        AnalyticsError, DetectedFace, FrameAnalysis, FrameExtractor, ModelDescriptor,
+        RawVisualDetection, ReferenceFace, SampledFrame, VideoAnalysisOptions,
+        VideoAnalysisService, VisionEngine, VisionModels,
+    };
     use insight_application::danmaku::DanmakuHub;
     use insight_application::query::{
         DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
     };
     use insight_application::recording::spool_segment_path;
     use insight_application::targets::RoomService;
+    use insight_domain::analytics::{
+        AnalysisDetection, HostFaceProfile, NormalizedBox, VideoAnalysis,
+    };
     use insight_domain::danmaku::DanmakuMessage;
     use insight_domain::ports::{
-        DanmakuReadRepository, DanmakuRepository, MonitoringReadRepository, MonitoringRepository,
-        RecordingReadRepository, RecordingRepository, RecordingStorage, RecordingStorageError,
-        RepositoryError, RoomRepository,
+        AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
+        MonitoringReadRepository, MonitoringRepository, RecordingReadRepository,
+        RecordingRepository, RecordingStorage, RecordingStorageError, RepositoryError,
+        RoomRepository,
     };
     use insight_domain::recording::{
         RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
@@ -596,6 +615,250 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeAnalyticsRepository {
+        state: Mutex<FakeAnalyticsState>,
+    }
+
+    #[derive(Default)]
+    struct FakeAnalyticsState {
+        analyses: Vec<VideoAnalysis>,
+        detections: Vec<AnalysisDetection>,
+        host_faces: HashMap<Uuid, HostFaceProfile>,
+    }
+
+    #[async_trait]
+    impl AnalysisRepository for FakeAnalyticsRepository {
+        async fn insert_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().analyses.push(analysis.clone());
+            Ok(())
+        }
+
+        async fn update_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state
+                .analyses
+                .iter_mut()
+                .find(|item| item.id == analysis.id)
+            else {
+                return Err(RepositoryError::InvalidData("analysis missing".to_string()));
+            };
+            *stored = analysis.clone();
+            Ok(())
+        }
+
+        async fn find_analysis(
+            &self,
+            room_id: Uuid,
+            analysis_id: Uuid,
+        ) -> Result<Option<VideoAnalysis>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .analyses
+                .iter()
+                .find(|item| item.id == analysis_id && item.room_id == room_id)
+                .cloned())
+        }
+
+        async fn list_analyses(
+            &self,
+            room_id: Uuid,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<VideoAnalysis>, RepositoryError> {
+            let mut items: Vec<_> = self
+                .state
+                .lock()
+                .unwrap()
+                .analyses
+                .iter()
+                .filter(|item| item.room_id == room_id)
+                .cloned()
+                .collect();
+            items.sort_by(|left, right| {
+                right
+                    .started_at
+                    .cmp(&left.started_at)
+                    .then_with(|| right.id.cmp(&left.id))
+            });
+            Ok(items
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_analyses(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .analyses
+                .iter()
+                .filter(|item| item.room_id == room_id)
+                .count() as u64)
+        }
+
+        async fn insert_detections(
+            &self,
+            detections: &[AnalysisDetection],
+        ) -> Result<(), RepositoryError> {
+            self.state
+                .lock()
+                .unwrap()
+                .detections
+                .extend_from_slice(detections);
+            Ok(())
+        }
+
+        async fn list_detections(
+            &self,
+            analysis_id: Uuid,
+        ) -> Result<Vec<AnalysisDetection>, RepositoryError> {
+            let mut items: Vec<_> = self
+                .state
+                .lock()
+                .unwrap()
+                .detections
+                .iter()
+                .filter(|item| item.analysis_id == analysis_id)
+                .cloned()
+                .collect();
+            items.sort_by(|left, right| {
+                left.frame_index
+                    .cmp(&right.frame_index)
+                    .then_with(|| left.kind.as_str().cmp(right.kind.as_str()))
+                    .then_with(|| right.confidence.total_cmp(&left.confidence))
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            Ok(items)
+        }
+    }
+
+    #[async_trait]
+    impl HostFaceRepository for FakeAnalyticsRepository {
+        async fn get(&self, room_id: Uuid) -> Result<Option<HostFaceProfile>, RepositoryError> {
+            Ok(self.state.lock().unwrap().host_faces.get(&room_id).cloned())
+        }
+
+        async fn upsert(&self, profile: &HostFaceProfile) -> Result<(), RepositoryError> {
+            self.state
+                .lock()
+                .unwrap()
+                .host_faces
+                .insert(profile.room_id, profile.clone());
+            Ok(())
+        }
+
+        async fn delete(&self, room_id: Uuid) -> Result<bool, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .host_faces
+                .remove(&room_id)
+                .is_some())
+        }
+    }
+
+    struct FakeVision {
+        models: VisionModels,
+    }
+
+    impl FakeVision {
+        fn new() -> Self {
+            Self {
+                models: VisionModels {
+                    person: ModelDescriptor {
+                        name: "test-person".to_string(),
+                        version: "1.0.0".to_string(),
+                    },
+                    face: ModelDescriptor {
+                        name: "test-face".to_string(),
+                        version: "1.0.0".to_string(),
+                    },
+                    embedding: ModelDescriptor {
+                        name: "test-embedding".to_string(),
+                        version: "1.0.0".to_string(),
+                    },
+                },
+            }
+        }
+    }
+
+    impl VisionEngine for FakeVision {
+        fn models(&self) -> &VisionModels {
+            &self.models
+        }
+
+        fn analyze_frame(&self, _frame: &SampledFrame) -> Result<FrameAnalysis, AnalyticsError> {
+            Ok(FrameAnalysis {
+                persons: vec![RawVisualDetection {
+                    bounds: NormalizedBox {
+                        x1: 0.1,
+                        y1: 0.2,
+                        x2: 0.5,
+                        y2: 0.9,
+                    },
+                    confidence: 0.9,
+                }],
+                faces: vec![DetectedFace {
+                    bounds: NormalizedBox {
+                        x1: 0.2,
+                        y1: 0.1,
+                        x2: 0.4,
+                        y2: 0.4,
+                    },
+                    confidence: 0.95,
+                    landmarks: [0.0; 10],
+                    embedding: vec![1.0, 0.0],
+                }],
+            })
+        }
+
+        fn embed_reference_face(
+            &self,
+            image_bytes: &[u8],
+        ) -> Result<Option<ReferenceFace>, AnalyticsError> {
+            if image_bytes != b"host-face" {
+                return Ok(None);
+            }
+            Ok(Some(ReferenceFace {
+                bounds: NormalizedBox {
+                    x1: 0.2,
+                    y1: 0.1,
+                    x2: 0.4,
+                    y2: 0.4,
+                },
+                confidence: 0.95,
+                embedding: vec![1.0, 0.0],
+            }))
+        }
+    }
+
+    struct FakeFrameExtractor;
+
+    #[async_trait]
+    impl FrameExtractor for FakeFrameExtractor {
+        async fn extract(
+            &self,
+            segment: &RecordingSegment,
+            _segment_bytes: &[u8],
+            _interval_secs: u32,
+            _max_frames: u32,
+        ) -> Result<Vec<SampledFrame>, AnalyticsError> {
+            Ok(vec![SampledFrame {
+                index: 0,
+                timestamp: segment.started_at,
+                width: 4,
+                height: 4,
+                rgb: vec![0; 48],
+            }])
+        }
+    }
+
     struct TestHandles {
         monitoring: Arc<FakeMonitoringRepository>,
         hub: Arc<DanmakuHub>,
@@ -631,6 +894,14 @@ mod tests {
     }
 
     fn test_app_with_services() -> (Router, TestHandles) {
+        test_app_with_optional_analytics(false)
+    }
+
+    fn test_app_with_analytics_services() -> (Router, TestHandles) {
+        test_app_with_optional_analytics(true)
+    }
+
+    fn test_app_with_optional_analytics(with_analytics: bool) -> (Router, TestHandles) {
         let repository: Arc<dyn RoomRepository> = Arc::new(FakeRoomRepository::default());
         let rooms = Arc::new(RoomService::new(repository));
         let monitoring_store = Arc::new(FakeMonitoringRepository::default());
@@ -647,9 +918,9 @@ mod tests {
         let recording_storage: Arc<dyn RecordingStorage> = recording_store.clone();
         let recording = Arc::new(RecordingQueryService::new(
             rooms.clone(),
-            recording_read,
+            recording_read.clone(),
             recording_write,
-            recording_storage,
+            recording_storage.clone(),
             spool_root.clone(),
             1,
         ));
@@ -657,6 +928,27 @@ mod tests {
         let danmaku_read: Arc<dyn DanmakuReadRepository> = danmaku_store.clone();
         let danmaku_queries = Arc::new(DanmakuQueryService::new(rooms.clone(), danmaku_read));
         let danmaku_hub = Arc::new(DanmakuHub::new(32));
+        let analytics = if with_analytics {
+            let analytics_store = Arc::new(FakeAnalyticsRepository::default());
+            let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
+            let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store;
+            Some(Arc::new(VideoAnalysisService::new(
+                rooms.clone(),
+                recording_read,
+                recording_storage,
+                analysis_repository,
+                host_face_repository,
+                Arc::new(FakeFrameExtractor),
+                Arc::new(FakeVision::new()),
+                VideoAnalysisOptions {
+                    frame_interval_secs: 10,
+                    max_frames_per_segment: 12,
+                    face_similarity_threshold: 0.45,
+                },
+            )))
+        } else {
+            None
+        };
         let state = AppState {
             rooms,
             monitoring,
@@ -664,6 +956,7 @@ mod tests {
             danmaku_queries,
             auth: Arc::new(AuthState::test_state()),
             danmaku_hub: danmaku_hub.clone(),
+            analytics,
         };
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
@@ -1645,5 +1938,178 @@ mod tests {
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(response_json(missing).await["code"], "ROOM_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn analytics_routes_are_admin_only_and_report_when_disabled() {
+        let app = test_app();
+        let uri = format!("{API_PREFIX}/rooms/{}/analysis-runs", Uuid::now_v7());
+        let unauthorized = send(
+            &app,
+            Request::builder().uri(&uri).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        let user_cookie = login_cookie(&app, "user").await;
+        let forbidden = send(&app, room_request(Method::GET, &uri, &user_cookie, None)).await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        let cookie = login_cookie(&app, "admin").await;
+        let disabled = send(&app, room_request(Method::GET, &uri, &cookie, None)).await;
+        assert_eq!(disabled.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response_json(disabled).await["code"], "ANALYTICS_DISABLED");
+    }
+
+    #[tokio::test]
+    async fn analytics_endpoints_enroll_host_analyze_segment_and_query() {
+        let (app, handles) = test_app_with_analytics_services();
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "analytics-api").await;
+        let host_uri = format!("{API_PREFIX}/rooms/{id}/host-face");
+
+        let initial = send(&app, room_request(Method::GET, &host_uri, &cookie, None)).await;
+        assert_eq!(initial.status(), StatusCode::OK);
+        assert_eq!(response_json(initial).await["enrolled"], false);
+
+        let host_request = |content_type: &str, bytes: &[u8]| {
+            Request::builder()
+                .method(Method::PUT)
+                .uri(&host_uri)
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(bytes.to_vec()))
+                .unwrap()
+        };
+        let unsupported = send(&app, host_request("text/plain", b"host-face")).await;
+        assert_eq!(unsupported.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        let no_face = send(
+            &app,
+            host_request("image/jpeg; charset=binary", b"not-a-face"),
+        )
+        .await;
+        assert_eq!(no_face.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(response_json(no_face).await["code"], "NO_FACE_DETECTED");
+        let enrolled = send(&app, host_request("image/jpeg", b"host-face")).await;
+        assert_eq!(enrolled.status(), StatusCode::OK);
+        let enrolled_body = response_json(enrolled).await;
+        assert_eq!(enrolled_body["enrolled"], true);
+        assert_eq!(enrolled_body["modelName"], "test-embedding");
+        assert_eq!(enrolled_body["modelVersion"], "1.0.0");
+        assert_eq!(enrolled_body["dimensions"], 2);
+        assert!(enrolled_body.get("embedding").is_none());
+
+        let started_at = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let mut run = RecordingRun::start(room_id, Uuid::now_v7(), started_at);
+        run.finish(
+            RecordingRunStatus::Completed,
+            started_at + chrono::Duration::seconds(30),
+            Some(0),
+            None,
+        );
+        let mut segment = RecordingSegment::pending(
+            run.id,
+            0,
+            format!("recordings/{}/0.ts", run.id),
+            "local".to_string(),
+            "video/mp2t".to_string(),
+            started_at,
+            started_at + chrono::Duration::seconds(3),
+        );
+        segment.status = RecordingSegmentStatus::Ready;
+        segment.byte_size = Some(7);
+        segment.uploaded_at = Some(started_at + chrono::Duration::seconds(4));
+        {
+            let mut state = handles.recording.state.lock().unwrap();
+            state
+                .objects
+                .insert(segment.object_key.clone(), b"ts-data".to_vec());
+            state.runs.push(run.clone());
+            state.segments.push(segment.clone());
+        }
+
+        let analyze_uri = format!(
+            "{API_PREFIX}/rooms/{id}/recording-segments/{}/analyze",
+            segment.id
+        );
+        let analyzed = send(
+            &app,
+            room_request(Method::POST, &analyze_uri, &cookie, None),
+        )
+        .await;
+        assert_eq!(analyzed.status(), StatusCode::OK);
+        let body = response_json(analyzed).await;
+        let analysis_id = body["analysis"]["id"].as_str().unwrap().to_string();
+        assert_eq!(body["analysis"]["status"], "completed");
+        assert_eq!(body["analysis"]["roomId"], room_id.to_string());
+        assert_eq!(
+            body["analysis"]["liveSessionId"],
+            run.live_session_id.to_string()
+        );
+        assert_eq!(body["analysis"]["segmentId"], segment.id.to_string());
+        assert_eq!(body["analysis"]["frameIntervalSecs"], 10);
+        assert_eq!(body["analysis"]["sampledFrames"], 1);
+        assert_eq!(body["analysis"]["personDetections"], 1);
+        assert_eq!(body["analysis"]["faceDetections"], 1);
+        assert_eq!(body["analysis"]["matchedFaces"], 1);
+        let detections = body["detections"].as_array().unwrap();
+        assert_eq!(detections.len(), 2);
+        let face = detections
+            .iter()
+            .find(|item| item["kind"] == "face")
+            .unwrap();
+        assert_eq!(face["modelName"], "test-face");
+        assert_eq!(face["modelVersion"], "1.0.0");
+        assert_eq!(face["matched"], true);
+        assert!((face["similarity"].as_f64().unwrap() - 1.0).abs() < 1e-6);
+        assert!(face["boundingBox"]["x1"].is_number());
+        let person = detections
+            .iter()
+            .find(|item| item["kind"] == "person")
+            .unwrap();
+        assert_eq!(person["modelName"], "test-person");
+        assert_eq!(person["similarity"], Value::Null);
+        assert_eq!(person["matched"], Value::Null);
+
+        let listed = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/analysis-runs?page=1&size=10"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed_body = response_json(listed).await;
+        assert_eq!(listed_body["total"], 1);
+        assert_eq!(listed_body["items"][0]["id"], analysis_id);
+        let detail_uri = format!("{API_PREFIX}/rooms/{id}/analysis-runs/{analysis_id}");
+        let detail = send(&app, room_request(Method::GET, &detail_uri, &cookie, None)).await;
+        assert_eq!(detail.status(), StatusCode::OK);
+        let detail_body = response_json(detail).await;
+        assert_eq!(detail_body["analysis"]["id"], analysis_id);
+        assert_eq!(detail_body["detections"].as_array().unwrap().len(), 2);
+
+        let removed = send(&app, room_request(Method::DELETE, &host_uri, &cookie, None)).await;
+        assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+        let after = send(&app, room_request(Method::GET, &host_uri, &cookie, None)).await;
+        assert_eq!(response_json(after).await["enrolled"], false);
+
+        let reanalyzed = send(
+            &app,
+            room_request(Method::POST, &analyze_uri, &cookie, None),
+        )
+        .await;
+        assert_eq!(reanalyzed.status(), StatusCode::OK);
+        let reanalyzed_body = response_json(reanalyzed).await;
+        assert_eq!(reanalyzed_body["analysis"]["matchedFaces"], 0);
+        let face = reanalyzed_body["detections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "face")
+            .unwrap();
+        assert_eq!(face["similarity"], Value::Null);
+        assert_eq!(face["matched"], Value::Null);
     }
 }

@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd
+          http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/pro/liquibase-pro-4.3.xsd">
+    <changeSet id="0.4.0-offline-video-analysis" author="Insight">
+        <createTable tableName="insight_analysis_run">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_analysis_run"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="live_session_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="segment_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="frame_interval_secs" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="sampled_frames" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="person_detections" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="face_detections" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="matched_faces" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="failure" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_analysis_run" baseColumnNames="room_id"
+                                 constraintName="fk_insight_analysis_run_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id" onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_analysis_run" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_analysis_run_live_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id" onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_analysis_run" baseColumnNames="segment_id"
+                                 constraintName="fk_insight_analysis_run_segment"
+                                 referencedTableName="insight_recording_segment" referencedColumnNames="id" onDelete="CASCADE"/>
+        <createIndex tableName="insight_analysis_run" indexName="idx_insight_analysis_run_room_started">
+            <column name="room_id"/>
+            <column name="started_at"/>
+        </createIndex>
+        <createIndex tableName="insight_analysis_run" indexName="idx_insight_analysis_run_segment">
+            <column name="segment_id"/>
+        </createIndex>
+        <sql>ALTER TABLE insight_analysis_run ADD CONSTRAINT ck_insight_analysis_run_status CHECK (status IN ('running', 'completed', 'failed'));</sql>
+        <sql>ALTER TABLE insight_analysis_run ADD CONSTRAINT ck_insight_analysis_run_counts CHECK (frame_interval_secs &gt;= 1 AND sampled_frames &gt;= 0 AND person_detections &gt;= 0 AND face_detections &gt;= 0 AND matched_faces &gt;= 0);</sql>
+        <sql>ALTER TABLE insight_analysis_run ADD CONSTRAINT ck_insight_analysis_run_time_order CHECK (completed_at IS NULL OR completed_at &gt;= started_at);</sql>
+
+        <createTable tableName="insight_analysis_detection">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_analysis_detection"/>
+            </column>
+            <column name="analysis_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="frame_index" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="frame_timestamp" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="kind" type="VARCHAR(16)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="x1" type="REAL">
+                <constraints nullable="false"/>
+            </column>
+            <column name="y1" type="REAL">
+                <constraints nullable="false"/>
+            </column>
+            <column name="x2" type="REAL">
+                <constraints nullable="false"/>
+            </column>
+            <column name="y2" type="REAL">
+                <constraints nullable="false"/>
+            </column>
+            <column name="confidence" type="REAL">
+                <constraints nullable="false"/>
+            </column>
+            <column name="model_name" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="model_version" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="similarity" type="REAL"/>
+            <column name="matched" type="BOOLEAN"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_analysis_detection" baseColumnNames="analysis_id"
+                                 constraintName="fk_insight_analysis_detection_run"
+                                 referencedTableName="insight_analysis_run" referencedColumnNames="id" onDelete="CASCADE"/>
+        <createIndex tableName="insight_analysis_detection" indexName="idx_insight_analysis_detection_frame">
+            <column name="analysis_id"/>
+            <column name="frame_index"/>
+        </createIndex>
+        <sql>ALTER TABLE insight_analysis_detection ADD CONSTRAINT ck_insight_analysis_detection_kind CHECK (kind IN ('person', 'face'));</sql>
+        <sql>ALTER TABLE insight_analysis_detection ADD CONSTRAINT ck_insight_analysis_detection_bounds CHECK (x1 &gt;= 0 AND y1 &gt;= 0 AND x2 &lt;= 1 AND y2 &lt;= 1 AND x1 &lt;= x2 AND y1 &lt;= y2 AND confidence &gt;= 0 AND confidence &lt;= 1);</sql>
+        <sql>ALTER TABLE insight_analysis_detection ADD CONSTRAINT ck_insight_analysis_detection_similarity CHECK (similarity IS NULL OR (similarity &gt;= -1 AND similarity &lt;= 1));</sql>
+        <sql>ALTER TABLE insight_analysis_detection ADD CONSTRAINT ck_insight_analysis_detection_match_kind CHECK (matched IS NULL OR kind = 'face');</sql>
+
+        <createTable tableName="insight_host_face_profile">
+            <column name="room_id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_host_face_profile"/>
+            </column>
+            <column name="model_name" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="model_version" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="embedding" type="BYTEA">
+                <constraints nullable="false"/>
+            </column>
+            <column name="embedding_dimensions" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="image_sha256" type="VARCHAR(64)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_host_face_profile" baseColumnNames="room_id"
+                                 constraintName="fk_insight_host_face_profile_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id" onDelete="CASCADE"/>
+        <sql>ALTER TABLE insight_host_face_profile ADD CONSTRAINT ck_insight_host_face_profile_dimensions CHECK (embedding_dimensions &gt; 0);</sql>
+    </changeSet>
+</databaseChangeLog>

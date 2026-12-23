@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use insight_application::analytics::VideoAnalysisService;
 use insight_application::danmaku::DanmakuHub;
 use insight_application::query::{
     DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
@@ -25,4 +26,6 @@ pub struct AppState {
     pub auth: Arc<AuthState>,
     /// In-process fan-out for live danmaku WebSocket subscribers.
     pub danmaku_hub: Arc<DanmakuHub>,
+    /// Optional offline video-analysis use cases when models are configured.
+    pub analytics: Option<Arc<VideoAnalysisService>>,
 }

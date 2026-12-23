@@ -3,6 +3,6 @@
 mod postgres;
 
 pub use postgres::{
-    PostgresDanmakuRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
-    PostgresRoomRepository,
+    PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
+    PostgresRecordingRepository, PostgresRoomRepository,
 };

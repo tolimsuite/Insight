@@ -6,6 +6,7 @@ use axum::Json;
 use axum::http::{HeaderValue, Method, StatusCode, header::CONTENT_TYPE};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use insight_application::analytics::{AnalyticsError, VideoAnalysisError};
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::RoomServiceError;
 use insight_domain::ports::RepositoryError;
@@ -83,6 +84,27 @@ impl ApiError {
             "ROUTE_NOT_FOUND",
             "Route not found",
             Some("No API route matches this request.".to_string()),
+        )
+    }
+
+    pub(crate) fn analytics_disabled() -> Self {
+        Self::client(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "ANALYTICS_DISABLED",
+            "Video analytics is disabled",
+            Some(
+                "Configure the analytics models and enable analytics before using this endpoint."
+                    .to_string(),
+            ),
+        )
+    }
+
+    pub(crate) fn unsupported_media_type(detail: impl Into<String>) -> Self {
+        Self::client(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_MEDIA_TYPE",
+            "Unsupported media type",
+            Some(detail.into()),
         )
     }
 
@@ -240,6 +262,67 @@ impl From<RecordingQueryError> for ApiError {
             RecordingQueryError::Repository(error) => from_repository(error),
             RecordingQueryError::Storage(error) => Self::internal(error),
             RecordingQueryError::Recording(error) => Self::internal(error),
+        }
+    }
+}
+
+impl From<VideoAnalysisError> for ApiError {
+    fn from(error: VideoAnalysisError) -> Self {
+        match error {
+            VideoAnalysisError::Invalid(domain) => Self::client(
+                StatusCode::BAD_REQUEST,
+                domain.code(),
+                "Invalid analytics request",
+                Some(domain.to_string()),
+            ),
+            VideoAnalysisError::RoomNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ROOM_NOT_FOUND",
+                "Room not found",
+                Some("The requested room does not exist.".to_string()),
+            ),
+            VideoAnalysisError::SegmentNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "RECORDING_SEGMENT_NOT_FOUND",
+                "Recording segment not found",
+                Some("The requested recording segment does not exist for this room.".to_string()),
+            ),
+            VideoAnalysisError::SegmentNotReady => Self::client(
+                StatusCode::CONFLICT,
+                "RECORDING_SEGMENT_NOT_READY",
+                "Recording segment is not ready",
+                Some(
+                    "Only finalized segments with readable stored content can be analyzed."
+                        .to_string(),
+                ),
+            ),
+            VideoAnalysisError::AnalysisNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ANALYSIS_RUN_NOT_FOUND",
+                "Analysis run not found",
+                Some("The requested analysis run does not exist for this room.".to_string()),
+            ),
+            VideoAnalysisError::HostFaceModelMismatch => Self::client(
+                StatusCode::CONFLICT,
+                "HOST_FACE_MODEL_MISMATCH",
+                "Host face profile uses a different embedding model",
+                Some("Re-enroll the room host face with the current embedding model.".to_string()),
+            ),
+            VideoAnalysisError::NoFaceDetected => Self::client(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "NO_FACE_DETECTED",
+                "No face was detected",
+                Some("Upload a clear JPEG or PNG image containing one face.".to_string()),
+            ),
+            VideoAnalysisError::Analytics(AnalyticsError::Enrollment(message)) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_HOST_FACE_IMAGE",
+                "Invalid host reference image",
+                Some(message),
+            ),
+            VideoAnalysisError::Repository(error) => from_repository(error),
+            VideoAnalysisError::Storage(error) => Self::internal(error),
+            VideoAnalysisError::Analytics(error) => Self::internal(error),
         }
     }
 }

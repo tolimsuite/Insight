@@ -1,8 +1,12 @@
 //! Transport request and response types.
 
 use chrono::{DateTime, Utc};
+use insight_application::analytics::VideoAnalysisDetail;
 use insight_application::query::{CurrentMonitoringStatus, MonitoringPage};
 use insight_application::targets::RoomPage;
+use insight_domain::analytics::{
+    AnalysisDetection, HostFaceProfileMetadata, NormalizedBox, VideoAnalysis,
+};
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::error::DomainError;
 use insight_domain::platform::Platform;
@@ -545,6 +549,217 @@ impl RecordingSegmentListResponse {
             total: page.total,
             page: page.page,
             size: page.size,
+        }
+    }
+}
+
+/// One offline analysis attempt over a recording segment.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisRunResponse {
+    /// Analysis run identifier.
+    pub id: Uuid,
+    /// Room whose recording is analyzed.
+    pub room_id: Uuid,
+    /// Live session that produced the recorded segment.
+    pub live_session_id: Uuid,
+    /// Finalized recording segment analyzed by this run.
+    pub segment_id: Uuid,
+    /// Analysis state: `running`, `completed`, or `failed`.
+    pub status: String,
+    /// Sampling interval in seconds used for this analysis.
+    pub frame_interval_secs: u32,
+    /// Number of frames sampled.
+    pub sampled_frames: u32,
+    /// Number of persisted person detections.
+    pub person_detections: u32,
+    /// Number of persisted face detections.
+    pub face_detections: u32,
+    /// Number of face detections matching the enrolled host profile.
+    pub matched_faces: u32,
+    /// When the analysis started.
+    pub started_at: DateTime<Utc>,
+    /// When the analysis reached a terminal state.
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Short failure description without biometric values.
+    pub failure: Option<String>,
+}
+
+impl From<VideoAnalysis> for AnalysisRunResponse {
+    fn from(analysis: VideoAnalysis) -> Self {
+        Self {
+            id: analysis.id,
+            room_id: analysis.room_id,
+            live_session_id: analysis.live_session_id,
+            segment_id: analysis.segment_id,
+            status: analysis.status.as_str().to_string(),
+            frame_interval_secs: analysis.frame_interval_secs,
+            sampled_frames: analysis.sampled_frames,
+            person_detections: analysis.person_detections,
+            face_detections: analysis.face_detections,
+            matched_faces: analysis.matched_faces,
+            started_at: analysis.started_at,
+            completed_at: analysis.completed_at,
+            failure: analysis.failure,
+        }
+    }
+}
+
+/// One page of offline analysis runs for a room.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisRunListResponse {
+    /// Analysis runs on this page, newest first.
+    pub items: Vec<AnalysisRunResponse>,
+    /// Total number of runs for the room.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<MonitoringPage<VideoAnalysis>> for AnalysisRunListResponse {
+    fn from(page: MonitoringPage<VideoAnalysis>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(AnalysisRunResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// A normalized frame bounding box.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AnalysisBoundingBoxResponse {
+    /// Left edge in the range 0..=1.
+    pub x1: f32,
+    /// Top edge in the range 0..=1.
+    pub y1: f32,
+    /// Right edge in the range 0..=1.
+    pub x2: f32,
+    /// Bottom edge in the range 0..=1.
+    pub y2: f32,
+}
+
+impl From<NormalizedBox> for AnalysisBoundingBoxResponse {
+    fn from(bounds: NormalizedBox) -> Self {
+        Self {
+            x1: bounds.x1,
+            y1: bounds.y1,
+            x2: bounds.x2,
+            y2: bounds.y2,
+        }
+    }
+}
+
+/// One person or face detection from a sampled frame.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisDetectionResponse {
+    /// Detection identifier.
+    pub id: Uuid,
+    /// Analysis run that produced the detection.
+    pub analysis_id: Uuid,
+    /// Zero-based sampled frame index.
+    pub frame_index: u32,
+    /// Timestamp of the sampled frame within the recording.
+    pub frame_timestamp: DateTime<Utc>,
+    /// Detection kind: `person` or `face`.
+    pub kind: String,
+    /// Normalized bounding box in the sampled frame.
+    pub bounding_box: AnalysisBoundingBoxResponse,
+    /// Detector confidence in the range 0..=1.
+    pub confidence: f32,
+    /// Detection model name.
+    pub model_name: String,
+    /// Detection model version.
+    pub model_version: String,
+    /// Cosine similarity to the room host embedding, for face detections when enrolled.
+    pub similarity: Option<f32>,
+    /// Whether the similarity passed the configured host match threshold.
+    pub matched: Option<bool>,
+}
+
+impl From<AnalysisDetection> for AnalysisDetectionResponse {
+    fn from(detection: AnalysisDetection) -> Self {
+        Self {
+            id: detection.id,
+            analysis_id: detection.analysis_id,
+            frame_index: detection.frame_index,
+            frame_timestamp: detection.frame_timestamp,
+            kind: detection.kind.as_str().to_string(),
+            bounding_box: AnalysisBoundingBoxResponse::from(detection.bounds),
+            confidence: detection.confidence,
+            model_name: detection.model_name,
+            model_version: detection.model_version,
+            similarity: detection.similarity,
+            matched: detection.matched,
+        }
+    }
+}
+
+/// One analysis run with all of its detections.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisRunDetailResponse {
+    /// Aggregate analysis state and counts.
+    pub analysis: AnalysisRunResponse,
+    /// Detections in sampled frame order.
+    pub detections: Vec<AnalysisDetectionResponse>,
+}
+
+impl From<VideoAnalysisDetail> for AnalysisRunDetailResponse {
+    fn from(detail: VideoAnalysisDetail) -> Self {
+        Self {
+            analysis: AnalysisRunResponse::from(detail.analysis),
+            detections: detail
+                .detections
+                .into_iter()
+                .map(AnalysisDetectionResponse::from)
+                .collect(),
+        }
+    }
+}
+
+/// Non-biometric metadata about a room's enrolled host reference face.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostFaceProfileResponse {
+    /// Whether this room currently has an enrolled host face.
+    pub enrolled: bool,
+    /// Embedding model name, when enrolled.
+    pub model_name: Option<String>,
+    /// Embedding model version, when enrolled.
+    pub model_version: Option<String>,
+    /// Number of embedding dimensions, when enrolled.
+    pub dimensions: Option<usize>,
+    /// Last enrollment time, when enrolled.
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+impl From<Option<HostFaceProfileMetadata>> for HostFaceProfileResponse {
+    fn from(profile: Option<HostFaceProfileMetadata>) -> Self {
+        match profile {
+            Some(profile) => Self {
+                enrolled: true,
+                model_name: Some(profile.model_name),
+                model_version: Some(profile.model_version),
+                dimensions: Some(profile.dimensions),
+                updated_at: Some(profile.updated_at),
+            },
+            None => Self {
+                enrolled: false,
+                model_name: None,
+                model_version: None,
+                dimensions: None,
+                updated_at: None,
+            },
         }
     }
 }

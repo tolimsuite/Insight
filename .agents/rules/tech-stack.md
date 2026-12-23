@@ -78,6 +78,15 @@ code depends on a new or replacement choice. Versions were checked against crate
   the Tokio worker pool.
 - Model artifacts are pinned by name, version and hash and license-checked. See
   `.agents/rules/vision.md` for the recording and biometric-data rules.
+- First offline analytics slice: opt-in and admin-triggered for ready stored segments only.
+  FFmpeg samples at a configured interval up to a configured frame cap. The adapter targets
+  YOLOX-nano (416 square, class-0 person), SCRFD-2.5g-bnkps (640, score/bbox/kps outputs),
+  and MobileFaceNet (112, `img1`/`img2` inputs, 128-d output). Face alignment uses the five
+  SCRFD landmarks. `image` 0.25.10 is used directly for decoding/resizing; `imageproc`
+  0.27.0 and `ndarray` 0.17.2 remain approved for later preprocessing. Model files are local
+  config entries hash-verified at startup, never fetched at runtime or committed to the repo.
+  Runs and detections live in the 0.4.0 tables; embeddings are stored only for the host
+  reference and are never returned by APIs or logs.
 
 ## Data and migrations
 
@@ -94,7 +103,11 @@ code depends on a new or replacement choice. Versions were checked against crate
   - Migration 0.2.0 adds `insight_recording_run`, `insight_recording_segment` and
     `insight_danmaku_message`; run records are keyed by the live session and segment rows carry
     object key, checksum, status and upload attempts. Migration 0.3.0 adds indexes for
-    pending/failed segment recovery scans and session-filtered danmaku history.
+    pending/failed segment recovery scans and session-filtered danmaku history. Migration
+    0.4.0 adds `insight_analysis_run`, `insight_analysis_detection` (session id, timestamp,
+    normalized box, confidence, model name/version, optional host similarity/match) and
+    `insight_host_face_profile` (per-room reference embedding bytes, model identity, image
+    hash and update time).
 
 ## Supporting infrastructure
 

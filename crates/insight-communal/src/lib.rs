@@ -2,6 +2,7 @@
 //!
 //! Each submodule implements a domain port against an external system.
 
+pub mod analytics;
 pub mod cache;
 pub mod notify;
 pub mod persistence;

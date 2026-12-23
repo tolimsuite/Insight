@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use insight_application::analytics::{VideoAnalysisOptions, VideoAnalysisService};
 use insight_application::danmaku::{DanmakuHub, DanmakuService};
 use insight_application::monitoring::MonitoringService;
 use insight_application::query::{
@@ -13,9 +14,10 @@ use insight_application::query::{
 };
 use insight_application::recording::RecordingService;
 use insight_application::targets::RoomService;
+use insight_communal::analytics::{FfmpegFrameExtractor, OrtVisionEngine};
 use insight_communal::persistence::{
-    PostgresDanmakuRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
-    PostgresRoomRepository,
+    PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
+    PostgresRecordingRepository, PostgresRoomRepository,
 };
 use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
 use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorage};
@@ -23,9 +25,9 @@ use insight_control::auth::AuthState;
 use insight_control::http::router::{router, session_manager_layer};
 use insight_control::http::state::AppState;
 use insight_domain::ports::{
-    DanmakuReadRepository, DanmakuRepository, LiveStatusProbe, LiveStreamProvider,
-    MonitoringReadRepository, MonitoringRepository, RecordingReadRepository, RecordingRepository,
-    RecordingStorage, RoomRepository,
+    AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
+    LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
+    RecordingReadRepository, RecordingRepository, RecordingStorage, RoomRepository,
 };
 use insight_scheduler::scheduler::MonitoringScheduler;
 use insight_shared::config::Settings;
@@ -116,12 +118,44 @@ async fn main() -> anyhow::Result<()> {
     let recording_read_repository: Arc<dyn RecordingReadRepository> = recording_store;
     let recording_queries = Arc::new(RecordingQueryService::new(
         rooms.clone(),
-        recording_read_repository,
+        recording_read_repository.clone(),
         recording_repository.clone(),
         storage.clone(),
         spool_dir.clone(),
         settings.recording.upload_attempts,
     ));
+    let analytics = if settings.analytics.enabled {
+        let analytics_spool = absolute_directory(&settings.analytics.spool_dir)
+            .context("prepare analytics spool directory")?;
+        let analytics_store = Arc::new(PostgresAnalyticsRepository::new(pool.clone()));
+        let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
+        let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store;
+        let frames = Arc::new(FfmpegFrameExtractor::new(
+            PathBuf::from(&settings.analytics.ffmpeg_path),
+            analytics_spool,
+        ));
+        let vision = Arc::new(OrtVisionEngine::from_settings(&settings.analytics).map_err(
+            |error| anyhow::anyhow!("initialize offline video analytics models: {error}"),
+        )?);
+        let options = VideoAnalysisOptions {
+            frame_interval_secs: settings.analytics.frame_interval_secs,
+            max_frames_per_segment: settings.analytics.max_frames_per_segment,
+            face_similarity_threshold: settings.analytics.face_similarity_threshold,
+        };
+        tracing::info!("offline video analytics is enabled");
+        Some(Arc::new(VideoAnalysisService::new(
+            rooms.clone(),
+            recording_read_repository.clone(),
+            storage.clone(),
+            analysis_repository,
+            host_face_repository,
+            frames,
+            vision,
+            options,
+        )))
+    } else {
+        None
+    };
     let recording = if settings.recording.enabled {
         let recorder =
             FfmpegLiveRecorder::new(PathBuf::from(&settings.recording.ffmpeg_path), spool_dir);
@@ -161,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
         danmaku_queries,
         auth,
         danmaku_hub,
+        analytics,
     };
     let app = router(state).layer(session_manager_layer(session_store, &settings.session));
 

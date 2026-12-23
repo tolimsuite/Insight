@@ -2,11 +2,15 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use insight_domain::analytics::{
+    AnalysisDetection, AnalysisStatus, DetectionKind, HostFaceProfile, NormalizedBox, VideoAnalysis,
+};
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::platform::Platform;
 use insight_domain::ports::{
-    DanmakuReadRepository, DanmakuRepository, MonitoringReadRepository, MonitoringRepository,
-    RecordingReadRepository, RecordingRepository, RepositoryError, RoomRepository,
+    AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
+    MonitoringReadRepository, MonitoringRepository, RecordingReadRepository, RecordingRepository,
+    RepositoryError, RoomRepository,
 };
 use insight_domain::recording::{
     RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
@@ -834,5 +838,358 @@ impl DanmakuReadRepository for PostgresDanmakuRepository {
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         u64::try_from(count)
             .map_err(|_| RepositoryError::InvalidData("negative danmaku count".to_string()))
+    }
+}
+/// PostgreSQL repository for offline analysis runs, detections, and host face profiles.
+#[derive(Debug, Clone)]
+pub struct PostgresAnalyticsRepository {
+    pool: PgPool,
+}
+
+impl PostgresAnalyticsRepository {
+    /// Create an analytics repository backed by the supplied pool.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct AnalysisRow {
+    id: Uuid,
+    room_id: Uuid,
+    live_session_id: Uuid,
+    segment_id: Uuid,
+    status: String,
+    frame_interval_secs: i32,
+    sampled_frames: i32,
+    person_detections: i32,
+    face_detections: i32,
+    matched_faces: i32,
+    started_at: DateTime<Utc>,
+    completed_at: Option<DateTime<Utc>>,
+    failure: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct DetectionRow {
+    id: Uuid,
+    analysis_id: Uuid,
+    frame_index: i32,
+    frame_timestamp: DateTime<Utc>,
+    kind: String,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    confidence: f32,
+    model_name: String,
+    model_version: String,
+    similarity: Option<f32>,
+    matched: Option<bool>,
+}
+
+#[derive(sqlx::FromRow)]
+struct HostFaceRow {
+    room_id: Uuid,
+    model_name: String,
+    model_version: String,
+    embedding: Vec<u8>,
+    embedding_dimensions: i32,
+    image_sha256: String,
+    updated_at: DateTime<Utc>,
+}
+
+fn non_negative(value: i32, field: &str) -> Result<u32, RepositoryError> {
+    u32::try_from(value).map_err(|_| RepositoryError::InvalidData(format!("{field} is negative")))
+}
+
+fn count_to_i32(value: u32, field: &str) -> Result<i32, RepositoryError> {
+    i32::try_from(value)
+        .map_err(|_| RepositoryError::InvalidData(format!("{field} is out of range")))
+}
+
+fn analysis_from_row(row: AnalysisRow) -> Result<VideoAnalysis, RepositoryError> {
+    let status = match row.status.as_str() {
+        "running" => AnalysisStatus::Running,
+        "completed" => AnalysisStatus::Completed,
+        "failed" => AnalysisStatus::Failed,
+        other => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown analysis status: {other}"
+            )));
+        }
+    };
+    Ok(VideoAnalysis {
+        id: row.id,
+        room_id: row.room_id,
+        live_session_id: row.live_session_id,
+        segment_id: row.segment_id,
+        status,
+        frame_interval_secs: non_negative(row.frame_interval_secs, "frame interval")?,
+        sampled_frames: non_negative(row.sampled_frames, "sampled frame count")?,
+        person_detections: non_negative(row.person_detections, "person detection count")?,
+        face_detections: non_negative(row.face_detections, "face detection count")?,
+        matched_faces: non_negative(row.matched_faces, "matched face count")?,
+        started_at: row.started_at,
+        completed_at: row.completed_at,
+        failure: row.failure,
+    })
+}
+
+fn detection_from_row(row: DetectionRow) -> Result<AnalysisDetection, RepositoryError> {
+    let kind = match row.kind.as_str() {
+        "person" => DetectionKind::Person,
+        "face" => DetectionKind::Face,
+        other => {
+            return Err(RepositoryError::InvalidData(format!(
+                "unknown detection kind: {other}"
+            )));
+        }
+    };
+    Ok(AnalysisDetection {
+        id: row.id,
+        analysis_id: row.analysis_id,
+        frame_index: non_negative(row.frame_index, "frame index")?,
+        frame_timestamp: row.frame_timestamp,
+        kind,
+        bounds: NormalizedBox {
+            x1: row.x1,
+            y1: row.y1,
+            x2: row.x2,
+            y2: row.y2,
+        },
+        confidence: row.confidence,
+        model_name: row.model_name,
+        model_version: row.model_version,
+        similarity: row.similarity,
+        matched: row.matched,
+    })
+}
+
+fn host_face_from_row(row: HostFaceRow) -> Result<HostFaceProfile, RepositoryError> {
+    let dimensions = usize::try_from(row.embedding_dimensions)
+        .map_err(|_| RepositoryError::InvalidData("embedding dimensions are negative".into()))?;
+    let expected_bytes = dimensions
+        .checked_mul(4)
+        .ok_or_else(|| RepositoryError::InvalidData("embedding size overflows".into()))?;
+    if dimensions == 0 || row.embedding.len() != expected_bytes {
+        return Err(RepositoryError::InvalidData(
+            "host face embedding length does not match dimensions".into(),
+        ));
+    }
+    let embedding = row
+        .embedding
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect();
+    Ok(HostFaceProfile {
+        room_id: row.room_id,
+        model_name: row.model_name,
+        model_version: row.model_version,
+        embedding,
+        image_sha256: row.image_sha256,
+        updated_at: row.updated_at,
+    })
+}
+
+#[async_trait]
+impl AnalysisRepository for PostgresAnalyticsRepository {
+    async fn insert_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError> {
+        sqlx::query(
+            "INSERT INTO insight_analysis_run (id, room_id, live_session_id, segment_id, status, frame_interval_secs, sampled_frames, person_detections, face_detections, matched_faces, started_at, completed_at, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+        )
+        .bind(analysis.id)
+        .bind(analysis.room_id)
+        .bind(analysis.live_session_id)
+        .bind(analysis.segment_id)
+        .bind(analysis.status.as_str())
+        .bind(count_to_i32(analysis.frame_interval_secs, "frame interval")?)
+        .bind(count_to_i32(analysis.sampled_frames, "sampled frame count")?)
+        .bind(count_to_i32(analysis.person_detections, "person detection count")?)
+        .bind(count_to_i32(analysis.face_detections, "face detection count")?)
+        .bind(count_to_i32(analysis.matched_faces, "matched face count")?)
+        .bind(analysis.started_at)
+        .bind(analysis.completed_at)
+        .bind(&analysis.failure)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(())
+    }
+
+    async fn update_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError> {
+        let result = sqlx::query(
+            "UPDATE insight_analysis_run SET status = $2, sampled_frames = $3, person_detections = $4, face_detections = $5, matched_faces = $6, completed_at = $7, failure = $8 WHERE id = $1",
+        )
+        .bind(analysis.id)
+        .bind(analysis.status.as_str())
+        .bind(count_to_i32(analysis.sampled_frames, "sampled frame count")?)
+        .bind(count_to_i32(analysis.person_detections, "person detection count")?)
+        .bind(count_to_i32(analysis.face_detections, "face detection count")?)
+        .bind(count_to_i32(analysis.matched_faces, "matched face count")?)
+        .bind(analysis.completed_at)
+        .bind(&analysis.failure)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        if result.rows_affected() == 0 {
+            return Err(RepositoryError::InvalidData(
+                "analysis run disappeared".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn find_analysis(
+        &self,
+        room_id: Uuid,
+        analysis_id: Uuid,
+    ) -> Result<Option<VideoAnalysis>, RepositoryError> {
+        let row = sqlx::query_as::<_, AnalysisRow>(
+            "SELECT id, room_id, live_session_id, segment_id, status, frame_interval_secs, sampled_frames, person_detections, face_detections, matched_faces, started_at, completed_at, failure FROM insight_analysis_run WHERE id = $1 AND room_id = $2",
+        )
+        .bind(analysis_id)
+        .bind(room_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        row.map(analysis_from_row).transpose()
+    }
+
+    async fn list_analyses(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<VideoAnalysis>, RepositoryError> {
+        let offset = i64::try_from(offset).map_err(|_| {
+            RepositoryError::InvalidData("pagination offset is out of range".to_string())
+        })?;
+        let rows = sqlx::query_as::<_, AnalysisRow>(
+            "SELECT id, room_id, live_session_id, segment_id, status, frame_interval_secs, sampled_frames, person_detections, face_detections, matched_faces, started_at, completed_at, failure FROM insight_analysis_run WHERE room_id = $1 ORDER BY started_at DESC, id DESC LIMIT $2 OFFSET $3",
+        )
+        .bind(room_id)
+        .bind(i64::from(limit))
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(analysis_from_row).collect()
+    }
+
+    async fn count_analyses(&self, room_id: Uuid) -> Result<u64, RepositoryError> {
+        let count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM insight_analysis_run WHERE room_id = $1",
+        )
+        .bind(room_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        u64::try_from(count)
+            .map_err(|_| RepositoryError::InvalidData("negative analysis count".to_string()))
+    }
+
+    async fn insert_detections(
+        &self,
+        detections: &[AnalysisDetection],
+    ) -> Result<(), RepositoryError> {
+        if detections.is_empty() {
+            return Ok(());
+        }
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        for detection in detections {
+            sqlx::query(
+                "INSERT INTO insight_analysis_detection (id, analysis_id, frame_index, frame_timestamp, kind, x1, y1, x2, y2, confidence, model_name, model_version, similarity, matched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            )
+            .bind(detection.id)
+            .bind(detection.analysis_id)
+            .bind(count_to_i32(detection.frame_index, "frame index")?)
+            .bind(detection.frame_timestamp)
+            .bind(detection.kind.as_str())
+            .bind(detection.bounds.x1)
+            .bind(detection.bounds.y1)
+            .bind(detection.bounds.x2)
+            .bind(detection.bounds.y2)
+            .bind(detection.confidence)
+            .bind(&detection.model_name)
+            .bind(&detection.model_version)
+            .bind(detection.similarity)
+            .bind(detection.matched)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(())
+    }
+
+    async fn list_detections(
+        &self,
+        analysis_id: Uuid,
+    ) -> Result<Vec<AnalysisDetection>, RepositoryError> {
+        let rows = sqlx::query_as::<_, DetectionRow>(
+            "SELECT id, analysis_id, frame_index, frame_timestamp, kind, x1, y1, x2, y2, confidence, model_name, model_version, similarity, matched FROM insight_analysis_detection WHERE analysis_id = $1 ORDER BY frame_index ASC, kind ASC, confidence DESC, id ASC",
+        )
+        .bind(analysis_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        rows.into_iter().map(detection_from_row).collect()
+    }
+}
+
+#[async_trait]
+impl HostFaceRepository for PostgresAnalyticsRepository {
+    async fn get(&self, room_id: Uuid) -> Result<Option<HostFaceProfile>, RepositoryError> {
+        let row = sqlx::query_as::<_, HostFaceRow>(
+            "SELECT room_id, model_name, model_version, embedding, embedding_dimensions, image_sha256, updated_at FROM insight_host_face_profile WHERE room_id = $1",
+        )
+        .bind(room_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        row.map(host_face_from_row).transpose()
+    }
+
+    async fn upsert(&self, profile: &HostFaceProfile) -> Result<(), RepositoryError> {
+        let dimensions = i32::try_from(profile.embedding.len()).map_err(|_| {
+            RepositoryError::InvalidData("embedding dimensions are too large".into())
+        })?;
+        let mut embedding = Vec::with_capacity(profile.embedding.len().saturating_mul(4));
+        for value in &profile.embedding {
+            embedding.extend_from_slice(&value.to_le_bytes());
+        }
+        sqlx::query(
+            "INSERT INTO insight_host_face_profile (room_id, model_name, model_version, embedding, embedding_dimensions, image_sha256, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (room_id) DO UPDATE SET model_name = EXCLUDED.model_name, model_version = EXCLUDED.model_version, embedding = EXCLUDED.embedding, embedding_dimensions = EXCLUDED.embedding_dimensions, image_sha256 = EXCLUDED.image_sha256, updated_at = EXCLUDED.updated_at",
+        )
+        .bind(profile.room_id)
+        .bind(&profile.model_name)
+        .bind(&profile.model_version)
+        .bind(embedding)
+        .bind(dimensions)
+        .bind(&profile.image_sha256)
+        .bind(profile.updated_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(())
+    }
+
+    async fn delete(&self, room_id: Uuid) -> Result<bool, RepositoryError> {
+        let result = sqlx::query("DELETE FROM insight_host_face_profile WHERE room_id = $1")
+            .bind(room_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(result.rows_affected() > 0)
     }
 }

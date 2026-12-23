@@ -687,6 +687,234 @@
         ]
       }
     },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/analysis-runs": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "List offline analysis runs for a room, newest first.",
+        "operationId": "list_analysis_runs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of analysis runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisRunListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/analysis-runs/{analysis_id}": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Read one analysis run with all of its detections.",
+        "operationId": "get_analysis_run",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "analysis_id",
+            "in": "path",
+            "description": "Analysis run identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Analysis run and detections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisRunDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room or analysis run not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/apis/insight.tolim.cn/v1/rooms/{id}/danmaku": {
       "get": {
         "tags": [
@@ -872,6 +1100,324 @@
           },
           "500": {
             "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/host-face": {
+      "get": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Read non-biometric metadata about a room's enrolled host face.",
+        "operationId": "get_host_face_profile",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether and how a host face is enrolled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostFaceProfileResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Enroll or replace a room host's reference face from a JPEG or PNG image.",
+        "operationId": "enroll_host_face",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Host reference face enrolled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostFaceProfileResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or undecodable host image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Upload a JPEG or PNG image",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No face was detected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal analysis or model error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Remove a room's enrolled host face. Deleting an absent profile is a no-op.",
+        "operationId": "delete_host_face",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Host reference face removed or already absent"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
             "content": {
               "application/json": {
                 "schema": {
@@ -1316,6 +1862,124 @@
         ]
       }
     },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/recording-segments/{segment_id}/analyze": {
+      "post": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Analyze one ready recording segment offline and persist its detections.",
+        "operationId": "analyze_recording_segment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "segment_id",
+            "in": "path",
+            "description": "Recording segment identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Offline analysis result and detections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisRunDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room or segment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Segment not ready or host profile model mismatch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal analysis or model error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Analytics is disabled or unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/apis/insight.tolim.cn/v1/rooms/{id}/recording-segments/{segment_id}/content": {
       "get": {
         "tags": [
@@ -1644,6 +2308,255 @@
   },
   "components": {
     "schemas": {
+      "AnalysisBoundingBoxResponse": {
+        "type": "object",
+        "description": "A normalized frame bounding box.",
+        "required": [
+          "x1",
+          "y1",
+          "x2",
+          "y2"
+        ],
+        "properties": {
+          "x1": {
+            "type": "number",
+            "format": "float",
+            "description": "Left edge in the range 0..=1."
+          },
+          "x2": {
+            "type": "number",
+            "format": "float",
+            "description": "Right edge in the range 0..=1."
+          },
+          "y1": {
+            "type": "number",
+            "format": "float",
+            "description": "Top edge in the range 0..=1."
+          },
+          "y2": {
+            "type": "number",
+            "format": "float",
+            "description": "Bottom edge in the range 0..=1."
+          }
+        }
+      },
+      "AnalysisDetectionResponse": {
+        "type": "object",
+        "description": "One person or face detection from a sampled frame.",
+        "required": [
+          "id",
+          "analysisId",
+          "frameIndex",
+          "frameTimestamp",
+          "kind",
+          "boundingBox",
+          "confidence",
+          "modelName",
+          "modelVersion"
+        ],
+        "properties": {
+          "analysisId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Analysis run that produced the detection."
+          },
+          "boundingBox": {
+            "$ref": "#/components/schemas/AnalysisBoundingBoxResponse",
+            "description": "Normalized bounding box in the sampled frame."
+          },
+          "confidence": {
+            "type": "number",
+            "format": "float",
+            "description": "Detector confidence in the range 0..=1."
+          },
+          "frameIndex": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Zero-based sampled frame index.",
+            "minimum": 0
+          },
+          "frameTimestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Timestamp of the sampled frame within the recording."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Detection identifier."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Detection kind: `person` or `face`."
+          },
+          "matched": {
+            "type": "boolean",
+            "description": "Whether the similarity passed the configured host match threshold.",
+            "nullable": true
+          },
+          "modelName": {
+            "type": "string",
+            "description": "Detection model name."
+          },
+          "modelVersion": {
+            "type": "string",
+            "description": "Detection model version."
+          },
+          "similarity": {
+            "type": "number",
+            "format": "float",
+            "description": "Cosine similarity to the room host embedding, for face detections when enrolled.",
+            "nullable": true
+          }
+        }
+      },
+      "AnalysisRunDetailResponse": {
+        "type": "object",
+        "description": "One analysis run with all of its detections.",
+        "required": [
+          "analysis",
+          "detections"
+        ],
+        "properties": {
+          "analysis": {
+            "$ref": "#/components/schemas/AnalysisRunResponse",
+            "description": "Aggregate analysis state and counts."
+          },
+          "detections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisDetectionResponse"
+            },
+            "description": "Detections in sampled frame order."
+          }
+        }
+      },
+      "AnalysisRunListResponse": {
+        "type": "object",
+        "description": "One page of offline analysis runs for a room.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisRunResponse"
+            },
+            "description": "Analysis runs on this page, newest first."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total number of runs for the room.",
+            "minimum": 0
+          }
+        }
+      },
+      "AnalysisRunResponse": {
+        "type": "object",
+        "description": "One offline analysis attempt over a recording segment.",
+        "required": [
+          "id",
+          "roomId",
+          "liveSessionId",
+          "segmentId",
+          "status",
+          "frameIntervalSecs",
+          "sampledFrames",
+          "personDetections",
+          "faceDetections",
+          "matchedFaces",
+          "startedAt"
+        ],
+        "properties": {
+          "completedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the analysis reached a terminal state.",
+            "nullable": true
+          },
+          "faceDetections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of persisted face detections.",
+            "minimum": 0
+          },
+          "failure": {
+            "type": "string",
+            "description": "Short failure description without biometric values.",
+            "nullable": true
+          },
+          "frameIntervalSecs": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Sampling interval in seconds used for this analysis.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Analysis run identifier."
+          },
+          "liveSessionId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Live session that produced the recorded segment."
+          },
+          "matchedFaces": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of face detections matching the enrolled host profile.",
+            "minimum": 0
+          },
+          "personDetections": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of persisted person detections.",
+            "minimum": 0
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room whose recording is analyzed."
+          },
+          "sampledFrames": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of frames sampled.",
+            "minimum": 0
+          },
+          "segmentId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Finalized recording segment analyzed by this run."
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the analysis started."
+          },
+          "status": {
+            "type": "string",
+            "description": "Analysis state: `running`, `completed`, or `failed`."
+          }
+        }
+      },
       "CreateRoomRequest": {
         "type": "object",
         "description": "Request body for creating a monitored room.",
@@ -1839,6 +2752,41 @@
           "status": {
             "type": "string",
             "description": "Liveness indicator; `ok` means the HTTP process is accepting requests."
+          }
+        }
+      },
+      "HostFaceProfileResponse": {
+        "type": "object",
+        "description": "Non-biometric metadata about a room's enrolled host reference face.",
+        "required": [
+          "enrolled"
+        ],
+        "properties": {
+          "dimensions": {
+            "type": "integer",
+            "description": "Number of embedding dimensions, when enrolled.",
+            "minimum": 0,
+            "nullable": true
+          },
+          "enrolled": {
+            "type": "boolean",
+            "description": "Whether this room currently has an enrolled host face."
+          },
+          "modelName": {
+            "type": "string",
+            "description": "Embedding model name, when enrolled.",
+            "nullable": true
+          },
+          "modelVersion": {
+            "type": "string",
+            "description": "Embedding model version, when enrolled.",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last enrollment time, when enrolled.",
+            "nullable": true
           }
         }
       },

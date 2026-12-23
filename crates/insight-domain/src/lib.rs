@@ -4,6 +4,7 @@
 //! runtime or other infrastructure crates.
 
 pub mod alert;
+pub mod analytics;
 pub mod danmaku;
 pub mod error;
 pub mod event;

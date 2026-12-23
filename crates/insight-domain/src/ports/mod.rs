@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::analytics::{AnalysisDetection, HostFaceProfile, VideoAnalysis};
 use crate::danmaku::DanmakuMessage;
 use crate::platform::Platform;
 use crate::recording::{RecordingRun, RecordingSegment};
@@ -247,4 +248,57 @@ pub trait DanmakuReadRepository: Send + Sync {
         room_id: Uuid,
         live_session_id: Option<Uuid>,
     ) -> Result<u64, RepositoryError>;
+}
+
+/// Persistence port for offline video-analysis runs and their detections.
+#[async_trait]
+pub trait AnalysisRepository: Send + Sync {
+    /// Insert a newly started analysis run.
+    async fn insert_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError>;
+
+    /// Persist updated analysis state and aggregate counts.
+    async fn update_analysis(&self, analysis: &VideoAnalysis) -> Result<(), RepositoryError>;
+
+    /// Find one analysis run belonging to a room.
+    async fn find_analysis(
+        &self,
+        room_id: Uuid,
+        analysis_id: Uuid,
+    ) -> Result<Option<VideoAnalysis>, RepositoryError>;
+
+    /// List analysis runs for a room, newest first.
+    async fn list_analyses(
+        &self,
+        room_id: Uuid,
+        limit: u32,
+        offset: u64,
+    ) -> Result<Vec<VideoAnalysis>, RepositoryError>;
+
+    /// Count analysis runs for a room.
+    async fn count_analyses(&self, room_id: Uuid) -> Result<u64, RepositoryError>;
+
+    /// Insert the detections for one completed analysis atomically.
+    async fn insert_detections(
+        &self,
+        detections: &[AnalysisDetection],
+    ) -> Result<(), RepositoryError>;
+
+    /// List detections for an analysis in frame order.
+    async fn list_detections(
+        &self,
+        analysis_id: Uuid,
+    ) -> Result<Vec<AnalysisDetection>, RepositoryError>;
+}
+
+/// Persistence port for each room host's reference face embedding.
+#[async_trait]
+pub trait HostFaceRepository: Send + Sync {
+    /// Load the enrolled reference face for a room.
+    async fn get(&self, room_id: Uuid) -> Result<Option<HostFaceProfile>, RepositoryError>;
+
+    /// Insert or replace the enrolled reference face for a room.
+    async fn upsert(&self, profile: &HostFaceProfile) -> Result<(), RepositoryError>;
+
+    /// Remove the enrolled reference face for a room. Returns whether one existed.
+    async fn delete(&self, room_id: Uuid) -> Result<bool, RepositoryError>;
 }

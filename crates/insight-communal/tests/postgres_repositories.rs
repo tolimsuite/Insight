@@ -2,14 +2,18 @@
 
 use chrono::{DateTime, Utc};
 use insight_communal::persistence::{
-    PostgresDanmakuRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
-    PostgresRoomRepository,
+    PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
+    PostgresRecordingRepository, PostgresRoomRepository,
+};
+use insight_domain::analytics::{
+    AnalysisDetection, DetectionKind, HostFaceProfile, NormalizedBox, VideoAnalysis,
 };
 use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::platform::Platform;
 use insight_domain::ports::{
-    DanmakuReadRepository, DanmakuRepository, MonitoringReadRepository, MonitoringRepository,
-    RecordingReadRepository, RecordingRepository, RepositoryError, RoomRepository,
+    AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
+    MonitoringReadRepository, MonitoringRepository, RecordingReadRepository, RecordingRepository,
+    RepositoryError, RoomRepository,
 };
 use insight_domain::recording::{
     RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
@@ -421,4 +425,147 @@ async fn recording_and_danmaku_round_trip_through_postgres() {
             .await
             .unwrap();
     assert_eq!(count, 0);
+}
+
+#[ignore = "requires INSIGHT_TEST_DATABASE_URL with Liquibase migrations applied"]
+#[tokio::test]
+async fn analytics_round_trip_through_postgres() {
+    let pool = test_pool().await;
+    let rooms = PostgresRoomRepository::new(pool.clone());
+    let monitoring = PostgresMonitoringRepository::new(pool.clone());
+    let room = MonitorRoom::create(
+        NewMonitorRoom::new(Platform::Douyin, format!("test-{}", Uuid::now_v7()), 30),
+        now(1_790_000_000),
+    )
+    .unwrap();
+    rooms.insert(&room).await.unwrap();
+    let session = LiveSession::start(room.id, now(1_790_000_010));
+    monitoring.insert_session(&session).await.unwrap();
+    let recordings = PostgresRecordingRepository::new(pool.clone());
+    let run = RecordingRun::start(room.id, session.id, now(1_790_000_010));
+    recordings.insert_run(&run).await.unwrap();
+    let segment = RecordingSegment::pending(
+        run.id,
+        0,
+        format!("recordings/{}/0.ts", run.id),
+        "test".to_string(),
+        "video/mp2t".to_string(),
+        now(1_790_000_010),
+        now(1_790_000_020),
+    );
+    recordings.insert_segment(&segment).await.unwrap();
+    let mut ready = segment.clone();
+    ready.status = RecordingSegmentStatus::Ready;
+    ready.byte_size = Some(42);
+    ready.sha256 = Some("b".repeat(64));
+    ready.uploaded_at = Some(now(1_790_000_025));
+    recordings.update_segment(&ready).await.unwrap();
+
+    let analytics = PostgresAnalyticsRepository::new(pool.clone());
+    let mut analysis =
+        VideoAnalysis::start(room.id, session.id, segment.id, 10, now(1_790_000_030));
+    analytics.insert_analysis(&analysis).await.unwrap();
+    assert_eq!(
+        analytics.find_analysis(room.id, analysis.id).await.unwrap(),
+        Some(analysis.clone())
+    );
+    assert!(
+        analytics
+            .find_analysis(Uuid::now_v7(), analysis.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    let person = AnalysisDetection {
+        id: Uuid::now_v7(),
+        analysis_id: analysis.id,
+        frame_index: 0,
+        frame_timestamp: now(1_790_000_030),
+        kind: DetectionKind::Person,
+        bounds: NormalizedBox {
+            x1: 0.1,
+            y1: 0.2,
+            x2: 0.5,
+            y2: 0.9,
+        },
+        confidence: 0.9,
+        model_name: "yolox-nano".to_string(),
+        model_version: "coco-416".to_string(),
+        similarity: None,
+        matched: None,
+    };
+    let face = AnalysisDetection {
+        id: Uuid::now_v7(),
+        analysis_id: analysis.id,
+        frame_index: 0,
+        frame_timestamp: now(1_790_000_030),
+        kind: DetectionKind::Face,
+        bounds: NormalizedBox {
+            x1: 0.2,
+            y1: 0.1,
+            x2: 0.4,
+            y2: 0.4,
+        },
+        confidence: 0.8,
+        model_name: "scrfd-2.5g-bnkps".to_string(),
+        model_version: "640".to_string(),
+        similarity: Some(0.72),
+        matched: Some(true),
+    };
+    analytics
+        .insert_detections(&[person.clone(), face.clone()])
+        .await
+        .unwrap();
+    analysis.complete(1, 1, 1, 1, now(1_790_000_040));
+    analytics.update_analysis(&analysis).await.unwrap();
+    assert_eq!(
+        analytics.list_analyses(room.id, 10, 0).await.unwrap(),
+        vec![analysis.clone()]
+    );
+    assert_eq!(analytics.count_analyses(room.id).await.unwrap(), 1);
+    assert_eq!(
+        analytics.find_analysis(room.id, analysis.id).await.unwrap(),
+        Some(analysis.clone())
+    );
+    assert_eq!(
+        analytics.list_detections(analysis.id).await.unwrap(),
+        vec![face.clone(), person.clone()]
+    );
+
+    let mut profile = HostFaceProfile {
+        room_id: room.id,
+        model_name: "mobile-facenet".to_string(),
+        model_version: "qaihub-0.70.0".to_string(),
+        embedding: vec![0.25, -0.5, 0.75],
+        image_sha256: "c".repeat(64),
+        updated_at: now(1_790_000_050),
+    };
+    analytics.upsert(&profile).await.unwrap();
+    assert_eq!(analytics.get(room.id).await.unwrap(), Some(profile.clone()));
+    profile.embedding = vec![-0.125, 0.5, 0.75];
+    profile.updated_at = now(1_790_000_060);
+    analytics.upsert(&profile).await.unwrap();
+    assert_eq!(analytics.get(room.id).await.unwrap(), Some(profile.clone()));
+    assert!(analytics.delete(room.id).await.unwrap());
+    assert_eq!(analytics.get(room.id).await.unwrap(), None);
+    assert!(!analytics.delete(room.id).await.unwrap());
+    analytics.upsert(&profile).await.unwrap();
+
+    rooms.delete(room.id).await.unwrap();
+    assert!(
+        analytics
+            .find_analysis(room.id, analysis.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        analytics
+            .list_detections(analysis.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(analytics.get(room.id).await.unwrap(), None);
 }

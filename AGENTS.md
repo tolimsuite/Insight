@@ -90,9 +90,17 @@ These instructions apply to the entire repository.
   files that still fail. See `.agents/rules/tech-stack.md`.
 - All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
   Define the prefix once; it is independent of the workspace package version.
-- Video analytics use the approved ONNX Runtime path (`ort`) in Rust for person detection,
-  face detection and streamer face recognition. Do not add a Python sidecar or OpenCV C++
-  bindings in v0.
+- Video analytics are opt-in and currently offline, admin-triggered per ready recording
+  segment through `POST /rooms/{id}/recording-segments/{segment_id}/analyze`. The service reads
+  the stored segment, samples bounded frames with FFmpeg at a configured interval, runs
+  YOLOX-nano person detection, SCRFD-2.5g-bnkps face detection with five landmarks and
+  MobileFaceNet embeddings on blocking threads, aligns faces, compares each face with the room
+  host profile at a configured threshold, and stores run/detection rows with model name and
+  version. Admins list/read runs at `/rooms/{id}/analysis-runs` and manage the host reference
+  at `/rooms/{id}/host-face` (`GET`/`PUT` raw JPEG or PNG/`DELETE`). Embeddings are never
+  returned or logged and raw face crops are not stored. There is no live-stream or automatic
+  scan path yet. Model files are local configured artifacts pinned by SHA-256; analytics is
+  disabled by default. Do not add a Python sidecar or OpenCV C++ bindings in v0.
 - There is no frontend in this repository, no deployment stack, and no CI workflow yet.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.
 

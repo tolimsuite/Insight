@@ -35,7 +35,9 @@ dotenvy = "0.15.7"
 flate2 = "1.1.11"
 futures-util = "0.3.34"
 governor = "0.10.4"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 md-5 = "0.11.0"
+ort = "=2.0.0-rc.15"
 openidconnect = "4.1.0"
 openapi-spec-validator-rs = "0.2.4"
 opendal = { version = "0.60.0", default-features = false, features = ["services-fs"] }

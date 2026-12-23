@@ -1,7 +1,7 @@
 //! Request handlers that call application use cases.
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Extension, State};
 use axum::http::header::{
     ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE,
@@ -12,14 +12,16 @@ use chrono::Utc;
 use tower_sessions::Session;
 use uuid::Uuid;
 
+use insight_application::analytics::VideoAnalysisError;
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceError};
 use insight_domain::room::MonitorRoomUpdate;
 
 use crate::auth::{Audience, AuthState, SessionIdentity};
 use crate::http::dto::{
-    CallbackQuery, CreateRoomRequest, CurrentMonitoringResponse, CurrentUserResponse,
-    DanmakuHistoryQuery, DanmakuMessageListResponse, HealthResponse, ListRoomsQuery,
+    AnalysisRunDetailResponse, AnalysisRunListResponse, CallbackQuery, CreateRoomRequest,
+    CurrentMonitoringResponse, CurrentUserResponse, DanmakuHistoryQuery,
+    DanmakuMessageListResponse, HealthResponse, HostFaceProfileResponse, ListRoomsQuery,
     LiveSessionListResponse, ProblemDetails, RecordingRunListResponse,
     RecordingSegmentListResponse, RecordingSegmentResponse, RoomListResponse, RoomResponse,
     SnapshotListResponse, UpdateRoomRequest,
@@ -573,6 +575,244 @@ pub async fn list_room_danmaku_messages(
             .map(|page| Json(DanmakuMessageListResponse::from(page)).into_response())
             .map_err(ApiError::from),
     )
+}
+
+/// Analyze one ready recording segment offline and persist its detections.
+#[utoipa::path(
+    post,
+    path = "/rooms/{id}/recording-segments/{segment_id}/analyze",
+    tag = "analytics",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ("segment_id" = Uuid, Path, description = "Recording segment identifier")
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Offline analysis result and detections", body = AnalysisRunDetailResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room or segment not found", body = ProblemDetails),
+        (status = 409, description = "Segment not ready or host profile model mismatch", body = ProblemDetails),
+        (status = 500, description = "Internal analysis or model error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn analyze_recording_segment(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath((id, segment_id)): ApiPath<(Uuid, Uuid)>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    context.finish(
+        analytics
+            .analyze_segment(id, segment_id)
+            .await
+            .map(|detail| Json(AnalysisRunDetailResponse::from(detail)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// List offline analysis runs for a room, newest first.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/analysis-runs",
+    tag = "analytics",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ListRoomsQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A page of analysis runs", body = AnalysisRunListResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn list_analysis_runs(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ListRoomsQuery>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    let page = match PageRequest::new(
+        query.page.unwrap_or(1),
+        query.size.unwrap_or(DEFAULT_PAGE_SIZE),
+    ) {
+        Ok(page) => page,
+        Err(error) => {
+            return context.reject(ApiError::from(VideoAnalysisError::Invalid(error)));
+        }
+    };
+    context.finish(
+        analytics
+            .list_analyses(id, page)
+            .await
+            .map(|page| Json(AnalysisRunListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Read one analysis run with all of its detections.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/analysis-runs/{analysis_id}",
+    tag = "analytics",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ("analysis_id" = Uuid, Path, description = "Analysis run identifier")
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Analysis run and detections", body = AnalysisRunDetailResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room or analysis run not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn get_analysis_run(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath((id, analysis_id)): ApiPath<(Uuid, Uuid)>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    context.finish(
+        analytics
+            .get_analysis(id, analysis_id)
+            .await
+            .map(|detail| Json(AnalysisRunDetailResponse::from(detail)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Read non-biometric metadata about a room's enrolled host face.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/host-face",
+    tag = "analytics",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Whether and how a host face is enrolled", body = HostFaceProfileResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn get_host_face_profile(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    context.finish(
+        analytics
+            .get_host_face(id)
+            .await
+            .map(|profile| Json(HostFaceProfileResponse::from(profile)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Enroll or replace a room host's reference face from a JPEG or PNG image.
+#[utoipa::path(
+    put,
+    path = "/rooms/{id}/host-face",
+    tag = "analytics",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    request_body(content = Vec<u8>, content_type = "image/jpeg"),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Host reference face enrolled", body = HostFaceProfileResponse),
+        (status = 400, description = "Invalid request or undecodable host image", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 415, description = "Upload a JPEG or PNG image", body = ProblemDetails),
+        (status = 422, description = "No face was detected", body = ProblemDetails),
+        (status = 500, description = "Internal analysis or model error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn enroll_host_face(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    let supported = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or("").trim())
+        .is_some_and(|value| {
+            value.eq_ignore_ascii_case("image/jpeg") || value.eq_ignore_ascii_case("image/png")
+        });
+    if !supported {
+        return context.reject(ApiError::unsupported_media_type(
+            "Upload a JPEG or PNG reference image with its image Content-Type.",
+        ));
+    }
+    context.finish(
+        analytics
+            .enroll_host_face(id, &body)
+            .await
+            .map(|profile| Json(HostFaceProfileResponse::from(Some(profile))).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Remove a room's enrolled host face. Deleting an absent profile is a no-op.
+#[utoipa::path(
+    delete,
+    path = "/rooms/{id}/host-face",
+    tag = "analytics",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 204, description = "Host reference face removed or already absent"),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Analytics is disabled or unavailable", body = ProblemDetails)
+    )
+)]
+pub async fn delete_host_face(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    let Some(analytics) = state.analytics.as_deref() else {
+        return context.reject(ApiError::analytics_disabled());
+    };
+    match analytics.delete_host_face(id).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => context.reject(ApiError::from(error)),
+    }
 }
 
 fn parse_byte_range(
