@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use insight_application::alerts::HostLiveError;
 use insight_application::analytics::{AnalyticsError, VideoAnalysisError};
+use insight_application::live_stream::LiveStreamError;
 use insight_application::operations::EventOperationsError;
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::RoomServiceError;
@@ -106,7 +107,7 @@ impl ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             "HOST_LIVE_DISABLED",
             "Real-time host-live detection is disabled",
-            Some("Enable analytics and realtime settings to inspect host-live state.".to_string()),
+            Some("Enable realtime to inspect OpenCV face-box presence.".to_string()),
         )
     }
 
@@ -130,6 +131,10 @@ impl ApiError {
 
     pub(crate) fn internal(source: impl StdError + Send + Sync + 'static) -> Self {
         Self::server(Box::new(source))
+    }
+
+    fn is_expected_disabled(&self) -> bool {
+        matches!(self.code, "ANALYTICS_DISABLED" | "HOST_LIVE_DISABLED")
     }
 }
 
@@ -292,6 +297,30 @@ impl From<RecordingQueryError> for ApiError {
     }
 }
 
+impl From<LiveStreamError> for ApiError {
+    fn from(error: LiveStreamError) -> Self {
+        match error {
+            LiveStreamError::Room(error) => Self::from(error),
+            LiveStreamError::Unavailable => Self::client(
+                StatusCode::CONFLICT,
+                "LIVE_STREAM_UNAVAILABLE",
+                "Live stream unavailable",
+                Some("The room is not live or no playable stream is available.".to_string()),
+            ),
+            LiveStreamError::Provider(error) => {
+                let mut api = Self::client(
+                    StatusCode::BAD_GATEWAY,
+                    "LIVE_STREAM_UNAVAILABLE",
+                    "Live stream unavailable",
+                    None,
+                );
+                api.source = Some(Box::new(error));
+                api
+            }
+        }
+    }
+}
+
 impl From<VideoAnalysisError> for ApiError {
     fn from(error: VideoAnalysisError) -> Self {
         match error {
@@ -387,7 +416,7 @@ impl RequestContext {
 
     /// Convert an API error into an RFC 9457 response.
     pub fn reject(&self, error: ApiError) -> Response {
-        if error.status.is_server_error() {
+        if error.status.is_server_error() && !error.is_expected_disabled() {
             tracing::error!(
                 trace_id = %self.trace_id,
                 method = %self.method.as_str(),
@@ -485,5 +514,18 @@ impl From<HostLiveError> for ApiError {
             HostLiveError::Room(error) => Self::from(error),
             HostLiveError::Repository(error) => from_repository(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ApiError;
+
+    #[test]
+    fn disabled_optional_features_are_expected_states() {
+        assert!(ApiError::analytics_disabled().is_expected_disabled());
+        assert!(ApiError::host_live_disabled().is_expected_disabled());
+        assert!(!ApiError::event_operations_unavailable().is_expected_disabled());
+        assert!(!ApiError::internal(std::io::Error::other("boom")).is_expected_disabled());
     }
 }

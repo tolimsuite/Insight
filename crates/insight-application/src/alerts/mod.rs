@@ -1,4 +1,4 @@
-//! Real-time host-live sampling, state rules, alerts, and webhook dispatch.
+//! Real-time face-box presence sampling, state rules, alerts, and webhook dispatch.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -7,14 +7,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use insight_domain::alert::{HostLiveAlert, HostLiveAlertKind, HostLiveState, HostPresenceState};
-use insight_domain::ports::{HostFaceRepository, LiveStreamProvider, RepositoryError};
+use insight_domain::analytics::NormalizedBox;
+use insight_domain::ports::{LiveStreamProvider, RepositoryError};
 use insight_domain::room::MonitorRoom;
 use thiserror::Error;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::analytics::{LiveFrameSourceFactory, SampledFrame, VisionEngine};
+use crate::analytics::{FaceBoxDetector, LiveFrameSourceFactory, RawVisualDetection, SampledFrame};
 use crate::query::MonitoringPage;
 use crate::targets::{PageRequest, RoomService, RoomServiceError};
 
@@ -23,14 +24,12 @@ use crate::targets::{PageRequest, RoomService, RoomServiceError};
 pub struct HostLiveRules {
     /// Sampling interval for the live stream.
     pub sample_interval_secs: u32,
-    /// Consecutive host-matched samples required to confirm host presence.
+    /// Consecutive face-detected samples required to confirm host presence.
     pub present_confirmations: u32,
-    /// Consecutive misses required to confirm host absence.
+    /// Consecutive samples without a face box required to confirm host absence.
     pub absent_confirmations: u32,
     /// Maximum webhook delivery attempts per alert.
     pub notification_max_attempts: u32,
-    /// Cosine similarity threshold for a host face match.
-    pub face_similarity_threshold: f32,
 }
 
 /// Errors returned by host-live query and dispatch operations.
@@ -87,14 +86,16 @@ pub trait AlertNotifier: Send + Sync {
 }
 
 /// Current evidence from one sampled live frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Any detected face box is presence evidence; identity is not checked.
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostLiveEvidence {
-    /// Person detections in the frame.
-    pub person_detections: u32,
-    /// Faces matching this room's host reference.
-    pub matched_faces: u32,
-    /// Whether at least one host face matched.
+    /// Face boxes detected in the frame.
+    pub face_detections: u32,
+    /// Whether at least one face box was detected.
     pub host_present: bool,
+    /// Normalized boxes from the frame, reused by the live overlay.
+    pub face_boxes: Vec<NormalizedBox>,
 }
 
 /// Apply one successful sample to the host-live state and return a transition alert.
@@ -145,8 +146,7 @@ struct MonitoredSession {
 pub struct HostLiveService {
     streams: Arc<dyn LiveStreamProvider>,
     frames: Arc<dyn LiveFrameSourceFactory>,
-    vision: Arc<dyn VisionEngine>,
-    host_faces: Arc<dyn HostFaceRepository>,
+    detector: Arc<dyn FaceBoxDetector>,
     repository: Arc<dyn HostLiveRepository>,
     notifier: Option<Arc<dyn AlertNotifier>>,
     rules: HostLiveRules,
@@ -159,8 +159,7 @@ impl HostLiveService {
     pub fn new(
         streams: Arc<dyn LiveStreamProvider>,
         frames: Arc<dyn LiveFrameSourceFactory>,
-        vision: Arc<dyn VisionEngine>,
-        host_faces: Arc<dyn HostFaceRepository>,
+        detector: Arc<dyn FaceBoxDetector>,
         repository: Arc<dyn HostLiveRepository>,
         notifier: Option<Arc<dyn AlertNotifier>>,
         rules: HostLiveRules,
@@ -168,8 +167,7 @@ impl HostLiveService {
         Self {
             streams,
             frames,
-            vision,
-            host_faces,
+            detector,
             repository,
             notifier,
             rules,
@@ -295,12 +293,13 @@ impl HostLiveService {
                 }
                 Ok(Ok(Some(frame))) => frame,
             };
-            match self.analyze_live_frame(&room, &frame).await {
+            match self.analyze_live_frame(&frame).await {
                 Ok(evidence) => {
                     let now = Utc::now();
                     state.last_sample_at = Some(now);
-                    state.last_person_detections = Some(evidence.person_detections);
-                    state.last_matched_faces = Some(evidence.matched_faces);
+                    state.last_person_detections = None;
+                    state.last_matched_faces = Some(evidence.face_detections);
+                    state.last_face_boxes = Some(evidence.face_boxes.clone());
                     state.last_error = None;
                     let transition = apply_host_live_sample(
                         &mut state,
@@ -320,8 +319,8 @@ impl HostLiveService {
                             kind,
                             now,
                             host_live_reason(kind).to_string(),
-                            evidence.person_detections,
-                            evidence.matched_faces,
+                            0,
+                            evidence.face_detections,
                             self.notifier.as_ref().map(|_| now),
                         );
                         if let Err(error) = self.repository.insert_alert(&alert).await {
@@ -339,59 +338,21 @@ impl HostLiveService {
 
     async fn record_state_error(&self, state: &mut HostLiveState, error: &str) {
         state.last_error = Some(error.to_string());
+        state.last_face_boxes = None;
         state.updated_at = Utc::now();
         if let Err(store_error) = self.repository.save_state(state).await {
             tracing::warn!(room_id = %state.room_id, %store_error, "host-live sampling error state could not be saved");
         }
     }
 
-    async fn analyze_live_frame(
-        &self,
-        room: &MonitorRoom,
-        frame: &SampledFrame,
-    ) -> Result<HostLiveEvidence, String> {
-        let profile = self
-            .host_faces
-            .get(room.id)
-            .await
-            .map_err(|error| error.to_string())?;
-        let models = self.vision.models();
-        let host_embedding = match profile {
-            Some(profile) => {
-                if profile.model_name != models.embedding.name
-                    || profile.model_version != models.embedding.version
-                    || profile.embedding.is_empty()
-                {
-                    return Err("host face profile uses a different embedding model".to_string());
-                }
-                Some(profile.embedding)
-            }
-            None => None,
-        };
-        let vision = Arc::clone(&self.vision);
+    async fn analyze_live_frame(&self, frame: &SampledFrame) -> Result<HostLiveEvidence, String> {
+        let detector = Arc::clone(&self.detector);
         let frame = frame.clone();
-        let analyzed = tokio::task::spawn_blocking(move || vision.analyze_frame(&frame))
+        let faces = tokio::task::spawn_blocking(move || detector.detect_face_boxes(&frame))
             .await
             .map_err(|error| format!("inference worker failed: {error}"))?
             .map_err(|error| error.to_string())?;
-        let matched_faces = host_embedding.as_deref().map_or(0, |host| {
-            analyzed
-                .faces
-                .iter()
-                .filter(|face| {
-                    cosine_similarity(host, &face.embedding).is_some_and(|similarity| {
-                        similarity >= self.rules.face_similarity_threshold
-                    })
-                })
-                .count()
-                .min(u32::MAX as usize) as u32
-        });
-        let person_detections = analyzed.persons.len().min(u32::MAX as usize) as u32;
-        Ok(HostLiveEvidence {
-            person_detections,
-            matched_faces,
-            host_present: matched_faces > 0,
-        })
+        Ok(evidence_from_face_boxes(&faces))
     }
 
     async fn finish_live_session(
@@ -410,6 +371,7 @@ impl HostLiveService {
         state.state = HostPresenceState::HostAbsent;
         state.consecutive_present = 0;
         state.consecutive_absent = 0;
+        state.last_face_boxes = None;
         state.updated_at = now;
         state.changed_at = Some(now);
         self.repository.save_state(&state).await?;
@@ -510,36 +472,37 @@ impl HostLiveQueryService {
 
 fn host_live_reason(kind: HostLiveAlertKind) -> &'static str {
     match kind {
-        HostLiveAlertKind::HostLiveStarted => "host face confirmed in live samples",
-        HostLiveAlertKind::HostLiveEnded => "host face absent from confirmed live samples",
+        HostLiveAlertKind::HostLiveStarted => "face box detected in live samples",
+        HostLiveAlertKind::HostLiveEnded => "no face box detected in live samples",
+    }
+}
+
+fn evidence_from_face_boxes(faces: &[RawVisualDetection]) -> HostLiveEvidence {
+    // This path confirms one host. A frame can contain background faces too, so keep only
+    // the largest normalized face box as the primary host face for presence and overlay.
+    let primary = faces.iter().max_by(|left, right| {
+        let area = |bounds: NormalizedBox| {
+            (bounds.x2 - bounds.x1).max(0.0) * (bounds.y2 - bounds.y1).max(0.0)
+        };
+        area(left.bounds).total_cmp(&area(right.bounds))
+    });
+    match primary {
+        Some(face) => HostLiveEvidence {
+            face_detections: 1,
+            host_present: true,
+            face_boxes: vec![face.bounds],
+        },
+        None => HostLiveEvidence {
+            face_detections: 0,
+            host_present: false,
+            face_boxes: Vec::new(),
+        },
     }
 }
 
 fn retry_delay(attempt: u32) -> chrono::Duration {
     let exponent = attempt.saturating_sub(1).min(5);
     chrono::Duration::seconds(5_i64.saturating_mul(1_i64 << exponent))
-}
-
-fn cosine_similarity(left: &[f32], right: &[f32]) -> Option<f32> {
-    if left.is_empty() || left.len() != right.len() {
-        return None;
-    }
-    let mut dot = 0.0_f32;
-    let mut left_norm = 0.0_f32;
-    let mut right_norm = 0.0_f32;
-    for (a, b) in left.iter().zip(right) {
-        if !a.is_finite() || !b.is_finite() {
-            return None;
-        }
-        dot += *a * *b;
-        left_norm += *a * *a;
-        right_norm += *b * *b;
-    }
-    let denominator = left_norm.sqrt() * right_norm.sqrt();
-    if denominator <= f32::EPSILON {
-        return None;
-    }
-    Some((dot / denominator).clamp(-1.0, 1.0))
 }
 
 #[cfg(test)]
@@ -591,6 +554,37 @@ mod tests {
         assert_eq!(apply_host_live_sample(&mut state, false, 2, 2, now()), None);
         assert_eq!(state.state, HostPresenceState::HostAbsent);
         assert_eq!(state.changed_at, Some(now()));
+    }
+
+    #[test]
+    fn any_face_box_is_presence_evidence_without_identity_matching() {
+        let face = RawVisualDetection {
+            bounds: insight_domain::analytics::NormalizedBox {
+                x1: 0.1,
+                y1: 0.2,
+                x2: 0.4,
+                y2: 0.6,
+            },
+            confidence: 0.9,
+        };
+        assert_eq!(evidence_from_face_boxes(&[]).face_detections, 0);
+        assert!(!evidence_from_face_boxes(&[]).host_present);
+        let evidence = evidence_from_face_boxes(std::slice::from_ref(&face));
+        assert_eq!(evidence.face_detections, 1);
+        assert!(evidence.host_present);
+        assert_eq!(evidence.face_boxes, vec![face.bounds]);
+        let mut smaller = face.clone();
+        smaller.bounds = NormalizedBox {
+            x1: 0.5,
+            y1: 0.5,
+            x2: 0.6,
+            y2: 0.6,
+        };
+        let evidence = evidence_from_face_boxes(&[smaller, face.clone(), face.clone()]);
+        assert_eq!(evidence.face_detections, 1);
+        assert!(evidence.host_present);
+        assert_eq!(evidence.face_boxes, vec![face.bounds]);
+        assert!(evidence_from_face_boxes(&[]).face_boxes.is_empty());
     }
 
     #[test]

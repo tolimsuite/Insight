@@ -1,4 +1,5 @@
-//! ONNX Runtime vision engine for offline person detection, face detection, and host embedding.
+//! ONNX Runtime vision engine for offline person detection, face detection, and host embedding,
+//! plus a face-box-only detector for real-time host presence.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -188,79 +189,6 @@ impl OrtVisionEngine {
         Ok(nms_detections(detections, YOLOX_NMS_IOU_THRESHOLD))
     }
 
-    fn detect_faces(&self, image: &RgbImage) -> Result<Vec<FaceCandidate>, AnalyticsError> {
-        let letterbox = letterbox(image, SCRFD_INPUT_SIZE, 0);
-        let area = (SCRFD_INPUT_SIZE * SCRFD_INPUT_SIZE) as usize;
-        let mut data = vec![0.0_f32; area * 3];
-        for (index, pixel) in letterbox
-            .image
-            .as_raw()
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            data[index] = (f32::from(pixel[0]) - 127.5) / 128.0;
-            data[area + index] = (f32::from(pixel[1]) - 127.5) / 128.0;
-            data[area * 2 + index] = (f32::from(pixel[2]) - 127.5) / 128.0;
-        }
-        let tensor = Tensor::from_array((
-            [
-                1usize,
-                3,
-                SCRFD_INPUT_SIZE as usize,
-                SCRFD_INPUT_SIZE as usize,
-            ],
-            data.into_boxed_slice(),
-        ))
-        .map_err(|error| inference_error("create SCRFD input tensor", error))?;
-        let mut session = self
-            .face
-            .lock()
-            .map_err(|_| AnalyticsError::Inference("SCRFD session lock was poisoned".into()))?;
-        let outputs = session
-            .run(ort::inputs!["input.1" => &tensor])
-            .map_err(|error| inference_error("run SCRFD", error))?;
-        let mut candidates = Vec::new();
-        for stride in SCRFD_STRIDES {
-            let score_name = format!("score_{stride}");
-            let bbox_name = format!("bbox_{stride}");
-            let kps_name = format!("kps_{stride}");
-            let scores = outputs.get(&score_name).ok_or_else(|| {
-                AnalyticsError::Inference(format!("SCRFD output {score_name} is missing"))
-            })?;
-            let boxes = outputs.get(&bbox_name).ok_or_else(|| {
-                AnalyticsError::Inference(format!("SCRFD output {bbox_name} is missing"))
-            })?;
-            let keypoints = outputs.get(&kps_name).ok_or_else(|| {
-                AnalyticsError::Inference(format!("SCRFD output {kps_name} is missing"))
-            })?;
-            let (_, scores) = scores
-                .try_extract_tensor::<f32>()
-                .map_err(|error| inference_error("read SCRFD scores", error))?;
-            let (_, boxes) = boxes
-                .try_extract_tensor::<f32>()
-                .map_err(|error| inference_error("read SCRFD boxes", error))?;
-            let (_, keypoints) = keypoints
-                .try_extract_tensor::<f32>()
-                .map_err(|error| inference_error("read SCRFD keypoints", error))?;
-            decode_scrfd_stride(
-                stride,
-                scores,
-                boxes,
-                keypoints,
-                self.face_confidence_threshold,
-                image.width(),
-                image.height(),
-                letterbox.scale_x,
-                letterbox.scale_y,
-                &mut candidates,
-            )?;
-        }
-        let selected = nms_faces(candidates, SCRFD_NMS_IOU_THRESHOLD);
-        Ok(selected.into_iter().take(MAX_FACES_PER_FRAME).collect())
-    }
-
     fn embed_aligned(&self, image: &RgbImage) -> Result<Vec<f32>, AnalyticsError> {
         let side = ARCFACE_INPUT_SIZE as usize;
         let area = side * side;
@@ -314,6 +242,82 @@ impl OrtVisionEngine {
     }
 }
 
+fn detect_faces_with_session(
+    face_session: &Mutex<Session>,
+    confidence_threshold: f32,
+    image: &RgbImage,
+) -> Result<Vec<FaceCandidate>, AnalyticsError> {
+    let letterbox = letterbox(image, SCRFD_INPUT_SIZE, 0);
+    let area = (SCRFD_INPUT_SIZE * SCRFD_INPUT_SIZE) as usize;
+    let mut data = vec![0.0_f32; area * 3];
+    for (index, pixel) in letterbox
+        .image
+        .as_raw()
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        data[index] = (f32::from(pixel[0]) - 127.5) / 128.0;
+        data[area + index] = (f32::from(pixel[1]) - 127.5) / 128.0;
+        data[area * 2 + index] = (f32::from(pixel[2]) - 127.5) / 128.0;
+    }
+    let tensor = Tensor::from_array((
+        [
+            1usize,
+            3,
+            SCRFD_INPUT_SIZE as usize,
+            SCRFD_INPUT_SIZE as usize,
+        ],
+        data.into_boxed_slice(),
+    ))
+    .map_err(|error| inference_error("create SCRFD input tensor", error))?;
+    let mut session = face_session
+        .lock()
+        .map_err(|_| AnalyticsError::Inference("SCRFD session lock was poisoned".into()))?;
+    let outputs = session
+        .run(ort::inputs!["input.1" => &tensor])
+        .map_err(|error| inference_error("run SCRFD", error))?;
+    let mut candidates = Vec::new();
+    for stride in SCRFD_STRIDES {
+        let score_name = format!("score_{stride}");
+        let bbox_name = format!("bbox_{stride}");
+        let kps_name = format!("kps_{stride}");
+        let scores = outputs.get(&score_name).ok_or_else(|| {
+            AnalyticsError::Inference(format!("SCRFD output {score_name} is missing"))
+        })?;
+        let boxes = outputs.get(&bbox_name).ok_or_else(|| {
+            AnalyticsError::Inference(format!("SCRFD output {bbox_name} is missing"))
+        })?;
+        let keypoints = outputs.get(&kps_name).ok_or_else(|| {
+            AnalyticsError::Inference(format!("SCRFD output {kps_name} is missing"))
+        })?;
+        let (_, scores) = scores
+            .try_extract_tensor::<f32>()
+            .map_err(|error| inference_error("read SCRFD scores", error))?;
+        let (_, boxes) = boxes
+            .try_extract_tensor::<f32>()
+            .map_err(|error| inference_error("read SCRFD boxes", error))?;
+        let (_, keypoints) = keypoints
+            .try_extract_tensor::<f32>()
+            .map_err(|error| inference_error("read SCRFD keypoints", error))?;
+        decode_scrfd_stride(
+            stride,
+            scores,
+            boxes,
+            keypoints,
+            confidence_threshold,
+            image.width(),
+            image.height(),
+            letterbox.scale_x,
+            letterbox.scale_y,
+            &mut candidates,
+        )?;
+    }
+    let selected = nms_faces(candidates, SCRFD_NMS_IOU_THRESHOLD);
+    Ok(selected.into_iter().take(MAX_FACES_PER_FRAME).collect())
+}
+
 impl VisionEngine for OrtVisionEngine {
     fn models(&self) -> &VisionModels {
         &self.models
@@ -322,7 +326,7 @@ impl VisionEngine for OrtVisionEngine {
     fn analyze_frame(&self, frame: &SampledFrame) -> Result<FrameAnalysis, AnalyticsError> {
         let image = frame_to_image(frame)?;
         let persons = self.detect_persons(&image)?;
-        let faces = self.detect_faces(&image)?;
+        let faces = detect_faces_with_session(&self.face, self.face_confidence_threshold, &image)?;
         let mut detected_faces = Vec::with_capacity(faces.len());
         for face in faces {
             let aligned = align_face(&image, &face.landmarks)?;
@@ -348,7 +352,7 @@ impl VisionEngine for OrtVisionEngine {
             AnalyticsError::Enrollment(format!("decode host reference image: {error}"))
         })?;
         let image = decoded.to_rgb8();
-        let faces = self.detect_faces(&image)?;
+        let faces = detect_faces_with_session(&self.face, self.face_confidence_threshold, &image)?;
         let Some(face) = faces.into_iter().next() else {
             return Ok(None);
         };

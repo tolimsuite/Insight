@@ -142,6 +142,17 @@ pub trait LiveFrameSourceFactory: Send + Sync {
     ) -> Result<Box<dyn LiveFrameSource>, AnalyticsError>;
 }
 
+/// Face-box detector used by the face-only real-time presence path.
+///
+/// Presence requires only a detected face box; it does not compare identities.
+pub trait FaceBoxDetector: Send + Sync {
+    /// Detect face boxes in one sampled frame.
+    fn detect_face_boxes(
+        &self,
+        frame: &SampledFrame,
+    ) -> Result<Vec<RawVisualDetection>, AnalyticsError>;
+}
+
 /// Vision engine used on blocking worker threads.
 pub trait VisionEngine: Send + Sync {
     /// Model identities used by this engine.

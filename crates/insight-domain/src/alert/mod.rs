@@ -3,14 +3,16 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::analytics::NormalizedBox;
+
 /// Rule-based state for whether the room host is currently present in the live stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPresenceState {
     /// Not enough samples yet or no current live session.
     Unknown,
-    /// The enrolled host face has been confirmed in recent samples.
+    /// A face box has been detected in enough recent samples.
     HostPresent,
-    /// The host has not been confirmed in recent samples.
+    /// No face box has been confirmed in enough recent samples.
     HostAbsent,
 }
 
@@ -26,7 +28,7 @@ impl HostPresenceState {
 }
 
 /// Latest real-time host-presence state for one room.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HostLiveState {
     /// Room whose stream is sampled.
     pub room_id: Uuid,
@@ -34,16 +36,18 @@ pub struct HostLiveState {
     pub live_session_id: Uuid,
     /// Confirmed state.
     pub state: HostPresenceState,
-    /// Consecutive successful samples with a host-face match.
+    /// Consecutive successful samples with at least one face box.
     pub consecutive_present: u32,
-    /// Consecutive successful samples without a host-face match.
+    /// Consecutive successful samples without a face box.
     pub consecutive_absent: u32,
     /// Time of the most recent completed sample.
     pub last_sample_at: Option<DateTime<Utc>>,
-    /// Person detections in the most recent sample.
+    /// Legacy person detections; not populated by face-box-only realtime sampling.
     pub last_person_detections: Option<u32>,
-    /// Host-matched faces in the most recent sample.
+    /// Detected face boxes in the most recent sample.
     pub last_matched_faces: Option<u32>,
+    /// Normalized face boxes from the most recent completed sample.
+    pub last_face_boxes: Option<Vec<NormalizedBox>>,
     /// Most recent sampling error, if any.
     pub last_error: Option<String>,
     /// When the confirmed state last changed.
@@ -64,6 +68,7 @@ impl HostLiveState {
             last_sample_at: None,
             last_person_detections: None,
             last_matched_faces: None,
+            last_face_boxes: None,
             last_error: None,
             changed_at: None,
             updated_at: now,
@@ -105,9 +110,9 @@ pub struct HostLiveAlert {
     pub occurred_at: DateTime<Utc>,
     /// Safe reason text without biometric data.
     pub reason: String,
-    /// Person detections in the confirming sample.
+    /// Legacy person detections; zero for face-box-only realtime sampling.
     pub person_detections: u32,
-    /// Host-matched faces in the confirming sample.
+    /// Detected face boxes in the confirming sample.
     pub matched_faces: u32,
     /// When a webhook delivery succeeded.
     pub notified_at: Option<DateTime<Utc>>,

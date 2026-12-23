@@ -4,7 +4,7 @@ use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, State};
 use axum::http::header::{
-    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE,
+    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, LOCATION, RANGE,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -20,6 +20,7 @@ use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceEr
 use insight_domain::room::MonitorRoomUpdate;
 
 use crate::auth::{Audience, AuthState, SessionIdentity};
+use crate::http::dto::LiveStreamResponse;
 use crate::http::dto::{
     AnalysisBackfillRequest, AnalysisBackfillResponse, AnalysisRunDetailResponse,
     AnalysisRunListResponse, AnalysisSummaryQuery, AnalysisSummaryResponse, CallbackQuery,
@@ -241,6 +242,45 @@ pub async fn get_current_room_status(
             .current_status(id)
             .await
             .map(|status| Json(CurrentMonitoringResponse::from(status)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Resolve a temporary playback URL for the room's current live stream.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/live-stream",
+    tag = "monitoring",
+    params(("id" = Uuid, Path, description = "Room identifier")),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "A temporary live stream URL", body = LiveStreamResponse),
+        (status = 400, description = "Invalid request", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 409, description = "The room is not live or has no playable stream", body = ProblemDetails),
+        (status = 502, description = "The platform stream URL lookup failed", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn get_room_live_stream(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+) -> Response {
+    context.finish(
+        state
+            .live_stream
+            .current_stream_url(id)
+            .await
+            .map(|url| {
+                let mut response = Json(LiveStreamResponse { url }).into_response();
+                response
+                    .headers_mut()
+                    .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response
+            })
             .map_err(ApiError::from),
     )
 }

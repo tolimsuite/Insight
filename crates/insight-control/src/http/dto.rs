@@ -217,6 +217,14 @@ impl From<CurrentMonitoringStatus> for CurrentMonitoringResponse {
     }
 }
 
+/// A temporary browser-playable URL for the room's current live stream.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStreamResponse {
+    /// Short-lived FLV media URL resolved from the platform's live room data.
+    pub url: String,
+}
+
 /// One recorded room status and viewer-count snapshot.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1257,16 +1265,18 @@ pub struct HostLiveStatusResponse {
     pub state: Option<String>,
     /// Live session the counters describe.
     pub live_session_id: Option<Uuid>,
-    /// Consecutive successful samples with a host-face match.
+    /// Consecutive successful samples with at least one detected face box.
     pub consecutive_present: u32,
-    /// Consecutive successful samples without a host-face match.
+    /// Consecutive successful samples without a detected face box.
     pub consecutive_absent: u32,
     /// Time of the most recent completed sample.
     pub last_sample_at: Option<DateTime<Utc>>,
-    /// Person detections in the most recent sample.
+    /// Legacy person detections; not populated by face-box-only realtime sampling.
     pub last_person_detections: Option<u32>,
-    /// Host-matched faces in the most recent sample.
+    /// Detected face boxes in the most recent sample.
     pub last_matched_faces: Option<u32>,
+    /// Normalized face boxes from the most recent completed sample, for the live overlay.
+    pub face_boxes: Vec<AnalysisBoundingBoxResponse>,
     /// Most recent sampling error, if any.
     pub last_error: Option<String>,
     /// When the confirmed state last changed.
@@ -1288,6 +1298,7 @@ impl HostLiveStatusResponse {
                 last_sample_at: None,
                 last_person_detections: None,
                 last_matched_faces: None,
+                face_boxes: Vec::new(),
                 last_error: None,
                 changed_at: None,
                 updated_at: None,
@@ -1302,6 +1313,12 @@ impl HostLiveStatusResponse {
             last_sample_at: state.last_sample_at,
             last_person_detections: state.last_person_detections,
             last_matched_faces: state.last_matched_faces,
+            face_boxes: state
+                .last_face_boxes
+                .unwrap_or_default()
+                .into_iter()
+                .map(AnalysisBoundingBoxResponse::from)
+                .collect(),
             last_error: state.last_error,
             changed_at: state.changed_at,
             updated_at: Some(state.updated_at),
@@ -1325,9 +1342,9 @@ pub struct HostLiveAlertResponse {
     pub occurred_at: DateTime<Utc>,
     /// Safe reason text without biometric data.
     pub reason: String,
-    /// Person detections in the confirming sample.
+    /// Legacy person detections; zero for face-box-only realtime sampling.
     pub person_detections: u32,
-    /// Host-matched faces in the confirming sample.
+    /// Detected face boxes in the confirming sample.
     pub matched_faces: u32,
     /// When a webhook delivery succeeded.
     pub notified_at: Option<DateTime<Utc>>,

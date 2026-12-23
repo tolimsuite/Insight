@@ -26,6 +26,8 @@ import type { CurrentMonitoringResponse } from '../models';
 // @ts-ignore
 import type { LiveSessionListResponse } from '../models';
 // @ts-ignore
+import type { LiveStreamResponse } from '../models';
+// @ts-ignore
 import type { ProblemDetails } from '../models';
 // @ts-ignore
 import type { SnapshotListResponse } from '../models';
@@ -45,6 +47,42 @@ export const MonitoringApiAxiosParamCreator = function (configuration?: Configur
             // verify required parameter 'id' is not null or undefined
             assertParamExists('getCurrentRoomStatus', 'id', id)
             const localVarPath = `/apis/insight.tolim.cn/v1/rooms/{id}/live-status`
+                .replace('{id}', encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication sessionCookie required
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Resolve a temporary playback URL for the room\'s current live stream.
+         * @param {string} id Room identifier
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getRoomLiveStream: async (id: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('getRoomLiveStream', 'id', id)
+            const localVarPath = `/apis/insight.tolim.cn/v1/rooms/{id}/live-stream`
                 .replace('{id}', encodeURIComponent(String(id)));
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -222,6 +260,19 @@ export const MonitoringApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Resolve a temporary playback URL for the room\'s current live stream.
+         * @param {string} id Room identifier
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getRoomLiveStream(id: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LiveStreamResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getRoomLiveStream(id, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MonitoringApi.getRoomLiveStream']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary List live sessions recorded for a room, newest first.
          * @param {string} id Room identifier
          * @param {number} [page] One-based page number.
@@ -284,6 +335,16 @@ export const MonitoringApiFactory = function (configuration?: Configuration, bas
         },
         /**
          *
+         * @summary Resolve a temporary playback URL for the room\'s current live stream.
+         * @param {MonitoringApiGetRoomLiveStreamRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getRoomLiveStream(requestParameters: MonitoringApiGetRoomLiveStreamRequest, options?: RawAxiosRequestConfig): AxiosPromise<LiveStreamResponse> {
+            return localVarFp.getRoomLiveStream(requestParameters.id, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary List live sessions recorded for a room, newest first.
          * @param {MonitoringApiListRoomLiveSessionsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -319,6 +380,16 @@ export const MonitoringApiFactory = function (configuration?: Configuration, bas
  * Request parameters for getCurrentRoomStatus operation in MonitoringApi.
  */
 export interface MonitoringApiGetCurrentRoomStatusRequest {
+    /**
+     * Room identifier
+     */
+    readonly id: string
+}
+
+/**
+ * Request parameters for getRoomLiveStream operation in MonitoringApi.
+ */
+export interface MonitoringApiGetRoomLiveStreamRequest {
     /**
      * Room identifier
      */
@@ -388,6 +459,17 @@ export class MonitoringApi extends BaseAPI {
      */
     public getCurrentRoomStatus(requestParameters: MonitoringApiGetCurrentRoomStatusRequest, options?: RawAxiosRequestConfig) {
         return MonitoringApiFp(this.configuration).getCurrentRoomStatus(requestParameters.id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Resolve a temporary playback URL for the room\'s current live stream.
+     * @param {MonitoringApiGetRoomLiveStreamRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getRoomLiveStream(requestParameters: MonitoringApiGetRoomLiveStreamRequest, options?: RawAxiosRequestConfig) {
+        return MonitoringApiFp(this.configuration).getRoomLiveStream(requestParameters.id, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

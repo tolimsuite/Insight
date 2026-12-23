@@ -22,6 +22,7 @@ insight-shared.workspace = true
 lapin.workspace = true
 md-5.workspace = true
 opendal.workspace = true
+opencv.workspace = true
 ort.workspace = true
 redis.workspace = true
 reqwest.workspace = true

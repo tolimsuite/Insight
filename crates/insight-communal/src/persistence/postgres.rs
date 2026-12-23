@@ -1448,6 +1448,7 @@ struct HostLiveStateRow {
     last_sample_at: Option<DateTime<Utc>>,
     last_person_detections: Option<i32>,
     last_matched_faces: Option<i32>,
+    last_face_boxes: Option<sqlx::types::Json<Vec<NormalizedBox>>>,
     last_error: Option<String>,
     changed_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
@@ -1496,6 +1497,7 @@ fn host_live_state_from_row(row: HostLiveStateRow) -> Result<HostLiveState, Repo
             "last person detections",
         )?,
         last_matched_faces: optional_non_negative(row.last_matched_faces, "last matched faces")?,
+        last_face_boxes: row.last_face_boxes.map(|boxes| boxes.0),
         last_error: row.last_error,
         changed_at: row.changed_at,
         updated_at: row.updated_at,
@@ -1532,7 +1534,7 @@ fn host_live_alert_from_row(row: HostLiveAlertRow) -> Result<HostLiveAlert, Repo
 impl HostLiveRepository for PostgresAnalyticsRepository {
     async fn load_state(&self, room_id: Uuid) -> Result<Option<HostLiveState>, RepositoryError> {
         let row = sqlx::query_as::<_, HostLiveStateRow>(
-            "SELECT room_id, live_session_id, state, consecutive_present, consecutive_absent, last_sample_at, last_person_detections, last_matched_faces, last_error, changed_at, updated_at FROM insight_host_live_state WHERE room_id = $1",
+            "SELECT room_id, live_session_id, state, consecutive_present, consecutive_absent, last_sample_at, last_person_detections, last_matched_faces, last_face_boxes, last_error, changed_at, updated_at FROM insight_host_live_state WHERE room_id = $1",
         )
         .bind(room_id)
         .fetch_optional(&self.pool)
@@ -1543,7 +1545,7 @@ impl HostLiveRepository for PostgresAnalyticsRepository {
 
     async fn save_state(&self, state: &HostLiveState) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO insight_host_live_state (room_id, live_session_id, state, consecutive_present, consecutive_absent, last_sample_at, last_person_detections, last_matched_faces, last_error, changed_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (room_id) DO UPDATE SET live_session_id = EXCLUDED.live_session_id, state = EXCLUDED.state, consecutive_present = EXCLUDED.consecutive_present, consecutive_absent = EXCLUDED.consecutive_absent, last_sample_at = EXCLUDED.last_sample_at, last_person_detections = EXCLUDED.last_person_detections, last_matched_faces = EXCLUDED.last_matched_faces, last_error = EXCLUDED.last_error, changed_at = EXCLUDED.changed_at, updated_at = EXCLUDED.updated_at",
+            "INSERT INTO insight_host_live_state (room_id, live_session_id, state, consecutive_present, consecutive_absent, last_sample_at, last_person_detections, last_matched_faces, last_face_boxes, last_error, changed_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT (room_id) DO UPDATE SET live_session_id = EXCLUDED.live_session_id, state = EXCLUDED.state, consecutive_present = EXCLUDED.consecutive_present, consecutive_absent = EXCLUDED.consecutive_absent, last_sample_at = EXCLUDED.last_sample_at, last_person_detections = EXCLUDED.last_person_detections, last_matched_faces = EXCLUDED.last_matched_faces, last_face_boxes = EXCLUDED.last_face_boxes, last_error = EXCLUDED.last_error, changed_at = EXCLUDED.changed_at, updated_at = EXCLUDED.updated_at",
         )
         .bind(state.room_id)
         .bind(state.live_session_id)
@@ -1553,6 +1555,12 @@ impl HostLiveRepository for PostgresAnalyticsRepository {
         .bind(state.last_sample_at)
         .bind(state.last_person_detections.map(|value| count_to_i32(value, "person detections")).transpose()?)
         .bind(state.last_matched_faces.map(|value| count_to_i32(value, "matched faces")).transpose()?)
+        .bind(
+            state
+                .last_face_boxes
+                .as_ref()
+                .map(|boxes| sqlx::types::Json(boxes.clone())),
+        )
         .bind(&state.last_error)
         .bind(state.changed_at)
         .bind(state.updated_at)

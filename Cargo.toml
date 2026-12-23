@@ -40,6 +40,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 lapin = "4.13.0"
 md-5 = "0.11.0"
 ort = "=2.0.0-rc.15"
+opencv = { version = "0.102.0", default-features = false, features = ["clang-runtime", "objdetect"] }
 openidconnect = "4.1.0"
 openapi-spec-validator-rs = "0.2.4"
 opendal = { version = "0.60.0", default-features = false, features = ["services-fs", "services-oss", "services-cos", "services-s3", "reqsign-rustcrypto", "http-transport-reqwest", "executors-tokio", "auto-register-services"] }
@@ -49,7 +50,7 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "chrono", "uuid"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "chrono", "uuid", "json"] }
 thiserror = "2.0.21"
 tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "test-util", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }

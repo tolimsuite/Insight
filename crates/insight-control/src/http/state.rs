@@ -5,6 +5,7 @@ use std::sync::Arc;
 use insight_application::alerts::HostLiveQueryService;
 use insight_application::analytics::VideoAnalysisService;
 use insight_application::danmaku::DanmakuHub;
+use insight_application::live_stream::LiveStreamService;
 use insight_application::operations::EventOperationsService;
 use insight_application::query::{
     DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
@@ -22,6 +23,8 @@ pub struct AppState {
     pub monitoring: Arc<MonitoringQueryService>,
     /// Recording history, playback, and retry use cases.
     pub recording: Arc<RecordingQueryService>,
+    /// Current live-stream playback URL lookup.
+    pub live_stream: Arc<LiveStreamService>,
     /// Stored danmaku history queries.
     pub danmaku_queries: Arc<DanmakuQueryService>,
     /// BrainID OIDC state.

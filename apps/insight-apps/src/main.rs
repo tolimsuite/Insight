@@ -14,6 +14,7 @@ use insight_application::analytics::{
 };
 use insight_application::coordination::LeaderLease;
 use insight_application::danmaku::{DanmakuHub, DanmakuService};
+use insight_application::live_stream::LiveStreamService;
 use insight_application::monitoring::MonitoringService;
 use insight_application::operations::{DeadLetterOperations, EventOperationsService};
 use insight_application::query::{
@@ -22,7 +23,9 @@ use insight_application::query::{
 use insight_application::recording::RecordingService;
 use insight_application::retention::{RecordingRetentionRepository, RetentionService};
 use insight_application::targets::RoomService;
-use insight_communal::analytics::{FfmpegFrameExtractor, FfmpegLiveFrameSampler, OrtVisionEngine};
+use insight_communal::analytics::{
+    FfmpegFrameExtractor, FfmpegLiveFrameSampler, OpenCvFaceDetector, OrtVisionEngine,
+};
 use insight_communal::cache::RedisLeaderLease;
 use insight_communal::messaging::RabbitMqBroker;
 use insight_communal::notify::WebhookNotifier;
@@ -100,6 +103,10 @@ async fn main() -> anyhow::Result<()> {
     let danmaku_base_url = douyin_base_url.clone();
     let probe: Arc<dyn LiveStatusProbe> = douyin_probe.clone();
     let stream_provider: Arc<dyn LiveStreamProvider> = douyin_probe;
+    let live_stream = Arc::new(LiveStreamService::new(
+        rooms.clone(),
+        stream_provider.clone(),
+    ));
     let danmaku_source = Arc::new(DouyinDanmakuSource::new(
         danmaku_http,
         danmaku_base_url,
@@ -146,24 +153,17 @@ async fn main() -> anyhow::Result<()> {
     ));
     let retention_scan_interval =
         Duration::from_secs(settings.recording.retention_scan_interval_secs);
-    let mut realtime_vision: Option<Arc<dyn VisionEngine>> = None;
-    let mut realtime_host_faces: Option<Arc<dyn HostFaceRepository>> = None;
-    let mut realtime_repository: Option<Arc<dyn HostLiveRepository>> = None;
+    let analytics_store = Arc::new(PostgresAnalyticsRepository::new(pool.clone()));
     let analytics = if settings.analytics.enabled {
         let analytics_spool = absolute_directory(&settings.analytics.spool_dir)
             .context("prepare analytics spool directory")?;
-        let analytics_store = Arc::new(PostgresAnalyticsRepository::new(pool.clone()));
         let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
         let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store.clone();
-        let host_live_repository: Arc<dyn HostLiveRepository> = analytics_store;
         let frames = Arc::new(FfmpegFrameExtractor::new(analytics_spool));
         let vision: Arc<dyn VisionEngine> = Arc::new(
             OrtVisionEngine::from_settings(&settings.analytics)
                 .map_err(|error| anyhow::anyhow!("initialize video analytics models: {error}"))?,
         );
-        realtime_vision = Some(vision.clone());
-        realtime_host_faces = Some(host_face_repository.clone());
-        realtime_repository = Some(host_live_repository);
         let options = VideoAnalysisOptions {
             frame_interval_secs: settings.analytics.frame_interval_secs,
             max_frames_per_segment: settings.analytics.max_frames_per_segment,
@@ -184,19 +184,19 @@ async fn main() -> anyhow::Result<()> {
         None
     };
     let host_live_queries = if settings.realtime.enabled {
+        let repository: Arc<dyn HostLiveRepository> = analytics_store.clone();
         Some(Arc::new(HostLiveQueryService::new(
             rooms.clone(),
-            realtime_repository
-                .clone()
-                .context("initialize host-live query repository")?,
+            repository,
         )))
     } else {
         None
     };
     let host_live = if settings.realtime.enabled {
-        let repository = realtime_repository.context("initialize host-live repository")?;
-        let vision = realtime_vision.context("initialize host-live vision engine")?;
-        let host_faces = realtime_host_faces.context("initialize host-live face repository")?;
+        let repository: Arc<dyn HostLiveRepository> = analytics_store.clone();
+        let detector = Arc::new(OpenCvFaceDetector::new().map_err(|error| {
+            anyhow::anyhow!("initialize realtime OpenCV face-box detector: {error}")
+        })?);
         let notifier: Option<Arc<dyn AlertNotifier>> =
             if settings.realtime.webhook_url.trim().is_empty() {
                 None
@@ -215,14 +215,12 @@ async fn main() -> anyhow::Result<()> {
             present_confirmations: settings.realtime.present_confirmations,
             absent_confirmations: settings.realtime.absent_confirmations,
             notification_max_attempts: settings.realtime.notification_max_attempts,
-            face_similarity_threshold: settings.analytics.face_similarity_threshold,
         };
-        tracing::info!("real-time host-live detection is enabled");
+        tracing::info!("real-time face-box presence detection is enabled");
         Some(Arc::new(HostLiveService::new(
             stream_provider.clone(),
             frames,
-            vision,
-            host_faces,
+            detector,
             repository,
             notifier,
             rules,
@@ -286,6 +284,7 @@ async fn main() -> anyhow::Result<()> {
         rooms: rooms.clone(),
         monitoring: monitoring_queries,
         recording: recording_queries.clone(),
+        live_stream,
         danmaku_queries,
         auth,
         danmaku_hub,

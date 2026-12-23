@@ -47,7 +47,7 @@ impl DetectionKind {
 }
 
 /// Bounding box normalized to the source frame's width and height.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NormalizedBox {
     /// Left edge in the range 0..=1.
     pub x1: f32,

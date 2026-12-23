@@ -35,7 +35,7 @@ export interface HostLiveAlertResponse {
      */
     'liveSessionId': string;
     /**
-     * Host-matched faces in the confirming sample.
+     * Detected face boxes in the confirming sample.
      */
     'matchedFaces': number;
     /**
@@ -55,7 +55,7 @@ export interface HostLiveAlertResponse {
      */
     'occurredAt': string;
     /**
-     * Person detections in the confirming sample.
+     * Legacy person detections; zero for face-box-only realtime sampling.
      */
     'personDetections': number;
     /**

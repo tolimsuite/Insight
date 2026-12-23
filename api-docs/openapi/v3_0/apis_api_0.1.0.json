@@ -2442,6 +2442,114 @@
         ]
       }
     },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/live-stream": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Resolve a temporary playback URL for the room's current live stream.",
+        "operationId": "get_room_live_stream",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A temporary live stream URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveStreamResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The room is not live or has no playable stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The platform stream URL lookup failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
     "/apis/insight.tolim.cn/v1/rooms/{id}/recording-runs": {
       "get": {
         "tags": [
@@ -4014,7 +4122,7 @@
           "matchedFaces": {
             "type": "integer",
             "format": "int32",
-            "description": "Host-matched faces in the confirming sample.",
+            "description": "Detected face boxes in the confirming sample.",
             "minimum": 0
           },
           "nextNotificationAt": {
@@ -4043,7 +4151,7 @@
           "personDetections": {
             "type": "integer",
             "format": "int32",
-            "description": "Person detections in the confirming sample.",
+            "description": "Legacy person detections; zero for face-box-only realtime sampling.",
             "minimum": 0
           },
           "reason": {
@@ -4063,7 +4171,8 @@
         "required": [
           "roomId",
           "consecutivePresent",
-          "consecutiveAbsent"
+          "consecutiveAbsent",
+          "faceBoxes"
         ],
         "properties": {
           "changedAt": {
@@ -4075,14 +4184,21 @@
           "consecutiveAbsent": {
             "type": "integer",
             "format": "int32",
-            "description": "Consecutive successful samples without a host-face match.",
+            "description": "Consecutive successful samples without a detected face box.",
             "minimum": 0
           },
           "consecutivePresent": {
             "type": "integer",
             "format": "int32",
-            "description": "Consecutive successful samples with a host-face match.",
+            "description": "Consecutive successful samples with at least one detected face box.",
             "minimum": 0
+          },
+          "faceBoxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalysisBoundingBoxResponse"
+            },
+            "description": "Normalized face boxes from the most recent completed sample, for the live overlay."
           },
           "lastError": {
             "type": "string",
@@ -4092,14 +4208,14 @@
           "lastMatchedFaces": {
             "type": "integer",
             "format": "int32",
-            "description": "Host-matched faces in the most recent sample.",
+            "description": "Detected face boxes in the most recent sample.",
             "minimum": 0,
             "nullable": true
           },
           "lastPersonDetections": {
             "type": "integer",
             "format": "int32",
-            "description": "Person detections in the most recent sample.",
+            "description": "Legacy person detections; not populated by face-box-only realtime sampling.",
             "minimum": 0,
             "nullable": true
           },
@@ -4300,6 +4416,19 @@
             "type": "string",
             "format": "date-time",
             "description": "When the session was first observed live."
+          }
+        }
+      },
+      "LiveStreamResponse": {
+        "type": "object",
+        "description": "A temporary browser-playable URL for the room's current live stream.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Short-lived FLV media URL resolved from the platform's live room data."
           }
         }
       },

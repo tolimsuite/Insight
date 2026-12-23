@@ -662,7 +662,7 @@ impl Settings {
         if self.analytics.enabled {
             validate_analytics_settings(&self.analytics)?;
         }
-        validate_realtime_settings(&self.realtime, self.analytics.enabled)?;
+        validate_realtime_settings(&self.realtime)?;
         validate_storage_settings(&self.storage)?;
         validate_redis_settings(&self.redis)?;
         validate_messaging_settings(&self.messaging)?;
@@ -671,18 +671,12 @@ impl Settings {
     }
 }
 
-fn validate_realtime_settings(
-    settings: &RealtimeSettings,
-    analytics_enabled: bool,
-) -> Result<(), SettingsError> {
+fn validate_realtime_settings(settings: &RealtimeSettings) -> Result<(), SettingsError> {
     if !settings.enabled {
         return Ok(());
     }
-    if !analytics_enabled {
-        return Err(SettingsError::Invalid(
-            "realtime.enabled requires analytics.enabled".to_string(),
-        ));
-    }
+    // Realtime host presence uses the bundled OpenCV YuNet model and needs no user-supplied
+    // model artifacts, hashes, or analytics enablement.
     if !(1..=3_600).contains(&settings.sample_interval_secs) {
         return Err(SettingsError::Invalid(
             "realtime.sample_interval_secs must be between 1 and 3600".to_string(),
@@ -860,21 +854,26 @@ fn validate_analytics_settings(settings: &AnalyticsSettings) -> Result<(), Setti
             &settings.face_embedding_model,
         ),
     ] {
-        if model.name.trim().is_empty() || model.version.trim().is_empty() {
-            return Err(SettingsError::Invalid(format!(
-                "{prefix}.name and {prefix}.version must be configured"
-            )));
-        }
-        if model.path.as_os_str().is_empty() {
-            return Err(SettingsError::Invalid(format!(
-                "{prefix}.path must be configured"
-            )));
-        }
-        if model.sha256.len() != 64 || !model.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(SettingsError::Invalid(format!(
-                "{prefix}.sha256 must be a 64-character hex digest"
-            )));
-        }
+        validate_model_settings(prefix, model)?;
+    }
+    Ok(())
+}
+
+fn validate_model_settings(prefix: &str, model: &ModelSettings) -> Result<(), SettingsError> {
+    if model.name.trim().is_empty() || model.version.trim().is_empty() {
+        return Err(SettingsError::Invalid(format!(
+            "{prefix}.name and {prefix}.version must be configured"
+        )));
+    }
+    if model.path.as_os_str().is_empty() {
+        return Err(SettingsError::Invalid(format!(
+            "{prefix}.path must be configured"
+        )));
+    }
+    if model.sha256.len() != 64 || !model.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(SettingsError::Invalid(format!(
+            "{prefix}.sha256 must be a 64-character hex digest"
+        )));
     }
     Ok(())
 }
@@ -945,25 +944,29 @@ mod tests {
     }
 
     #[test]
-    fn realtime_validation_requires_analytics_and_limits_confirmation_settings() {
+    fn realtime_validation_needs_no_model_config_and_limits_confirmation_settings() {
         let mut settings = RealtimeSettings::default();
-        assert!(validate_realtime_settings(&settings, false).is_ok());
+        assert!(validate_realtime_settings(&settings).is_ok());
         settings.enabled = true;
-        assert!(validate_realtime_settings(&settings, false).is_err());
-        assert!(validate_realtime_settings(&settings, true).is_ok());
+        // Realtime presence uses bundled OpenCV YuNet detection and must not require any
+        // analytics model config, hash, or analytics.enabled.
+        let analytics = AnalyticsSettings::default();
+        assert!(!analytics.enabled);
+        assert!(analytics.face_model.path.as_os_str().is_empty());
+        assert!(validate_realtime_settings(&settings).is_ok());
         settings.sample_interval_secs = 0;
-        assert!(validate_realtime_settings(&settings, true).is_err());
+        assert!(validate_realtime_settings(&settings).is_err());
         settings.sample_interval_secs = 5;
         settings.present_confirmations = 0;
-        assert!(validate_realtime_settings(&settings, true).is_err());
+        assert!(validate_realtime_settings(&settings).is_err());
         settings.present_confirmations = 2;
         settings.notification_max_attempts = 21;
-        assert!(validate_realtime_settings(&settings, true).is_err());
+        assert!(validate_realtime_settings(&settings).is_err());
         settings.notification_max_attempts = 6;
         settings.webhook_url = "ftp://example.invalid/hook".to_string();
-        assert!(validate_realtime_settings(&settings, true).is_err());
+        assert!(validate_realtime_settings(&settings).is_err());
         settings.webhook_url = "https://example.invalid/hook?token=webhook-secret".to_string();
-        assert!(validate_realtime_settings(&settings, true).is_ok());
+        assert!(validate_realtime_settings(&settings).is_ok());
         let debug = format!("{settings:?}");
         assert!(!debug.contains("webhook-secret"));
         assert!(debug.contains("<redacted>"));

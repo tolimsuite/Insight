@@ -3,7 +3,7 @@
 use axum::Router;
 use axum::middleware;
 use insight_shared::config::{SameSiteSetting, SessionSettings};
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{DefaultOnFailure, OnFailure, TraceLayer};
 use tower_sessions::cookie::SameSite;
 use tower_sessions::cookie::time::Duration;
 use tower_sessions::{Expiry, SessionManagerLayer, SessionStore};
@@ -19,19 +19,20 @@ use crate::http::handlers::{
     __path_enroll_host_face, __path_get_analysis_run, __path_get_analysis_summary,
     __path_get_current_room_status, __path_get_host_face_profile, __path_get_host_live_status,
     __path_get_inbox_operations, __path_get_outbox_operations,
-    __path_get_recording_segment_content, __path_get_room, __path_health,
-    __path_list_analysis_runs, __path_list_dead_letters, __path_list_host_live_alerts,
-    __path_list_recording_run_segments, __path_list_room_danmaku_messages,
-    __path_list_room_live_sessions, __path_list_room_recording_runs, __path_list_room_snapshots,
-    __path_list_rooms, __path_logout, __path_replay_dead_letters, __path_retry_recording_segment,
-    __path_start_login, __path_update_room, analyze_recording_segment, backfill_room_analysis,
-    complete_login, create_room, current_user, delete_host_face, delete_room, enroll_host_face,
-    get_analysis_run, get_analysis_summary, get_current_room_status, get_host_face_profile,
-    get_host_live_status, get_inbox_operations, get_outbox_operations,
-    get_recording_segment_content, get_room, health, list_analysis_runs, list_dead_letters,
-    list_host_live_alerts, list_recording_run_segments, list_room_danmaku_messages,
-    list_room_live_sessions, list_room_recording_runs, list_room_snapshots, list_rooms, logout,
-    replay_dead_letters, retry_recording_segment, route_not_found, start_login, update_room,
+    __path_get_recording_segment_content, __path_get_room, __path_get_room_live_stream,
+    __path_health, __path_list_analysis_runs, __path_list_dead_letters,
+    __path_list_host_live_alerts, __path_list_recording_run_segments,
+    __path_list_room_danmaku_messages, __path_list_room_live_sessions,
+    __path_list_room_recording_runs, __path_list_room_snapshots, __path_list_rooms, __path_logout,
+    __path_replay_dead_letters, __path_retry_recording_segment, __path_start_login,
+    __path_update_room, analyze_recording_segment, backfill_room_analysis, complete_login,
+    create_room, current_user, delete_host_face, delete_room, enroll_host_face, get_analysis_run,
+    get_analysis_summary, get_current_room_status, get_host_face_profile, get_host_live_status,
+    get_inbox_operations, get_outbox_operations, get_recording_segment_content, get_room,
+    get_room_live_stream, health, list_analysis_runs, list_dead_letters, list_host_live_alerts,
+    list_recording_run_segments, list_room_danmaku_messages, list_room_live_sessions,
+    list_room_recording_runs, list_room_snapshots, list_rooms, logout, replay_dead_letters,
+    retry_recording_segment, route_not_found, start_login, update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
@@ -43,10 +44,27 @@ pub const API_PREFIX: &str = "/apis/insight.tolim.cn/v1";
 /// Build the HTTP application router.
 pub fn router(state: AppState) -> Router {
     let (router, _) = configured_routes().split_for_parts();
+    let default_on_failure = DefaultOnFailure::default();
     router
         .with_state(state)
         .fallback(route_not_found)
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().on_failure(
+            move |classification: tower_http::classify::ServerErrorsFailureClass,
+                  latency: std::time::Duration,
+                  span: &tracing::Span| {
+                if matches!(
+                    classification,
+                    tower_http::classify::ServerErrorsFailureClass::StatusCode(
+                        axum::http::StatusCode::SERVICE_UNAVAILABLE
+                    )
+                ) {
+                    return;
+                }
+                default_on_failure
+                    .clone()
+                    .on_failure(classification, latency, span);
+            },
+        ))
         .layer(middleware::from_fn(attach_request_context))
 }
 
@@ -82,6 +100,7 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(update_room))
         .routes(routes!(delete_room))
         .routes(routes!(get_current_room_status))
+        .routes(routes!(get_room_live_stream))
         .routes(routes!(list_room_snapshots))
         .routes(routes!(list_room_live_sessions))
         .routes(routes!(stream_danmaku))
@@ -151,6 +170,7 @@ mod tests {
         VideoAnalysisService, VisionEngine, VisionModels,
     };
     use insight_application::danmaku::DanmakuHub;
+    use insight_application::live_stream::LiveStreamService;
     use insight_application::operations::{
         DeadLetterOperations, DeadLetterView, EventOperationsError, EventOperationsRepository,
         EventOperationsService, InboxRecord, InboxStats, OutboxRecord, OutboxStats, ReplayReport,
@@ -170,9 +190,9 @@ mod tests {
     use insight_domain::danmaku::DanmakuMessage;
     use insight_domain::ports::{
         AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
-        MonitoringReadRepository, MonitoringRepository, RecordingReadRepository,
-        RecordingRepository, RecordingStorage, RecordingStorageError, RepositoryError,
-        RoomRepository,
+        LiveStatusProbeError, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
+        RecordingReadRepository, RecordingRepository, RecordingStorage, RecordingStorageError,
+        RepositoryError, RoomRepository,
     };
     use insight_domain::recording::{
         RecordingRun, RecordingRunStatus, RecordingSegment, RecordingSegmentStatus,
@@ -953,6 +973,28 @@ mod tests {
         danmaku: Arc<FakeDanmakuRepository>,
         spool_root: PathBuf,
         analytics: Option<Arc<FakeAnalyticsRepository>>,
+        live_stream: Arc<FakeLiveStreamProvider>,
+    }
+
+    #[derive(Default)]
+    struct FakeLiveStreamProvider {
+        url: Mutex<Option<String>>,
+    }
+
+    impl FakeLiveStreamProvider {
+        fn set_url(&self, url: Option<&str>) {
+            *self.url.lock().unwrap() = url.map(str::to_owned);
+        }
+    }
+
+    #[async_trait]
+    impl LiveStreamProvider for FakeLiveStreamProvider {
+        async fn resolve_stream_url(
+            &self,
+            _room: &MonitorRoom,
+        ) -> Result<Option<String>, LiveStatusProbeError> {
+            Ok(self.url.lock().unwrap().clone())
+        }
     }
 
     async fn set_session_identity(session: &Session, user_type: UserType) {
@@ -1055,10 +1097,16 @@ mod tests {
         };
         let host_live = host_live_repository
             .map(|repository| Arc::new(HostLiveQueryService::new(rooms.clone(), repository)));
+        let live_stream_provider = Arc::new(FakeLiveStreamProvider::default());
+        let live_stream = Arc::new(LiveStreamService::new(
+            rooms.clone(),
+            live_stream_provider.clone(),
+        ));
         let state = AppState {
             rooms,
             monitoring,
             recording,
+            live_stream,
             danmaku_queries,
             auth: Arc::new(AuthState::test_state()),
             danmaku_hub: danmaku_hub.clone(),
@@ -1085,6 +1133,7 @@ mod tests {
                 danmaku: danmaku_store,
                 spool_root,
                 analytics: analytics_store,
+                live_stream: live_stream_provider,
             },
         )
     }
@@ -2546,6 +2595,7 @@ mod tests {
         let body = response_json(response).await;
         assert_eq!(body["roomId"], room_id.to_string());
         assert_eq!(body["state"], Value::Null);
+        assert_eq!(body["faceBoxes"], Value::Array(Vec::new()));
 
         let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
         let session_id = Uuid::now_v7();
@@ -2558,6 +2608,12 @@ mod tests {
             last_sample_at: Some(now),
             last_person_detections: Some(2),
             last_matched_faces: Some(1),
+            last_face_boxes: Some(vec![NormalizedBox {
+                x1: 0.1,
+                y1: 0.2,
+                x2: 0.4,
+                y2: 0.6,
+            }]),
             last_error: None,
             changed_at: Some(now - chrono::Duration::seconds(10)),
             updated_at: now,
@@ -2568,7 +2624,7 @@ mod tests {
             session_id,
             HostLiveAlertKind::HostLiveStarted,
             now - chrono::Duration::seconds(30),
-            "host face confirmed".to_string(),
+            "face box detected".to_string(),
             2,
             1,
             Some(now - chrono::Duration::seconds(30)),
@@ -2581,7 +2637,7 @@ mod tests {
             session_id,
             HostLiveAlertKind::HostLiveEnded,
             now,
-            "host face absent".to_string(),
+            "no face box detected".to_string(),
             1,
             0,
             Some(now),
@@ -2599,6 +2655,9 @@ mod tests {
         assert_eq!(body["liveSessionId"], session_id.to_string());
         assert_eq!(body["consecutivePresent"], 2);
         assert_eq!(body["lastMatchedFaces"], 1);
+        assert_eq!(body["faceBoxes"].as_array().unwrap().len(), 1);
+        assert!((body["faceBoxes"][0]["x1"].as_f64().unwrap() - 0.1).abs() < 1e-6);
+        assert!((body["faceBoxes"][0]["y2"].as_f64().unwrap() - 0.6).abs() < 1e-6);
         assert_eq!(body["lastError"], Value::Null);
 
         let alerts_uri = format!("{API_PREFIX}/rooms/{id}/host-live-alerts?page=1&size=1");
@@ -2631,6 +2690,53 @@ mod tests {
             response_json(unavailable).await["code"],
             "HOST_LIVE_DISABLED"
         );
+    }
+
+    #[tokio::test]
+    async fn live_stream_route_requires_admin_and_returns_no_store_playback_url() {
+        let (app, handles) = test_app_with_services();
+        let nil_uri = format!("{API_PREFIX}/rooms/{}/live-stream", Uuid::nil());
+        let anonymous = send(
+            &app,
+            Request::builder()
+                .uri(&nil_uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let user_cookie = login_cookie(&app, "user").await;
+        let forbidden = send(
+            &app,
+            room_request(Method::GET, &nil_uri, &user_cookie, None),
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let cookie = login_cookie(&app, "admin").await;
+        let missing = send(&app, room_request(Method::GET, &nil_uri, &cookie, None)).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(missing).await["code"], "ROOM_NOT_FOUND");
+
+        let (id, _) = create_test_room(&app, &cookie, "live-stream-http1").await;
+        let uri = format!("{API_PREFIX}/rooms/{id}/live-stream");
+        let offline = send(&app, room_request(Method::GET, &uri, &cookie, None)).await;
+        assert_eq!(offline.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(offline).await["code"],
+            "LIVE_STREAM_UNAVAILABLE"
+        );
+
+        let url = "https://media.example.invalid/live.flv";
+        handles.live_stream.set_url(Some(url));
+        let response = send(&app, room_request(Method::GET, &uri, &cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(response_json(response).await["url"], url);
     }
 
     struct FakeEventOperationsRepository {

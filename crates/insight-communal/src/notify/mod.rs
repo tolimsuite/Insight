@@ -122,7 +122,7 @@ mod tests {
             Uuid::now_v7(),
             HostLiveAlertKind::HostLiveStarted,
             chrono::Utc::now(),
-            "host face confirmed".to_string(),
+            "face box detected".to_string(),
             2,
             1,
             None,

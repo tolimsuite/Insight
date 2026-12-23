@@ -13,6 +13,9 @@
  */
 
 
+// May contain unused imports in some cases
+// @ts-ignore
+import type { AnalysisBoundingBoxResponse } from './analysis-bounding-box-response';
 
 /**
  * Current real-time host-live state for one room (flattened for nullable state).
@@ -23,23 +26,27 @@ export interface HostLiveStatusResponse {
      */
     'changedAt'?: string | null;
     /**
-     * Consecutive successful samples without a host-face match.
+     * Consecutive successful samples without a detected face box.
      */
     'consecutiveAbsent': number;
     /**
-     * Consecutive successful samples with a host-face match.
+     * Consecutive successful samples with at least one detected face box.
      */
     'consecutivePresent': number;
+    /**
+     * Normalized face boxes from the most recent completed sample, for the live overlay.
+     */
+    'faceBoxes': Array<AnalysisBoundingBoxResponse>;
     /**
      * Most recent sampling error, if any.
      */
     'lastError'?: string | null;
     /**
-     * Host-matched faces in the most recent sample.
+     * Detected face boxes in the most recent sample.
      */
     'lastMatchedFaces'?: number | null;
     /**
-     * Person detections in the most recent sample.
+     * Legacy person detections; not populated by face-box-only realtime sampling.
      */
     'lastPersonDetections'?: number | null;
     /**

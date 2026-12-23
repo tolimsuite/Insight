@@ -25,6 +25,7 @@ export * from './inbox-record-response';
 export * from './inbox-stats-response';
 export * from './live-session-list-response';
 export * from './live-session-response';
+export * from './live-stream-response';
 export * from './outbox-operations-response';
 export * from './outbox-record-response';
 export * from './outbox-stats-response';
