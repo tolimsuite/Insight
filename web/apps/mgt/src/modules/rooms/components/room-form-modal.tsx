@@ -26,6 +26,18 @@ const DEFAULT_VALUES: RoomFormValues = {
   pollIntervalSecs: 30
 };
 
+function douyinRoomIdFromUrl(value: string): string | undefined {
+  try {
+    const url = new URL(value.trim());
+    if (url.hostname !== 'live.douyin.com' && url.hostname !== 'www.live.douyin.com') {
+      return undefined;
+    }
+    return url.pathname.match(/^\/(\d+)\/?$/)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 export function RoomFormModal({ open, room, onCancel, onSubmit }: RoomFormModalProps): ReactElement {
   const [form] = Form.useForm<RoomFormValues>();
   const [submitting, setSubmitting] = useState(false);
@@ -80,6 +92,15 @@ export function RoomFormModal({ open, room, onCancel, onSubmit }: RoomFormModalP
         form={form}
         layout="vertical"
         disabled={submitting}
+        onValuesChange={(changed: Partial<RoomFormValues>) => {
+          if (room || typeof changed.roomUrl !== 'string') {
+            return;
+          }
+          const parsed = douyinRoomIdFromUrl(changed.roomUrl);
+          if (parsed) {
+            form.setFieldValue('platformRoomId', parsed);
+          }
+        }}
         onFinish={async (values) => {
           setSubmitting(true);
           try {
@@ -101,6 +122,7 @@ export function RoomFormModal({ open, room, onCancel, onSubmit }: RoomFormModalP
                 { required: true, whitespace: true, message: '请输入平台房间编号' },
                 { max: 128, message: '平台房间编号不能超过 128 个字符' }
               ]}
+              extra="填直播间链接后会自动带入抖音房间号"
             >
               <Input placeholder="例如 123456789" maxLength={128} />
             </Form.Item>
@@ -118,6 +140,13 @@ export function RoomFormModal({ open, room, onCancel, onSubmit }: RoomFormModalP
               validator: async (_, value: unknown) => {
                 if (typeof value === 'string' && value.trim() && !/^https?:\/\//i.test(value.trim())) {
                   throw new Error('请输入以 http:// 或 https:// 开头的完整链接');
+                }
+                if (room || typeof value !== 'string') {
+                  return;
+                }
+                const parsed = douyinRoomIdFromUrl(value);
+                if (parsed && parsed !== form.getFieldValue('platformRoomId')) {
+                  throw new Error('平台房间编号需与直播间链接中的抖音房间号一致');
                 }
               }
             }
