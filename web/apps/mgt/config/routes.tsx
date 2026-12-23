@@ -1,0 +1,31 @@
+import React from 'react';
+import { ApartmentOutlined, DashboardOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import type { ReactNode } from 'react';
+
+export interface AppRoute {
+  path?: string;
+  component?: string;
+  redirect?: string;
+  name?: string;
+  icon?: ReactNode;
+  hideInMenu?: boolean;
+  routes?: AppRoute[];
+}
+
+const routes: AppRoute[] = [
+  { path: '/auth/callback/:audience', component: '@/modules/auth-callback' },
+  {
+    path: '/',
+    component: '@/layouts/basic-layout',
+    routes: [
+      { path: '/', redirect: '/dashboard' },
+      { path: '/dashboard', name: '运行总览', icon: <DashboardOutlined />, component: '@/modules/dashboard' },
+      { path: '/rooms', name: '直播间', icon: <VideoCameraOutlined />, component: '@/modules/rooms' },
+      { path: '/rooms/:id', hideInMenu: true, component: '@/modules/room-detail' },
+      { path: '/operations', name: '事件运维', icon: <ApartmentOutlined />, component: '@/modules/operations' }
+    ]
+  },
+  { path: '*', component: '@/modules/error/not-found' }
+];
+
+export default routes;

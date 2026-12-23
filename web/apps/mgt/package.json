@@ -1,0 +1,30 @@
+{
+  "name": "@insight/mgt",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "bun run --cwd ../.. build:api-client",
+    "dev": "PORT=4300 max dev",
+    "prebuild": "bun run --cwd ../.. build:api-client",
+    "build": "max build",
+    "postinstall": "max setup",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/pro-components": "^3.1.16-2",
+    "@insight/api-client": "workspace:*",
+    "@insight/site-authentication": "workspace:*",
+    "@insight/site-utils": "workspace:*",
+    "antd": "^6.7.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@umijs/max": "^4.7.46",
+    "typescript": "~7.1.2"
+  }
+}

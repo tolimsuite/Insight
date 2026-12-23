@@ -3,12 +3,19 @@
   "private": true,
   "type": "module",
   "workspaces": [
+    "apps/*",
+    "e2e",
     "packages/*"
   ],
   "scripts": {
     "openapi:generate": "bun run --filter @insight/api-client gen",
     "build:api-client": "bun run --filter @insight/api-client build",
     "typecheck": "bun run --workspaces --if-present typecheck",
-    "test": "bun run --workspaces --if-present test"
+    "test": "bun run --workspaces --if-present test",
+    "test:e2e": "bun run --filter @insight/e2e test:e2e",
+    "version:sync": "bun ./scripts/sync-version.mjs",
+    "version:check": "bun ./scripts/sync-version.mjs --check",
+    "check": "bash ./scripts/check.sh",
+    "build:apps": "bun run --filter @insight/mgt build && bun run --filter @insight/visual build"
   }
 }
