@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Polls enabled rooms on their individual intervals.
+#[derive(Clone)]
 pub struct MonitoringScheduler {
     rooms: Arc<RoomService>,
     monitoring: Arc<MonitoringService>,

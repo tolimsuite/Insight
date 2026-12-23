@@ -9,6 +9,8 @@ These rules apply to RabbitMQ producers and consumers.
   acknowledgements. Acknowledge after the handler succeeds.
 - Consumers must be idempotent: deliveries are at least once. Deduplicate by message id or a
   stable domain key.
+  An unexpired unfinished inbox claim must be deferred for a recheck, not acknowledged as an
+  already-completed duplicate; otherwise a redelivery after a consumer crash loses the work.
 - Retry with bounded backoff; after the retry limit send the message to a dead-letter
   exchange/queue. Do not retry forever or discard poison messages silently.
 

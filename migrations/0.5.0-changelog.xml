@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.3.xsd
+          http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/pro/liquibase-pro-4.3.xsd">
+    <changeSet id="0.5.0-reliable-delivery" author="Insight">
+        <createTable tableName="insight_outbox">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_outbox"/>
+            </column>
+            <column name="message_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="dedup_key" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="event_type" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="schema_version" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="payload" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="occurred_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="available_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_error" type="TEXT"/>
+            <column name="claimed_by" type="VARCHAR(128)"/>
+            <column name="claimed_until" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="published_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_outbox" columnNames="message_id" constraintName="uq_insight_outbox_message_id"/>
+        <addUniqueConstraint tableName="insight_outbox" columnNames="dedup_key" constraintName="uq_insight_outbox_dedup_key"/>
+        <sql>CREATE INDEX idx_insight_outbox_pending ON insight_outbox (available_at, created_at) WHERE published_at IS NULL;</sql>
+        <sql>ALTER TABLE insight_outbox ADD CONSTRAINT ck_insight_outbox_version CHECK (schema_version &gt;= 1);</sql>
+        <sql>ALTER TABLE insight_outbox ADD CONSTRAINT ck_insight_outbox_attempts CHECK (attempts &gt;= 0);</sql>
+
+        <createTable tableName="insight_consumer_inbox">
+            <column name="consumer_name" type="VARCHAR(128)">
+                <constraints nullable="false"/>
+            </column>
+            <column name="message_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="claimed_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </createTable>
+        <addPrimaryKey tableName="insight_consumer_inbox" columnNames="consumer_name, message_id" constraintName="pk_insight_consumer_inbox"/>
+        <createIndex tableName="insight_consumer_inbox" indexName="idx_insight_consumer_inbox_claimed_at">
+            <column name="claimed_at"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

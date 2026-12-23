@@ -4,6 +4,7 @@
 
 pub mod analytics;
 pub mod cache;
+pub mod messaging;
 pub mod notify;
 pub mod persistence;
 pub mod platform;

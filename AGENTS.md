@@ -78,7 +78,9 @@ These instructions apply to the entire repository.
   `/rooms/{id}/live-status`, `/rooms/{id}/snapshots` and `/rooms/{id}/live-sessions`.
 - Live sessions drive recording and danmaku collection. Recording runs FFmpeg as an external
   `tokio::process` child, writes segments to a local spool, uploads finalized segments through
-  OpenDAL filesystem storage and keeps run/segment metadata in PostgreSQL. The admin WebSocket
+  the configured OpenDAL provider (filesystem by default; OSS, COS, or S3-compatible Qiniu
+  Kodo) and keeps run/segment metadata in PostgreSQL. Provider, endpoint, region and credentials
+  come from `storage` settings; never log credentials. The admin WebSocket
   at `/rooms/{id}/danmaku` pushes validated messages as JSON. The Douyin adapter bootstraps an
   anonymous site cookie when no Cookie is configured and signs its own WebSocket handshake; do
   not log stream URLs, cookies or signatures. Admins list recording runs at
@@ -88,18 +90,35 @@ These instructions apply to the entire repository.
   danmaku history is at `/rooms/{id}/danmaku/messages`, optionally filtered by `liveSessionId`.
   Startup retries pending/failed segments from their deterministic spool path and retains spool
   files that still fail. See `.agents/rules/tech-stack.md`.
+- Reliable event delivery uses migration 0.5.0 tables `insight_outbox` and
+  `insight_consumer_inbox`. Marking a recording segment ready writes its
+  `insight.recording.segment_ready` envelope to the outbox in the same PostgreSQL transaction.
+  The standalone `insight-worker` relays outbox rows to RabbitMQ with publisher confirms,
+  consumes the durable analytics queue with manual acks, schedules bounded exponential retries
+  through per-message TTL queues, and dead-letters invalid or exhausted deliveries. Inbox claims
+  keyed by `(consumer_name, message_id)` make analytics handling idempotent; an unexpired
+  in-progress claim is deferred for a delayed recheck rather than acknowledged as a duplicate.
+- When `redis.url` is configured, `insight-apps` runs the monitoring scheduler behind a
+  renewable Redis leader lease (`SET NX PX`, token-checked Lua renew/release, periodic renewal,
+  cancel-and-release on shutdown). Only the leader runs startup pending-segment recovery,
+  monitoring, recording, and danmaku collection; losing the lease stops active recording and
+  danmaku tasks before the token is released. An empty URL keeps the single-process scheduler
+  path. Worker replicas coordinate through `SKIP LOCKED` outbox claims and manual-ack queue
+  deliveries.
 - All business HTTP and WebSocket routes use the fixed prefix `/apis/insight.tolim.cn/v1`.
   Define the prefix once; it is independent of the workspace package version.
 - Video analytics are opt-in and currently offline, admin-triggered per ready recording
-  segment through `POST /rooms/{id}/recording-segments/{segment_id}/analyze`. The service reads
+  segment through `POST /rooms/{id}/recording-segments/{segment_id}/analyze`; when enabled,
+  `insight-worker` also runs the same analysis automatically for `segment_ready` events. The service reads
   the stored segment, samples bounded frames with FFmpeg at a configured interval, runs
   YOLOX-nano person detection, SCRFD-2.5g-bnkps face detection with five landmarks and
   MobileFaceNet embeddings on blocking threads, aligns faces, compares each face with the room
   host profile at a configured threshold, and stores run/detection rows with model name and
   version. Admins list/read runs at `/rooms/{id}/analysis-runs` and manage the host reference
   at `/rooms/{id}/host-face` (`GET`/`PUT` raw JPEG or PNG/`DELETE`). Embeddings are never
-  returned or logged and raw face crops are not stored. There is no live-stream or automatic
-  scan path yet. Model files are local configured artifacts pinned by SHA-256; analytics is
+  returned or logged and raw face crops are not stored. There is no live-stream sampling path
+  yet; automatic analysis is limited to finalized recorded segments delivered by the worker.
+  Model files are local configured artifacts pinned by SHA-256; analytics is
   disabled by default. Do not add a Python sidecar or OpenCV C++ bindings in v0.
 - There is no frontend in this repository, no deployment stack, and no CI workflow yet.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.

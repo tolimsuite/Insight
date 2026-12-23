@@ -24,8 +24,16 @@ pub struct Settings {
     pub douyin: DouyinSettings,
     /// Recording process and segment storage settings.
     pub recording: RecordingSettings,
+    /// Selected object-storage provider and provider-specific connection settings.
+    pub storage: StorageSettings,
     /// Offline video-analysis model, sampling, and privacy settings.
     pub analytics: AnalyticsSettings,
+    /// Optional Redis endpoint and distributed scheduler lease timings.
+    pub redis: RedisSettings,
+    /// RabbitMQ connection settings used by the outbox relay and worker.
+    pub messaging: MessagingSettings,
+    /// Worker delivery, retry, and inbox lease timings.
+    pub worker: WorkerSettings,
 }
 
 /// HTTP server settings.
@@ -224,10 +232,6 @@ pub struct RecordingSettings {
     pub ffmpeg_path: String,
     /// Local directory for active recording files.
     pub spool_dir: PathBuf,
-    /// Root directory of the local object-storage backend.
-    pub storage_root: PathBuf,
-    /// Logical bucket name stored with segment metadata.
-    pub bucket: String,
     /// Duration of each recorded segment in seconds.
     pub segment_seconds: u32,
     /// Number of upload attempts for each finalized segment.
@@ -240,10 +244,163 @@ impl Default for RecordingSettings {
             enabled: true,
             ffmpeg_path: "ffmpeg".to_string(),
             spool_dir: PathBuf::from("data/recording-spool"),
-            storage_root: PathBuf::from("data/recordings"),
-            bucket: "local".to_string(),
             segment_seconds: 60,
             upload_attempts: 3,
+        }
+    }
+}
+
+/// Approved object-storage backends. `S3` is also used for Qiniu Cloud Kodo's S3-compatible endpoint.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageProvider {
+    /// Local filesystem used for development and single-host deployments.
+    #[default]
+    Filesystem,
+    /// Alibaba Cloud Object Storage Service via OpenDAL's OSS service.
+    Oss,
+    /// Tencent Cloud Object Storage via OpenDAL's COS service.
+    Cos,
+    /// Any S3-compatible endpoint, including Qiniu Cloud Kodo.
+    S3,
+}
+
+/// Object-storage provider selection and credentials.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct StorageSettings {
+    /// Selected object-storage backend.
+    pub provider: StorageProvider,
+    /// Bucket name, or a logical bucket label for the filesystem provider.
+    pub bucket: String,
+    /// Root directory used only by the filesystem provider.
+    pub root: PathBuf,
+    /// Provider endpoint URL used by OSS, COS, or an S3-compatible service such as Qiniu Kodo.
+    pub endpoint: String,
+    /// Signing region required by S3-compatible providers. OSS/COS endpoints already encode their region.
+    pub region: String,
+    /// Provider access key identifier.
+    pub access_key_id: String,
+    /// Provider secret access key; never log or serialize it in debug output.
+    pub secret_access_key: String,
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        Self {
+            provider: StorageProvider::Filesystem,
+            bucket: "local".to_string(),
+            root: PathBuf::from("data/recordings"),
+            endpoint: String::new(),
+            region: String::new(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+        }
+    }
+}
+
+impl fmt::Debug for StorageSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("StorageSettings")
+            .field("provider", &self.provider)
+            .field("bucket", &self.bucket)
+            .field("root", &self.root)
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("access_key_id", &"<redacted>")
+            .field("secret_access_key", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Optional Redis endpoint and distributed scheduler lease timings.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct RedisSettings {
+    /// Redis URL; empty disables distributed coordination and runs the scheduler in-process.
+    pub url: String,
+    /// Leader lease TTL in milliseconds.
+    pub lease_ttl_ms: u64,
+    /// Leader lease renewal interval in milliseconds.
+    pub lease_renew_ms: u64,
+    /// Retry interval for acquiring an unheld leader lease.
+    pub lease_retry_ms: u64,
+}
+
+impl Default for RedisSettings {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            lease_ttl_ms: 30_000,
+            lease_renew_ms: 10_000,
+            lease_retry_ms: 2_000,
+        }
+    }
+}
+
+impl fmt::Debug for RedisSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("RedisSettings")
+            .field("url", &"<redacted>")
+            .field("lease_ttl_ms", &self.lease_ttl_ms)
+            .field("lease_renew_ms", &self.lease_renew_ms)
+            .field("lease_retry_ms", &self.lease_retry_ms)
+            .finish()
+    }
+}
+
+/// RabbitMQ connection settings used by the outbox relay and worker.
+#[derive(Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct MessagingSettings {
+    /// AMQP URL; empty means messaging is not configured.
+    pub url: String,
+}
+
+impl fmt::Debug for MessagingSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("MessagingSettings")
+            .field("url", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Worker delivery, retry, and inbox lease timings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WorkerSettings {
+    /// How often the outbox relay looks for publishable rows.
+    pub outbox_poll_interval_ms: u64,
+    /// Maximum outbox rows claimed per relay pass.
+    pub outbox_batch_size: u32,
+    /// How long a relay instance owns claimed outbox rows before another may retry.
+    pub outbox_claim_ttl_ms: u64,
+    /// RabbitMQ prefetch count for the analytics queue consumer.
+    pub consumer_prefetch: u16,
+    /// Maximum attempts before a failed delivery is sent to the dead-letter queue.
+    pub max_deliveries: u32,
+    /// Base retry delay for failed deliveries in milliseconds.
+    pub retry_base_delay_ms: u64,
+    /// Maximum retry delay for failed deliveries in milliseconds.
+    pub retry_max_delay_ms: u64,
+    /// Lease duration for an in-progress inbox claim, in seconds.
+    pub inbox_claim_ttl_secs: u64,
+}
+
+impl Default for WorkerSettings {
+    fn default() -> Self {
+        Self {
+            outbox_poll_interval_ms: 500,
+            outbox_batch_size: 50,
+            outbox_claim_ttl_ms: 30_000,
+            consumer_prefetch: 16,
+            max_deliveries: 5,
+            retry_base_delay_ms: 5_000,
+            retry_max_delay_ms: 300_000,
+            inbox_claim_ttl_secs: 600,
         }
     }
 }
@@ -417,16 +574,6 @@ impl Settings {
                 "recording.spool_dir must not be empty".to_string(),
             ));
         }
-        if self.recording.storage_root.as_os_str().is_empty() {
-            return Err(SettingsError::Invalid(
-                "recording.storage_root must not be empty".to_string(),
-            ));
-        }
-        if self.recording.bucket.trim().is_empty() {
-            return Err(SettingsError::Invalid(
-                "recording.bucket must not be empty".to_string(),
-            ));
-        }
         if !(1..=3_600).contains(&self.recording.segment_seconds) {
             return Err(SettingsError::Invalid(
                 "recording.segment_seconds must be between 1 and 3600".to_string(),
@@ -440,8 +587,112 @@ impl Settings {
         if self.analytics.enabled {
             validate_analytics_settings(&self.analytics)?;
         }
+        validate_storage_settings(&self.storage)?;
+        validate_redis_settings(&self.redis)?;
+        validate_messaging_settings(&self.messaging)?;
+        validate_worker_settings(&self.worker)?;
         Ok(())
     }
+}
+
+fn validate_storage_settings(settings: &StorageSettings) -> Result<(), SettingsError> {
+    if settings.bucket.trim().is_empty() {
+        return Err(SettingsError::Invalid(
+            "storage.bucket must not be empty".to_string(),
+        ));
+    }
+    match settings.provider {
+        StorageProvider::Filesystem => {
+            if settings.root.as_os_str().is_empty() {
+                return Err(SettingsError::Invalid(
+                    "storage.root must not be empty for the filesystem provider".to_string(),
+                ));
+            }
+        }
+        StorageProvider::Oss | StorageProvider::Cos | StorageProvider::S3 => {
+            if settings.endpoint.trim().is_empty() {
+                return Err(SettingsError::Invalid(
+                    "storage.endpoint must be configured for a remote object-storage provider"
+                        .to_string(),
+                ));
+            }
+            if settings.access_key_id.trim().is_empty() {
+                return Err(SettingsError::Invalid(
+                    "storage.access_key_id must be configured for a remote object-storage provider"
+                        .to_string(),
+                ));
+            }
+            if settings.secret_access_key.trim().is_empty() {
+                return Err(SettingsError::Invalid(
+                    "storage.secret_access_key must be configured for a remote object-storage provider".to_string(),
+                ));
+            }
+            if settings.provider == StorageProvider::S3 && settings.region.trim().is_empty() {
+                return Err(SettingsError::Invalid(
+                    "storage.region must be configured for the s3 provider".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_redis_settings(settings: &RedisSettings) -> Result<(), SettingsError> {
+    if settings.url.trim().is_empty() {
+        return Ok(());
+    }
+    if !settings.url.starts_with("redis://") && !settings.url.starts_with("rediss://") {
+        return Err(SettingsError::Invalid(
+            "redis.url must use redis:// or rediss://".to_string(),
+        ));
+    }
+    if settings.lease_ttl_ms == 0 || settings.lease_renew_ms == 0 || settings.lease_retry_ms == 0 {
+        return Err(SettingsError::Invalid(
+            "redis lease timings must be greater than zero".to_string(),
+        ));
+    }
+    if settings.lease_renew_ms >= settings.lease_ttl_ms {
+        return Err(SettingsError::Invalid(
+            "redis.lease_renew_ms must be less than redis.lease_ttl_ms".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_messaging_settings(settings: &MessagingSettings) -> Result<(), SettingsError> {
+    if settings.url.trim().is_empty() {
+        return Ok(());
+    }
+    if !settings.url.starts_with("amqp://") && !settings.url.starts_with("amqps://") {
+        return Err(SettingsError::Invalid(
+            "messaging.url must use amqp:// or amqps://".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_worker_settings(settings: &WorkerSettings) -> Result<(), SettingsError> {
+    if settings.outbox_poll_interval_ms == 0
+        || settings.outbox_batch_size == 0
+        || settings.outbox_claim_ttl_ms == 0
+        || settings.consumer_prefetch == 0
+        || settings.max_deliveries == 0
+        || settings.retry_base_delay_ms == 0
+        || settings.retry_max_delay_ms == 0
+        || settings.inbox_claim_ttl_secs == 0
+    {
+        return Err(SettingsError::Invalid(
+            "worker timings, batch size, prefetch, and delivery limits must be greater than zero"
+                .to_string(),
+        ));
+    }
+    if settings.retry_max_delay_ms < settings.retry_base_delay_ms {
+        return Err(SettingsError::Invalid(
+            "worker.retry_max_delay_ms must be greater than or equal to worker.retry_base_delay_ms"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_analytics_settings(settings: &AnalyticsSettings) -> Result<(), SettingsError> {
@@ -554,12 +805,20 @@ mod tests {
         settings.database.url = "postgres://user:password@localhost/insight".to_string();
         settings.oidc.user.client_secret = "client-secret".to_string();
         settings.douyin.cookie = Some("session-cookie".to_string());
+        settings.storage.access_key_id = "storage-access-id".to_string();
+        settings.storage.secret_access_key = "storage-secret".to_string();
+        settings.redis.url = "redis://:redis-secret@localhost/0".to_string();
+        settings.messaging.url = "amqp://user:rabbit-secret@localhost/%2f".to_string();
 
         let debug = format!("{settings:?}");
 
         assert!(!debug.contains("password"));
         assert!(!debug.contains("client-secret"));
         assert!(!debug.contains("session-cookie"));
+        assert!(!debug.contains("storage-access-id"));
+        assert!(!debug.contains("storage-secret"));
+        assert!(!debug.contains("redis-secret"));
+        assert!(!debug.contains("rabbit-secret"));
     }
 
     #[test]
@@ -604,5 +863,57 @@ mod tests {
         settings.face_similarity_threshold = 0.45;
         settings.frame_interval_secs = 0;
         assert!(validate_analytics_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn remote_storage_requires_endpoint_credentials_and_s3_region() {
+        let mut settings = StorageSettings {
+            provider: StorageProvider::Oss,
+            endpoint: "https://oss-cn-hangzhou.aliyuncs.com".to_string(),
+            access_key_id: "id".to_string(),
+            secret_access_key: "secret".to_string(),
+            ..StorageSettings::default()
+        };
+        assert!(validate_storage_settings(&settings).is_ok());
+        settings.secret_access_key.clear();
+        assert!(validate_storage_settings(&settings).is_err());
+        settings.secret_access_key = "secret".to_string();
+        settings.provider = StorageProvider::S3;
+        assert!(validate_storage_settings(&settings).is_err());
+        settings.region = "us-east-1".to_string();
+        assert!(validate_storage_settings(&settings).is_ok());
+    }
+
+    #[test]
+    fn coordination_and_worker_validation_catches_unsafe_timings() {
+        let mut redis = RedisSettings {
+            url: "redis://localhost:6379/0".to_string(),
+            ..RedisSettings::default()
+        };
+        assert!(validate_redis_settings(&redis).is_ok());
+        redis.lease_renew_ms = redis.lease_ttl_ms;
+        assert!(validate_redis_settings(&redis).is_err());
+        redis.url = "http://localhost:6379".to_string();
+        assert!(validate_redis_settings(&redis).is_err());
+
+        let mut worker = WorkerSettings::default();
+        assert!(validate_worker_settings(&worker).is_ok());
+        worker.retry_max_delay_ms = worker.retry_base_delay_ms - 1;
+        assert!(validate_worker_settings(&worker).is_err());
+        worker.retry_max_delay_ms = worker.retry_base_delay_ms;
+        worker.max_deliveries = 0;
+        assert!(validate_worker_settings(&worker).is_err());
+
+        let messaging = MessagingSettings {
+            url: "amqp://localhost/%2f".to_string(),
+        };
+        assert!(validate_messaging_settings(&messaging).is_ok());
+        assert!(validate_messaging_settings(&MessagingSettings::default()).is_ok());
+        assert!(
+            validate_messaging_settings(&MessagingSettings {
+                url: "http://localhost".to_string(),
+            })
+            .is_err()
+        );
     }
 }

@@ -30,20 +30,41 @@ code depends on a new or replacement choice. Versions were checked against crate
   decision.
 - Scheduling: Tokio time plus JoinSet and CancellationToken, in `insight-scheduler`. Each
   monitored room has its own configurable polling interval. Do not add a cron scheduler.
+  When `redis.url` is configured, monitoring scheduler instances compete for a renewable
+  Redis leader lease (`SET NX PX` plus token-checked Lua renew/release); only the leader runs
+  room polling, startup pending-segment recovery, and active recording/danmaku tasks. Losing the
+  lease cancels and awaits those tasks before releasing the token. Without Redis the scheduler
+  stays a single-process loop in `insight-apps`.
 - Platform rate limiting: governor 0.10.4. Apply a separate limiter per platform and keep
   concurrency bounded with a Tokio Semaphore. Cancellation uses tokio-util 0.7.20.
 - Recording: run FFmpeg as an external subprocess through `tokio::process`; do not embed FFmpeg
   via FFI. Start recording as soon as a monitored room goes live and record continuously for the
   whole live session (24/7 coverage). Split output into configurable-length segments, write to a
   local temp directory, upload finalized segments to object storage, and keep metadata in
-  PostgreSQL. Segment SHA-256 hashes use sha2 0.11.3. This slice wires OpenDAL's `services-fs`
-  provider for local storage only; OSS/COS/S3 provider wiring remains deferred. Segment files
+  PostgreSQL. Segment SHA-256 hashes use sha2 0.11.3. Storage is selected by `storage.provider`:
+  filesystem (default), Alibaba OSS (`services-oss`), Tencent COS (`services-cos`), or an
+  S3-compatible endpoint such as Qiniu Kodo (`services-s3`). Remote providers use only configured
+  endpoint/region/credentials; OpenDAL default credential loading is disabled, request signing
+  uses the `reqsign-rustcrypto` provider, and the reqwest transport and Tokio executor are
+  installed explicitly before building operators. Segment files
   stay in the spool until upload succeeds so they can be retried; metadata records failures
   and restart recovery interrupts stale running runs. Startup rescans pending/failed segment
   rows, retries their deterministic spool paths with bounded attempts and exponential backoff,
   and leaves still-failing files in place. The admin retry endpoint reuses that retry helper.
   Recording run/segment listings, single-range MPEG-TS playback via the storage reader, and
   room/session-filtered danmaku history are admin read APIs.
+- Reliable delivery: marking a segment `Ready` inserts one `insight.recording.segment_ready`
+  envelope into `insight_outbox` in the same PostgreSQL transaction. The standalone
+  `insight-worker` claims due rows with `FOR UPDATE SKIP LOCKED`, publishes to the durable topic
+  exchange `insight.events` with mandatory publisher confirms, and marks rows published only
+  after confirmation. Its analytics queue (`insight.worker.analytics`) uses manual ack and
+  bounded prefetch. Handler failures retry through a durable per-message-TTL retry queue with
+  exponential backoff capped by worker settings; invalid or exhausted messages go to
+  `insight.worker.analytics.dead` via a dead-letter exchange. `insight_consumer_inbox` claims
+  by `(consumer_name, message_id)` make handler execution idempotent; an unexpired unfinished
+  claim is deferred for a delayed recheck without consuming retry budget instead of being treated
+  as a completed duplicate. Analytics-disabled workers
+  acknowledge segment events without claiming or doing work.
 
 ## API surface
 
@@ -107,18 +128,31 @@ code depends on a new or replacement choice. Versions were checked against crate
     0.4.0 adds `insight_analysis_run`, `insight_analysis_detection` (session id, timestamp,
     normalized box, confidence, model name/version, optional host similarity/match) and
     `insight_host_face_profile` (per-room reference embedding bytes, model identity, image
-    hash and update time).
+    hash and update time). Migration 0.5.0 adds `insight_outbox` (unique `message_id` and
+    `dedup_key`, payload/envelope, attempts, claim lease and publish state) and
+    `insight_consumer_inbox` (composite `(consumer_name, message_id)` primary key with
+    claimed/completed timestamps).
 
 ## Supporting infrastructure
 
-- Redis: `redis` 1.8.5 with Tokio support for caches, counters, short-lived locks and live-state
-  pub/sub. Redis is not durable storage and not a message broker. See `.agents/rules/redis.md`.
-- Message queue: RabbitMQ (AMQP 0-9-1) with lapin 4.13.0. Use durable exchanges and queues,
-  publisher confirms, manual acknowledgements, idempotent consumers and dead-letter handling.
-  Publish events through a transactional outbox. See `.agents/rules/messaging.md`.
-- Object storage: Apache OpenDAL 0.60.0 for recording segments and large blobs. Approved
-  providers: Alibaba Cloud OSS (`services-oss`), Tencent Cloud COS (`services-cos`), and Qiniu
-  Cloud Kodo through its S3-compatible endpoint (`services-s3`); MinIO or filesystem locally.
+- Redis: `redis` 1.8.5 with Tokio support (`tokio-comp`, `connection-manager`, `script`) for
+  caches, counters, short-lived locks and live-state pub/sub. `RedisLeaderLease` stores one
+  random owner token with `SET key token NX PX ttl`; renew/release use Lua scripts that compare
+  the token, and the scheduler renews periodically before the TTL. Redis is not durable storage
+  and not a message broker. See `.agents/rules/redis.md`.
+- Message queue: RabbitMQ (AMQP 0-9-1) with lapin 4.13.0. Durable topic exchange
+  `insight.events`, queue `insight.worker.analytics`, retry exchange/queue `insight.retry` /
+  `insight.worker.analytics.retry`, and dead exchange/queue `insight.dead` /
+  `insight.worker.analytics.dead` are declared together. Publishing is mandatory and waits for
+  publisher confirms; consumers use manual acknowledgements and bounded prefetch. Events come
+  from the transactional outbox; the worker claims due rows with `SKIP LOCKED` and reschedules
+  failures with capped exponential backoff. See `.agents/rules/messaging.md`.
+- Object storage: Apache OpenDAL 0.60.0 (`services-fs`, `services-oss`, `services-cos`,
+  `services-s3`, `reqsign-rustcrypto`, reqwest HTTP transport, Tokio executor) for recording
+  segments and large blobs. Approved providers: Alibaba Cloud OSS, Tencent Cloud COS, and Qiniu
+  Cloud Kodo through its S3-compatible endpoint; filesystem is the default and MinIO or another
+  S3-compatible endpoint is used for local verification. `storage.provider` selects the operator
+  and remote settings supply endpoint, region (S3/Kodo) and credentials; never log credentials.
   Metadata stays in PostgreSQL. See `.agents/rules/object-storage.md`.
 
 ## Authentication and authorization
@@ -169,12 +203,13 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 ## Deferred (do not add yet)
 
-- Distributed scheduler, metrics exporters / OpenTelemetry, an input-validation library,
-  headless browser automation, OpenCV C++ bindings, and GPU inference.
+- Metrics exporters / OpenTelemetry, an input-validation library, headless browser automation,
+  OpenCV C++ bindings, and GPU inference.
 - Do not add another cache, broker, object-store SDK, or OpenAPI generator without a recorded
   decision.
-- v0 may run `insight-apps` and `insight-worker` as separate processes; one instance of each
-  is enough before real room-count and polling data justify replicas.
+- `insight-apps` and `insight-worker` run as separate processes. Monitoring scheduler replicas
+  are coordinated by the Redis leader lease when configured; worker replicas are coordinated by
+  outbox claims, manual-ack queue delivery and the inbox. There is no deployment stack yet.
 
 ## Change record
 

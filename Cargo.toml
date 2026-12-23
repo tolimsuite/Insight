@@ -36,11 +36,13 @@ flate2 = "1.1.11"
 futures-util = "0.3.34"
 governor = "0.10.4"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+lapin = "4.13.0"
 md-5 = "0.11.0"
 ort = "=2.0.0-rc.15"
 openidconnect = "4.1.0"
 openapi-spec-validator-rs = "0.2.4"
-opendal = { version = "0.60.0", default-features = false, features = ["services-fs"] }
+opendal = { version = "0.60.0", default-features = false, features = ["services-fs", "services-oss", "services-cos", "services-s3", "reqsign-rustcrypto", "http-transport-reqwest", "executors-tokio", "auto-register-services"] }
+redis = { version = "1.8.5", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs"] }
 serde = { version = "1.0.230", features = ["derive"] }

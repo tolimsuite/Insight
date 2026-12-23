@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use insight_application::analytics::{VideoAnalysisOptions, VideoAnalysisService};
+use insight_application::coordination::LeaderLease;
 use insight_application::danmaku::{DanmakuHub, DanmakuService};
 use insight_application::monitoring::MonitoringService;
 use insight_application::query::{
@@ -15,6 +16,7 @@ use insight_application::query::{
 use insight_application::recording::RecordingService;
 use insight_application::targets::RoomService;
 use insight_communal::analytics::{FfmpegFrameExtractor, OrtVisionEngine};
+use insight_communal::cache::RedisLeaderLease;
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
     PostgresRecordingRepository, PostgresRoomRepository,
@@ -29,6 +31,7 @@ use insight_domain::ports::{
     LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
     RecordingReadRepository, RecordingRepository, RecordingStorage, RoomRepository,
 };
+use insight_scheduler::lease::run_leader_elected;
 use insight_scheduler::scheduler::MonitoringScheduler;
 use insight_shared::config::Settings;
 use insight_shared::telemetry;
@@ -41,6 +44,7 @@ async fn main() -> anyhow::Result<()> {
     let settings = Settings::load().context("load settings")?;
     settings.validate().context("validate settings")?;
     telemetry::init().map_err(|error| anyhow::anyhow!("initialize telemetry: {error}"))?;
+    let redis_lease_enabled = !settings.redis.url.trim().is_empty();
 
     let pool = PgPoolOptions::new()
         .max_connections(settings.database.max_connections)
@@ -107,10 +111,8 @@ async fn main() -> anyhow::Result<()> {
 
     let spool_dir = absolute_directory(&settings.recording.spool_dir)
         .context("prepare recording spool directory")?;
-    let storage_root = absolute_directory(&settings.recording.storage_root)
-        .context("prepare recording storage root")?;
     let storage: Arc<dyn RecordingStorage> = Arc::new(
-        OpenDalRecordingStorage::filesystem(&storage_root)
+        OpenDalRecordingStorage::from_settings(&settings.storage)
             .map_err(|error| anyhow::anyhow!("initialize recording storage: {error}"))?,
     );
     let recording_store = Arc::new(PostgresRecordingRepository::new(pool.clone()));
@@ -164,22 +166,15 @@ async fn main() -> anyhow::Result<()> {
             storage,
             Arc::new(recorder),
             stream_provider,
-            settings.recording.bucket.clone(),
+            settings.storage.bucket.clone(),
             settings.recording.segment_seconds,
             settings.recording.upload_attempts,
         )))
     } else {
         None
     };
-    match recording_queries.recover_pending_segments().await {
-        Ok(report) if report.attempted > 0 => tracing::info!(
-            attempted = report.attempted,
-            recovered = report.recovered,
-            failed = report.failed,
-            "recording segment recovery pass completed"
-        ),
-        Ok(_) => {}
-        Err(error) => tracing::warn!(%error, "recording segment recovery scan failed"),
+    if !redis_lease_enabled {
+        recover_recording_segments(&recording_queries).await;
     }
 
     let session_store = PostgresStore::new(pool.clone())
@@ -191,7 +186,7 @@ async fn main() -> anyhow::Result<()> {
     let state = AppState {
         rooms: rooms.clone(),
         monitoring: monitoring_queries,
-        recording: recording_queries,
+        recording: recording_queries.clone(),
         danmaku_queries,
         auth,
         danmaku_hub,
@@ -212,7 +207,50 @@ async fn main() -> anyhow::Result<()> {
     }
     scheduler = scheduler.with_danmaku(danmaku.clone());
     let cancellation = CancellationToken::new();
-    let scheduler_handle = tokio::spawn(scheduler.run(cancellation.child_token()));
+    let scheduler_handle = if !redis_lease_enabled {
+        tracing::info!(
+            "monitoring scheduler runs without a distributed lease (redis.url is empty)"
+        );
+        tokio::spawn(scheduler.run(cancellation.child_token()))
+    } else {
+        let lease: Arc<dyn LeaderLease> = Arc::new(
+            RedisLeaderLease::connect(
+                &settings.redis.url,
+                "insight:scheduler:monitoring:leader",
+                Duration::from_millis(settings.redis.lease_ttl_ms),
+            )
+            .await
+            .context("connect to Redis for the monitoring scheduler lease")?,
+        );
+        let scheduler_for_lease = scheduler.clone();
+        let recovery_for_lease = recording_queries.clone();
+        let recording_for_lease = recording.clone();
+        let danmaku_for_lease = danmaku.clone();
+        tracing::info!("monitoring scheduler runs under a Redis leader lease");
+        tokio::spawn(run_leader_elected(
+            lease,
+            Duration::from_millis(settings.redis.lease_retry_ms),
+            Duration::from_millis(settings.redis.lease_renew_ms),
+            cancellation.child_token(),
+            move |token| {
+                let scheduler = scheduler_for_lease.clone();
+                let recovery = recovery_for_lease.clone();
+                let recording = recording_for_lease.clone();
+                let danmaku = danmaku_for_lease.clone();
+                async move {
+                    if token.is_cancelled() {
+                        return;
+                    }
+                    recover_recording_segments(&recovery).await;
+                    scheduler.run(token.child_token()).await;
+                    if let Some(recording) = &recording {
+                        recording.shutdown().await;
+                    }
+                    danmaku.shutdown().await;
+                }
+            },
+        ))
+    };
 
     let listener = tokio::net::TcpListener::bind(settings.http.bind)
         .await
@@ -221,7 +259,6 @@ async fn main() -> anyhow::Result<()> {
         .local_addr()
         .context("read HTTP listener address")?;
     tracing::info!(%address, "insight-apps listening");
-    tracing::info!("monitoring scheduler started");
 
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -239,6 +276,19 @@ async fn main() -> anyhow::Result<()> {
     danmaku.shutdown().await;
     serve_result.context("serve HTTP API")?;
     Ok(())
+}
+
+async fn recover_recording_segments(recording_queries: &RecordingQueryService) {
+    match recording_queries.recover_pending_segments().await {
+        Ok(report) if report.attempted > 0 => tracing::info!(
+            attempted = report.attempted,
+            recovered = report.recovered,
+            failed = report.failed,
+            "recording segment recovery pass completed"
+        ),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "recording segment recovery scan failed"),
+    }
 }
 
 fn absolute_directory(path: &Path) -> anyhow::Result<PathBuf> {

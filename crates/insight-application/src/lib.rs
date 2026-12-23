@@ -5,8 +5,11 @@
 
 pub mod alerts;
 pub mod analytics;
+pub mod coordination;
 pub mod danmaku;
+pub mod events;
 pub mod monitoring;
 pub mod query;
 pub mod recording;
 pub mod targets;
+pub mod worker;

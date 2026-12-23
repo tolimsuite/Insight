@@ -9,7 +9,15 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 insight-application.workspace = true
 insight-communal.workspace = true
+insight-domain.workspace = true
 insight-shared.workspace = true
 insight-scheduler.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+uuid.workspace = true

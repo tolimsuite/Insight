@@ -2,6 +2,9 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use insight_application::events::{
+    RecordingSegmentReadyPayload, recording_segment_ready_envelope, segment_ready_dedup_key,
+};
 use insight_domain::analytics::{
     AnalysisDetection, AnalysisStatus, DetectionKind, HostFaceProfile, NormalizedBox, VideoAnalysis,
 };
@@ -606,6 +609,11 @@ impl RecordingRepository for PostgresRecordingRepository {
                 })
             })
             .transpose()?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         let result = sqlx::query(
             "UPDATE insight_recording_segment SET byte_size = $2, sha256 = $3, status = $4, failure = $5, attempts = $6, uploaded_at = $7 WHERE id = $1",
         )
@@ -616,7 +624,7 @@ impl RecordingRepository for PostgresRecordingRepository {
         .bind(&segment.failure)
         .bind(i32::try_from(segment.attempts).unwrap_or(i32::MAX))
         .bind(segment.uploaded_at)
-        .execute(&self.pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         if result.rows_affected() == 0 {
@@ -624,6 +632,64 @@ impl RecordingRepository for PostgresRecordingRepository {
                 "recording segment disappeared".to_string(),
             ));
         }
+        if segment.status == RecordingSegmentStatus::Ready {
+            let run = sqlx::query_as::<_, (Uuid, Uuid)>(
+                "SELECT room_id, live_session_id FROM insight_recording_run WHERE id = $1",
+            )
+            .bind(segment.run_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?
+            .ok_or_else(|| {
+                RepositoryError::InvalidData(
+                    "recording run disappeared while emitting segment event".to_string(),
+                )
+            })?;
+            let uploaded_at = segment.uploaded_at.unwrap_or_else(Utc::now);
+            let payload = RecordingSegmentReadyPayload {
+                room_id: run.0,
+                live_session_id: run.1,
+                recording_run_id: segment.run_id,
+                segment_id: segment.id,
+                sequence: segment.sequence,
+                bucket: segment.bucket.clone(),
+                object_key: segment.object_key.clone(),
+                content_type: segment.content_type.clone(),
+                byte_size: segment.byte_size.unwrap_or_default(),
+                sha256: segment.sha256.clone(),
+                started_at: segment.started_at,
+                ended_at: segment.ended_at,
+                uploaded_at,
+            };
+            let envelope =
+                recording_segment_ready_envelope(&payload, uploaded_at).map_err(|error| {
+                    RepositoryError::InvalidData(format!(
+                        "could not serialize recording segment event: {error}"
+                    ))
+                })?;
+            let serialized = serde_json::to_string(&envelope).map_err(|error| {
+                RepositoryError::InvalidData(format!(
+                    "could not serialize recording segment envelope: {error}"
+                ))
+            })?;
+            sqlx::query(
+                "INSERT INTO insight_outbox (id, message_id, dedup_key, event_type, schema_version, payload, occurred_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (dedup_key) DO NOTHING",
+            )
+            .bind(Uuid::now_v7())
+            .bind(envelope.message_id)
+            .bind(segment_ready_dedup_key(segment.id))
+            .bind(&envelope.event_type)
+            .bind(i32::from(envelope.schema_version))
+            .bind(serialized)
+            .bind(envelope.occurred_at)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         Ok(())
     }
 }
