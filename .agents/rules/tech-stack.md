@@ -157,7 +157,8 @@ code depends on a new or replacement choice. Versions were checked against crate
   @ant-design/icons 6.3.4. Do not add another router, UI library, or state library without a
   decision. Umi `mfsu` is disabled because workspace packages are consumed as source.
   `visual` additionally uses mpegts.js 1.8.2 to play the FLV URL from
-  `GET /rooms/{id}/live-stream`; `mgt` remains on the existing dark theme while visual uses
+  `GET /rooms/{id}/live-stream` and ready MPEG-TS recording segments (`video/mp2t`) from the
+  recording segment content endpoint; `mgt` remains on the existing dark theme while visual uses
   Ant Design's default light algorithm.
 - Dev commands from `web`: `bun run --filter @insight/visual dev` and
   `bun run --filter @insight/mgt dev`. The Umi dev servers proxy `/apis` to
@@ -176,9 +177,10 @@ code depends on a new or replacement choice. Versions were checked against crate
   hint.
 - Current page slices: visual has one live console at `/` and `/rooms/:id` (sidebar room
   tabs, fixed-left 9:16 live FLV stage with a separately scrolling multi-column info pane,
-  history drawer); mgt dashboard
+  history drawer, and a date-scoped recording timeline that plays ready recording
+  segments); mgt dashboard
   `/dashboard`, room list `/rooms`, room detail `/rooms/:id`, and operations `/operations`.
-  Recording/analysis controls, host-face management, danmaku display, and other admin screens
+  Analysis controls, host-face management, danmaku display, and other admin screens
   are not implemented yet.
 - `web/packages/site-utils` (`@insight/site-utils`) is a source-only shared helper package:
   date/duration/viewer formatting, Axios problem-details helpers, and room overview loaders.

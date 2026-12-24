@@ -125,13 +125,38 @@ These instructions apply to the entire repository.
   room / monitor status, and host-live state + primary face-box count with 查看详情 in the
   card header. A hairline separates a bottom row of viewer-count and live-duration metrics
   from compact session/snapshot/recording counters. Detailed timestamps, session IDs, update
-  time, and polling interval are intentionally omitted so the lower area of the pane stays
-  free for future content; both rows wrap naturally on narrow widths. Narrower viewports stack
-  the same 9:16 stage above the details and resume normal page scroll. While a room is open,
-  its current monitoring status is polled every second (paused when the document is hidden);
+  time, and polling interval are intentionally omitted from the summary so the lower area of
+  the pane holds the recording replay card; both rows wrap naturally on narrow widths.
+  Narrower viewports stack the same 9:16 stage above the details and resume normal page scroll.
+  While a room is open, its current monitoring status is polled every second (paused when the
+  document is hidden);
   viewer count and live state feed the summary and matching sidebar row, and the elapsed time
   renders `HH:MM:SS` from a one-second tick so it advances without a detail refresh.
   A history drawer shows recent live sessions, snapshots, recording runs, and host-live alerts.
+  Below the summary, the `回放与历史录制` card has a date selector and a recording timeline:
+  the bar spans the date's ready-segment coverage, paints recorded ranges over hatched gaps,
+  previews the timestamp under the pointer, and on click or drag seeks to the nearest ready
+  segment at that timestamp (including the offset within that segment). The ruler shows five
+  evenly spaced HH:MM ticks, and the playhead follows playback. The first ready segment of the
+  selected date is selected without autoplay; selecting a segment starts playback, and a
+  finished segment continues to the next ready segment (arrow keys move between segments).
+  Hovering, keyboard-focusing, or dragging shows the time preview bubble; dragging also shows
+  松开定位 and commits on release. The card header has a Segmented switch 全天 / 分片. 全天
+  shows the continuous date timeline, with a 9:16 playback stage at the left below it and a
+  全天观看热度 chart filling the rest of that row. The chart plots per-minute peak viewers
+  (filled line) and mean viewers (dashed line) over the same time axis as the timeline, with
+  a thin green 主播在席 ribbon from host-live transitions and clickable Top 3 peak chips that
+  seek playback. Hovering or dragging either the chart or the timeline shares one time
+  preview (chart tooltip plus timeline bubble); clicking or dragging the chart seeks to the
+  nearest ready segment, and the chart is keyboard-operable with minute steps and Enter to
+  seek. It counts viewer snapshots only and never plots danmaku. 分片 swaps the timeline for a
+  paginated 分片列表 table beside the stage. Its 第 N 段 ordinal is the chronological index in
+  the day's ready segments (not the server's per-run sequence), and rows share the same selection and
+  playback state: clicking a row starts that segment, auto-advance continues chronologically
+  and follows the page. The table shows eight rows per page, or five on viewports shorter
+  than 950px, and the timeline caption shows the selected segment range and 最新录制至
+  HH:MM:SS. The card's refresh reloads its data, while the page refresh reloads and resets it
+  to the newest date.
   The heavier detail/overview refresh still runs every 15 seconds and `/` redirects to the
   first live room when present.
 - Frontend data-load failures are surfaced through Ant Design global `notification`
@@ -163,6 +188,10 @@ These instructions apply to the entire repository.
   Douyin live-status probe. It records snapshots and opens or closes live sessions from the
   observed state. Admins can read the current status, snapshot history and live sessions at
   `/rooms/{id}/live-status`, `/rooms/{id}/snapshots` and `/rooms/{id}/live-sessions`.
+  `GET /rooms/{id}/viewer-heat?from=&to=` aggregates live snapshots with viewer counts into
+  UTC-minute buckets (max/mean viewer count and sample count) and folds host-live transition
+  alerts into clipped host-present windows; the range must be 48 hours or shorter. It reads
+  existing data and returns no danmaku counts.
 - Live sessions drive recording and danmaku collection. Recording uses the embedded
   `ffmpeg-next` libraries (statically built FFmpeg, no external `ffmpeg` executable) to
   stream-copy the live input into local MPEG-TS segments, uploads finalized segments through
@@ -265,9 +294,10 @@ These instructions apply to the entire repository.
   the existing `LiveStreamProvider`, returns `LIVE_STREAM_UNAVAILABLE` (409 offline, 502
   provider failure) without leaking provider details, and sends `Cache-Control: no-store`.
   Visual plays the URL with `mpegts.js` 1.8.2; signed media URLs must never be logged.
-- The frontend is an initial slice only: visual has the unified live console; mgt has
-  the dashboard, room management, room detail, and operations pages. Recording/analysis
-  control views, danmaku display, and most other admin screens are not built yet. There is
+- The frontend is an initial slice only: visual has the unified live console and recording
+  playback in the details pane; mgt has the dashboard, room management, room detail, and
+  operations pages. Recording/analysis control views, danmaku display, and most other admin
+  screens are not built yet. There is
   no CI workflow yet.
 - Deployment follows BrainID's single-container model: the root `Dockerfile` builds both Umi
   frontends and the two Rust binaries; `deploy/docker-compose.yml` defines one `insight`
