@@ -64,8 +64,10 @@ import { UserMenu } from '@/components/user-menu';
 import { useErrorNotification } from '@/components/use-error-notification';
 import { apiClient } from '@/requests';
 import { LivePlayer } from './components/live-player';
+import { RecordingReplay } from './components/recording-replay';
 import { useCurrentRoomStatus } from './hooks/use-current-room-status';
 import { useHostLiveTracking } from './hooks/use-host-live-tracking';
+import { RUN_STATUS_COLOR, RUN_STATUS_LABEL } from './model';
 
 type StatusFilter = 'all' | 'live' | 'offline' | 'unknown';
 type RoomState = Exclude<StatusFilter, 'all'>;
@@ -89,20 +91,6 @@ const HOST_STATE_LABEL: Record<string, string> = {
   host_present: '主播在席',
   host_absent: '主播不在席',
   unknown: '状态未知'
-};
-
-const RUN_STATUS_LABEL: Record<string, string> = {
-  running: '录制中',
-  completed: '已完成',
-  failed: '失败',
-  interrupted: '已中断'
-};
-
-const RUN_STATUS_COLOR: Record<string, string> = {
-  running: 'processing',
-  completed: 'success',
-  failed: 'error',
-  interrupted: 'warning'
 };
 
 const ALERT_LABEL: Record<string, string> = {
@@ -178,6 +166,7 @@ export default function MonitorWallPage(): ReactElement {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string>();
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [recordingReplayRefreshToken, setRecordingReplayRefreshToken] = useState(0);
   const hostLiveDisabledRef = useRef(false);
   const detailRequestRef = useRef(0);
 
@@ -454,6 +443,7 @@ export default function MonitorWallPage(): ReactElement {
     void loadOverviews(true);
     if (id) {
       void loadDetail(true);
+      setRecordingReplayRefreshToken((value) => value + 1);
     }
   };
 
@@ -924,7 +914,10 @@ export default function MonitorWallPage(): ReactElement {
                     overflowY: hasWideLayout ? 'auto' : undefined,
                     overscrollBehavior: 'contain',
                     paddingRight: hasWideLayout ? 4 : undefined,
-                    paddingBottom: hasWideLayout ? 8 : undefined
+                    paddingBottom: hasWideLayout ? 8 : undefined,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 12
                   }}
                 >
                   <Card
@@ -1032,6 +1025,11 @@ export default function MonitorWallPage(): ReactElement {
                       </Flex>
                     </Flex>
                   </Card>
+                  <RecordingReplay
+                    roomId={detail.room.id}
+                    refreshToken={recordingReplayRefreshToken}
+                    fillHeight={hasWideLayout}
+                  />
                 </div>
               </div>
             ) : detailError ? (
