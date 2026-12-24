@@ -20,8 +20,10 @@ flows.
   verifier in the server-side session and consume them once.
 - Use `tower-sessions` 0.15.0 with its PostgreSQL SQLx store 0.16.0 for server-side sessions.
   Set the session cookie HttpOnly, Secure, SameSite=Lax. Deployments with different `visual`
-  and `mgt` hostnames must set `session.cookie_domain` to their shared parent so both
-  frontends use the same session and one logout ends both. Exchange the code server-side and
+  and `mgt` hostnames must set `session.cookie_domain` to their shared dotted parent (for
+  example `insight.localhost` with `visual.insight.localhost` and `mgt.insight.localhost`;
+  browsers reject `Domain=localhost`) so both frontends use the same session and one logout
+  ends both. Exchange the code server-side and
   keep access and refresh tokens out of browser code. Store identity fields and the validated
   ID token in the server-side session. Its only browser exposure is the standard
   `id_token_hint` query parameter on BrainID's end-session URL, which the browser immediately

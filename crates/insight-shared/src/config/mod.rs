@@ -670,15 +670,22 @@ impl Settings {
             ));
         }
         let cookie_domain = self.session.cookie_domain.trim();
-        if !cookie_domain.is_empty()
-            && cookie_domain
+        if !cookie_domain.is_empty() {
+            if cookie_domain
                 .chars()
                 .any(|character| character.is_whitespace() || matches!(character, '/' | ':' | ';'))
-        {
-            return Err(SettingsError::Invalid(
-                "session.cookie_domain must be a bare domain name without a scheme or port"
-                    .to_string(),
-            ));
+            {
+                return Err(SettingsError::Invalid(
+                    "session.cookie_domain must be a bare domain name without a scheme or port"
+                        .to_string(),
+                ));
+            }
+            if !cookie_domain.contains('.') {
+                return Err(SettingsError::Invalid(
+                    "session.cookie_domain must be a dotted parent domain; browsers reject Domain=localhost"
+                        .to_string(),
+                ));
+            }
         }
         if self.session.idle_timeout_secs == 0 {
             return Err(SettingsError::Invalid(
@@ -1134,8 +1141,10 @@ mod tests {
             },
             ..Settings::default()
         };
-        settings.session.cookie_domain = "example".to_string();
+        settings.session.cookie_domain = "insight.localhost".to_string();
         assert!(settings.validate().is_ok());
+        settings.session.cookie_domain = "localhost".to_string();
+        assert!(settings.validate().is_err());
         settings.session.cookie_domain = "https://example".to_string();
         assert!(settings.validate().is_err());
     }

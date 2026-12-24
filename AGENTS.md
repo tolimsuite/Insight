@@ -104,7 +104,9 @@ These instructions apply to the entire repository.
   `INSIGHT_OIDC__ADMIN_POST_LOGOUT_REDIRECT_URI`. Login stores the ID token hint in the
   server-side session; `POST /auth/logout` clears the session and returns BrainID's
   end-session URL, which the frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
-  the shared parent of the `visual` and `mgt` hostnames so both use one session cookie.
+  a dotted shared parent of the `visual` and `mgt` hostnames so both use one session cookie;
+  for local use `insight.localhost` with `visual.insight.localhost` and
+  `mgt.insight.localhost` because browsers reject `Domain=localhost`.
 - Do not request BrainID's `profile` scope by default: it currently emits `updated_at` as a
   non-RFC3339 string, which makes `openidconnect` reject the token response. `user_type` is
   emitted without `profile`, so the default additional scopes stay empty. BrainID's password
@@ -338,7 +340,7 @@ These instructions apply to the entire repository.
   stay external; load a Liquibase-migrated database before first start. OpenCV is linked
   statically into the backend from Debian's `libopencv-dev` archives; the runtime image
   installs no `libopencv*` package and keeps only the remaining shared libraries those
-  archives require. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to the common parent of the
+  archives require. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to the dotted common parent of the
   frontend hostnames and register both post-logout URLs in BrainID. Persistent local data is
   under `/data`. Use `deploy/.env.example` as the deployment configuration template.
   The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external

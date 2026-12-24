@@ -13,16 +13,16 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
       - "sso.localhost:host-gateway"
-      - "visual.localhost:127.0.0.1"
-      - "mgt.localhost:127.0.0.1"
+      - "visual.insight.localhost:127.0.0.1"
+      - "mgt.insight.localhost:127.0.0.1"
     env_file:
       - .env
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       INSIGHT_HTTP_ONLY: ${INSIGHT_HTTP_ONLY:-true}
       INSIGHT_SESSION__COOKIE_SECURE: ${INSIGHT_SESSION__COOKIE_SECURE:-false}
-      INSIGHT_VISUAL_DOMAIN: ${INSIGHT_VISUAL_DOMAIN:-visual.localhost}
-      INSIGHT_MGT_DOMAIN: ${INSIGHT_MGT_DOMAIN:-mgt.localhost}
+      INSIGHT_VISUAL_DOMAIN: ${INSIGHT_VISUAL_DOMAIN:-visual.insight.localhost}
+      INSIGHT_MGT_DOMAIN: ${INSIGHT_MGT_DOMAIN:-mgt.insight.localhost}
       INSIGHT_HTTPS_PUBLIC_PORT: ${INSIGHT_HTTPS_PUBLIC_PORT:-8443}
     ports:
       - "${INSIGHT_HTTP_PORT:-8080}:8080"

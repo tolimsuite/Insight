@@ -362,8 +362,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   (PostgreSQL). The browser receives an HttpOnly, Secure, SameSite=Lax session cookie; access
   and refresh tokens stay server-side. The logout flow exposes the validated ID token only as
   the required `id_token_hint` in the BrainID end-session URL. Set `session.cookie_domain` to
-  the shared parent of the `visual` and `mgt` hostnames so both frontends share one
-  server-side session and logout.
+  a dotted shared parent of the `visual` and `mgt` hostnames (for local use
+  `insight.localhost` with `visual.insight.localhost` and `mgt.insight.localhost`; browsers
+  reject `Domain=localhost`) so both frontends share one server-side session and logout.
 - Role source: the `user_type` claim in the validated ID token. Valid values are `user` and
   `admin`. Missing or unknown values grant no admin access.
 - Verify signature (BrainID JWKS), issuer, audience, expiry and nonce before reading claims.
