@@ -1,10 +1,12 @@
 //! PostgreSQL integration tests for the persistence adapters.
 
 use chrono::{DateTime, Utc};
+use insight_application::alerts::HostLiveRepository;
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
     PostgresRecordingRepository, PostgresRoomRepository,
 };
+use insight_domain::alert::{HostLiveAlert, HostLiveAlertKind};
 use insight_domain::analytics::{
     AnalysisDetection, DetectionKind, HostFaceProfile, NormalizedBox, VideoAnalysis,
 };
@@ -222,6 +224,97 @@ async fn monitoring_round_trip_through_postgres() {
             .len(),
         1
     );
+
+    room_repository
+        .delete(room.id)
+        .await
+        .expect("room delete cascades");
+}
+
+#[ignore = "requires INSIGHT_TEST_DATABASE_URL with Liquibase migrations applied"]
+#[tokio::test]
+async fn viewer_heat_aggregates_live_snapshots_and_host_transitions() {
+    let pool = test_pool().await;
+    let room_repository = PostgresRoomRepository::new(pool.clone());
+    let monitoring = PostgresMonitoringRepository::new(pool.clone());
+    let analytics = PostgresAnalyticsRepository::new(pool.clone());
+    let platform_room_id = format!("test-heat-{}", Uuid::now_v7());
+    let room = MonitorRoom::create(
+        NewMonitorRoom::new(Platform::Douyin, &platform_room_id, 30),
+        now(1_790_000_000),
+    )
+    .expect("room is valid");
+    room_repository
+        .insert(&room)
+        .await
+        .expect("room insert succeeds");
+    let from = now(1_790_000_040);
+    let to = now(1_790_000_040 + 180);
+    let session = LiveSession::start(room.id, now(1_790_000_010));
+    monitoring
+        .insert_session(&session)
+        .await
+        .expect("session insert succeeds");
+
+    for (offset, status, viewers) in [
+        (10, LiveStatus::Live, Some(20)),
+        (40, LiveStatus::Live, Some(40)),
+        (70, LiveStatus::Live, Some(30)),
+        (80, LiveStatus::Offline, Some(99)),
+        (90, LiveStatus::Live, None),
+        (130, LiveStatus::Live, Some(15)),
+    ] {
+        let snapshot = RoomSnapshot::new(
+            room.id,
+            Some(&session),
+            now(1_790_000_040 + offset),
+            status,
+            viewers,
+        )
+        .expect("snapshot is valid");
+        monitoring
+            .insert_snapshot(&snapshot)
+            .await
+            .expect("snapshot insert succeeds");
+    }
+    for (kind, occurred_at, faces) in [
+        (HostLiveAlertKind::HostLiveStarted, now(1_790_000_010), 1),
+        (HostLiveAlertKind::HostLiveEnded, now(1_790_000_090), 0),
+        (HostLiveAlertKind::HostLiveStarted, now(1_790_000_140), 1),
+    ] {
+        let alert = HostLiveAlert::new(
+            room.id,
+            session.id,
+            kind,
+            occurred_at,
+            "test transition".to_string(),
+            0,
+            faces,
+            None,
+        );
+        analytics
+            .insert_alert(&alert)
+            .await
+            .expect("alert insert succeeds");
+    }
+
+    let heat = monitoring
+        .viewer_heat(room.id, from, to)
+        .await
+        .expect("viewer heat succeeds");
+    assert_eq!(heat.buckets.len(), 3);
+    assert_eq!(heat.buckets[0].started_at, from);
+    assert_eq!(heat.buckets[0].max_viewers, 40);
+    assert_eq!(heat.buckets[0].sample_count, 2);
+    assert!((heat.buckets[0].average_viewers - 30.0).abs() < 1e-9);
+    assert_eq!(heat.buckets[1].max_viewers, 30);
+    assert_eq!(heat.buckets[1].sample_count, 1);
+    assert_eq!(heat.buckets[2].max_viewers, 15);
+    assert_eq!(heat.host_intervals.len(), 2);
+    assert_eq!(heat.host_intervals[0].started_at, from);
+    assert_eq!(heat.host_intervals[0].ended_at, Some(now(1_790_000_090)));
+    assert_eq!(heat.host_intervals[1].started_at, now(1_790_000_140));
+    assert_eq!(heat.host_intervals[1].ended_at, None);
 
     room_repository
         .delete(room.id)

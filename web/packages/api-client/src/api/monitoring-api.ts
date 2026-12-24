@@ -31,6 +31,8 @@ import type { LiveStreamResponse } from '../models';
 import type { ProblemDetails } from '../models';
 // @ts-ignore
 import type { SnapshotListResponse } from '../models';
+// @ts-ignore
+import type { ViewerHeatResponse } from '../models';
 /**
  * MonitoringApi - axios parameter creator
  */
@@ -96,6 +98,60 @@ export const MonitoringApiAxiosParamCreator = function (configuration?: Configur
             const localVarQueryParameter = {} as any;
 
             // authentication sessionCookie required
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Aggregate room viewer counts into UTC minutes and host-present windows.
+         * @param {string} id Room identifier
+         * @param {string} from Inclusive start of the range (RFC 3339).
+         * @param {string} to Exclusive end of the range (RFC 3339).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getRoomViewerHeat: async (id: string, from: string, to: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('getRoomViewerHeat', 'id', id)
+            // verify required parameter 'from' is not null or undefined
+            assertParamExists('getRoomViewerHeat', 'from', from)
+            // verify required parameter 'to' is not null or undefined
+            assertParamExists('getRoomViewerHeat', 'to', to)
+            const localVarPath = `/apis/insight.tolim.cn/v1/rooms/{id}/viewer-heat`
+                .replace('{id}', encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication sessionCookie required
+
+            if (from !== undefined) {
+                localVarQueryParameter['from'] = (from as any instanceof Date) ?
+                    (from as any).toISOString() :
+                    from;
+            }
+
+            if (to !== undefined) {
+                localVarQueryParameter['to'] = (to as any instanceof Date) ?
+                    (to as any).toISOString() :
+                    to;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -273,6 +329,21 @@ export const MonitoringApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Aggregate room viewer counts into UTC minutes and host-present windows.
+         * @param {string} id Room identifier
+         * @param {string} from Inclusive start of the range (RFC 3339).
+         * @param {string} to Exclusive end of the range (RFC 3339).
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getRoomViewerHeat(id: string, from: string, to: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ViewerHeatResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getRoomViewerHeat(id, from, to, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['MonitoringApi.getRoomViewerHeat']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary List live sessions recorded for a room, newest first.
          * @param {string} id Room identifier
          * @param {number} [page] One-based page number.
@@ -345,6 +416,16 @@ export const MonitoringApiFactory = function (configuration?: Configuration, bas
         },
         /**
          *
+         * @summary Aggregate room viewer counts into UTC minutes and host-present windows.
+         * @param {MonitoringApiGetRoomViewerHeatRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getRoomViewerHeat(requestParameters: MonitoringApiGetRoomViewerHeatRequest, options?: RawAxiosRequestConfig): AxiosPromise<ViewerHeatResponse> {
+            return localVarFp.getRoomViewerHeat(requestParameters.id, requestParameters.from, requestParameters.to, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary List live sessions recorded for a room, newest first.
          * @param {MonitoringApiListRoomLiveSessionsRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -394,6 +475,26 @@ export interface MonitoringApiGetRoomLiveStreamRequest {
      * Room identifier
      */
     readonly id: string
+}
+
+/**
+ * Request parameters for getRoomViewerHeat operation in MonitoringApi.
+ */
+export interface MonitoringApiGetRoomViewerHeatRequest {
+    /**
+     * Room identifier
+     */
+    readonly id: string
+
+    /**
+     * Inclusive start of the range (RFC 3339).
+     */
+    readonly from: string
+
+    /**
+     * Exclusive end of the range (RFC 3339).
+     */
+    readonly to: string
 }
 
 /**
@@ -470,6 +571,17 @@ export class MonitoringApi extends BaseAPI {
      */
     public getRoomLiveStream(requestParameters: MonitoringApiGetRoomLiveStreamRequest, options?: RawAxiosRequestConfig) {
         return MonitoringApiFp(this.configuration).getRoomLiveStream(requestParameters.id, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Aggregate room viewer counts into UTC minutes and host-present windows.
+     * @param {MonitoringApiGetRoomViewerHeatRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getRoomViewerHeat(requestParameters: MonitoringApiGetRoomViewerHeatRequest, options?: RawAxiosRequestConfig) {
+        return MonitoringApiFp(this.configuration).getRoomViewerHeat(requestParameters.id, requestParameters.from, requestParameters.to, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

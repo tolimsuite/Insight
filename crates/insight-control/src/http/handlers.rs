@@ -30,7 +30,8 @@ use crate::http::dto::{
     InboxOperationsResponse, ListRoomsQuery, LiveSessionListResponse, OutboxOperationsResponse,
     ProblemDetails, RecordingRunListResponse, RecordingSegmentListResponse,
     RecordingSegmentResponse, ReplayDeadLettersRequest, ReplayDeadLettersResponse,
-    RoomListResponse, RoomResponse, SnapshotListResponse, UpdateRoomRequest,
+    RoomListResponse, RoomResponse, SnapshotListResponse, UpdateRoomRequest, ViewerHeatQuery,
+    ViewerHeatResponse,
 };
 use crate::http::error::{ApiError, RequestContext};
 use crate::http::extract::{ApiJson, ApiPath, ApiQuery};
@@ -325,6 +326,43 @@ pub async fn list_room_snapshots(
             .list_snapshots(id, page)
             .await
             .map(|page| Json(SnapshotListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Aggregate room viewer counts into UTC minutes and host-present windows.
+#[utoipa::path(
+    get,
+    path = "/rooms/{id}/viewer-heat",
+    tag = "monitoring",
+    params(
+        ("id" = Uuid, Path, description = "Room identifier"),
+        ViewerHeatQuery
+    ),
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Viewer heat for the requested range", body = ViewerHeatResponse),
+        (status = 400, description = "Invalid time range", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 404, description = "Room not found", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn get_room_viewer_heat(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiPath(id): ApiPath<Uuid>,
+    ApiQuery(query): ApiQuery<ViewerHeatQuery>,
+) -> Response {
+    context.finish(
+        state
+            .monitoring
+            .viewer_heat(id, query.from, query.to)
+            .await
+            .map(|heat| {
+                Json(ViewerHeatResponse::new(id, query.from, query.to, heat)).into_response()
+            })
             .map_err(ApiError::from),
     )
 }

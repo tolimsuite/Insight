@@ -20,8 +20,8 @@ use crate::http::handlers::{
     __path_get_current_room_status, __path_get_host_face_profile, __path_get_host_live_status,
     __path_get_inbox_operations, __path_get_outbox_operations,
     __path_get_recording_segment_content, __path_get_room, __path_get_room_live_stream,
-    __path_health, __path_list_analysis_runs, __path_list_dead_letters,
-    __path_list_host_live_alerts, __path_list_recording_run_segments,
+    __path_get_room_viewer_heat, __path_health, __path_list_analysis_runs,
+    __path_list_dead_letters, __path_list_host_live_alerts, __path_list_recording_run_segments,
     __path_list_room_danmaku_messages, __path_list_room_live_sessions,
     __path_list_room_recording_runs, __path_list_room_snapshots, __path_list_rooms, __path_logout,
     __path_replay_dead_letters, __path_retry_recording_segment, __path_start_login,
@@ -29,10 +29,10 @@ use crate::http::handlers::{
     create_room, current_user, delete_host_face, delete_room, enroll_host_face, get_analysis_run,
     get_analysis_summary, get_current_room_status, get_host_face_profile, get_host_live_status,
     get_inbox_operations, get_outbox_operations, get_recording_segment_content, get_room,
-    get_room_live_stream, health, list_analysis_runs, list_dead_letters, list_host_live_alerts,
-    list_recording_run_segments, list_room_danmaku_messages, list_room_live_sessions,
-    list_room_recording_runs, list_room_snapshots, list_rooms, logout, replay_dead_letters,
-    retry_recording_segment, route_not_found, start_login, update_room,
+    get_room_live_stream, get_room_viewer_heat, health, list_analysis_runs, list_dead_letters,
+    list_host_live_alerts, list_recording_run_segments, list_room_danmaku_messages,
+    list_room_live_sessions, list_room_recording_runs, list_room_snapshots, list_rooms, logout,
+    replay_dead_letters, retry_recording_segment, route_not_found, start_login, update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
@@ -102,6 +102,7 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_current_room_status))
         .routes(routes!(get_room_live_stream))
         .routes(routes!(list_room_snapshots))
+        .routes(routes!(get_room_viewer_heat))
         .routes(routes!(list_room_live_sessions))
         .routes(routes!(stream_danmaku))
         .routes(routes!(list_room_recording_runs))
@@ -199,7 +200,9 @@ mod tests {
     };
     use insight_domain::room::MonitorRoom;
     use insight_domain::session::{LiveSession, LiveStatus};
-    use insight_domain::snapshot::RoomSnapshot;
+    use insight_domain::snapshot::{
+        RoomSnapshot, ViewerCountBucket, ViewerHeat, host_presence_intervals,
+    };
     use insight_shared::config::SessionSettings;
     use uuid::Uuid;
 
@@ -274,6 +277,7 @@ mod tests {
     struct FakeMonitoringState {
         sessions: Vec<LiveSession>,
         snapshots: Vec<RoomSnapshot>,
+        host_live_alerts: Vec<HostLiveAlert>,
     }
 
     #[async_trait]
@@ -359,6 +363,77 @@ mod tests {
                 .iter()
                 .filter(|snapshot| snapshot.room_id == room_id)
                 .count() as u64)
+        }
+
+        async fn viewer_heat(
+            &self,
+            room_id: Uuid,
+            from: chrono::DateTime<chrono::Utc>,
+            to: chrono::DateTime<chrono::Utc>,
+        ) -> Result<ViewerHeat, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            let mut snapshots: Vec<_> = state
+                .snapshots
+                .iter()
+                .filter(|snapshot| {
+                    snapshot.room_id == room_id
+                        && snapshot.is_live()
+                        && snapshot.captured_at >= from
+                        && snapshot.captured_at < to
+                        && snapshot.viewer_count.is_some()
+                })
+                .collect();
+            snapshots.sort_by_key(|snapshot| snapshot.captured_at);
+            let mut grouped: Vec<(chrono::DateTime<chrono::Utc>, Vec<u32>)> = Vec::new();
+            for snapshot in snapshots {
+                let bucket_start = chrono::DateTime::from_timestamp(
+                    snapshot.captured_at.timestamp().div_euclid(60) * 60,
+                    0,
+                )
+                .expect("minute bucket timestamp is valid");
+                let viewers = snapshot.viewer_count.expect("viewer count was filtered");
+                match grouped.last_mut() {
+                    Some((start, values)) if *start == bucket_start => values.push(viewers),
+                    _ => grouped.push((bucket_start, vec![viewers])),
+                }
+            }
+            let buckets = grouped
+                .into_iter()
+                .filter_map(|(bucket_start, viewers)| {
+                    let started_at = bucket_start.max(from);
+                    let ended_at = (bucket_start + chrono::Duration::minutes(1)).min(to);
+                    if ended_at <= started_at {
+                        return None;
+                    }
+                    let max_viewers = viewers.iter().copied().max().unwrap_or(0);
+                    let total: u64 = viewers.iter().map(|count| u64::from(*count)).sum();
+                    Some(ViewerCountBucket {
+                        started_at,
+                        ended_at,
+                        max_viewers,
+                        average_viewers: total as f64 / viewers.len() as f64,
+                        sample_count: viewers.len() as u32,
+                    })
+                })
+                .collect();
+            let mut alerts: Vec<_> = state
+                .host_live_alerts
+                .iter()
+                .filter(|alert| alert.room_id == room_id && alert.occurred_at < to)
+                .collect();
+            alerts.sort_by(|left, right| {
+                left.occurred_at
+                    .cmp(&right.occurred_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            let transitions: Vec<_> = alerts
+                .into_iter()
+                .map(|alert| (alert.kind, alert.occurred_at))
+                .collect();
+            Ok(ViewerHeat {
+                buckets,
+                host_intervals: host_presence_intervals(&transitions, from, to),
+            })
         }
 
         async fn list_sessions(
@@ -1602,6 +1677,164 @@ mod tests {
         .await;
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
         assert_eq!(response_json(missing).await["code"], "ROOM_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn viewer_heat_aggregates_minutes_and_host_windows() {
+        let (app, handles) = test_app_with_services();
+        let monitoring = &handles.monitoring;
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "viewer-heat-http").await;
+        let from = chrono::DateTime::from_timestamp(1_790_000_040, 0).unwrap();
+        let to = from + chrono::Duration::minutes(3);
+        let session_id = Uuid::now_v7();
+        {
+            let mut state = monitoring.state.lock().unwrap();
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    None,
+                    from + chrono::Duration::seconds(10),
+                    LiveStatus::Live,
+                    Some(20),
+                )
+                .unwrap(),
+            );
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    None,
+                    from + chrono::Duration::seconds(40),
+                    LiveStatus::Live,
+                    Some(40),
+                )
+                .unwrap(),
+            );
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    None,
+                    from + chrono::Duration::seconds(70),
+                    LiveStatus::Live,
+                    Some(30),
+                )
+                .unwrap(),
+            );
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    None,
+                    from + chrono::Duration::seconds(80),
+                    LiveStatus::Offline,
+                    Some(99),
+                )
+                .unwrap(),
+            );
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    None,
+                    from + chrono::Duration::seconds(90),
+                    LiveStatus::Live,
+                    None,
+                )
+                .unwrap(),
+            );
+            state.snapshots.push(
+                RoomSnapshot::new(
+                    room_id,
+                    None,
+                    from + chrono::Duration::seconds(130),
+                    LiveStatus::Live,
+                    Some(15),
+                )
+                .unwrap(),
+            );
+            state.host_live_alerts.extend([
+                HostLiveAlert::new(
+                    room_id,
+                    session_id,
+                    HostLiveAlertKind::HostLiveStarted,
+                    from - chrono::Duration::seconds(30),
+                    "present".to_string(),
+                    0,
+                    1,
+                    None,
+                ),
+                HostLiveAlert::new(
+                    room_id,
+                    session_id,
+                    HostLiveAlertKind::HostLiveEnded,
+                    from + chrono::Duration::seconds(50),
+                    "absent".to_string(),
+                    0,
+                    0,
+                    None,
+                ),
+                HostLiveAlert::new(
+                    room_id,
+                    session_id,
+                    HostLiveAlertKind::HostLiveStarted,
+                    from + chrono::Duration::seconds(100),
+                    "present".to_string(),
+                    0,
+                    1,
+                    None,
+                ),
+            ]);
+        }
+
+        let from_text = from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let to_text = to.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let uri = format!("{API_PREFIX}/rooms/{id}/viewer-heat?from={from_text}&to={to_text}");
+        let response = send(&app, room_request(Method::GET, &uri, &cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["roomId"], room_id.to_string());
+        assert_eq!(body["bucketSeconds"], 60);
+        let buckets = body["buckets"].as_array().unwrap();
+        assert_eq!(buckets.len(), 3);
+        assert_eq!(buckets[0]["maxViewers"], 40);
+        assert_eq!(buckets[0]["sampleCount"], 2);
+        assert!((buckets[0]["averageViewers"].as_f64().unwrap() - 30.0).abs() < 1e-9);
+        assert_eq!(buckets[1]["maxViewers"], 30);
+        assert_eq!(buckets[1]["sampleCount"], 1);
+        assert_eq!(buckets[2]["maxViewers"], 15);
+        let intervals = body["hostIntervals"].as_array().unwrap();
+        assert_eq!(intervals.len(), 2);
+        assert!(intervals[0]["endedAt"].is_string());
+        assert!(intervals[1]["endedAt"].is_null());
+
+        let invalid = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/viewer-heat?from={from_text}&to={from_text}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid).await["code"],
+            "INVALID_VIEWER_HEAT_RANGE"
+        );
+
+        let missing = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/rooms/{}/viewer-heat?from={from_text}&to={to_text}",
+                    Uuid::now_v7()
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

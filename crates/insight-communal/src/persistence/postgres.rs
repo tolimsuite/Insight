@@ -24,7 +24,9 @@ use insight_domain::recording::{
 };
 use insight_domain::room::MonitorRoom;
 use insight_domain::session::{LiveSession, LiveStatus};
-use insight_domain::snapshot::RoomSnapshot;
+use insight_domain::snapshot::{
+    HostPresenceInterval, RoomSnapshot, ViewerCountBucket, ViewerHeat, host_presence_intervals,
+};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -210,6 +212,20 @@ struct SnapshotRow {
     viewer_count: Option<i64>,
 }
 
+#[derive(sqlx::FromRow)]
+struct ViewerCountBucketRow {
+    bucket_start: DateTime<Utc>,
+    max_viewers: i64,
+    average_viewers: f64,
+    sample_count: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct HostLiveTransitionRow {
+    kind: String,
+    occurred_at: DateTime<Utc>,
+}
+
 fn snapshot_from_row(row: SnapshotRow) -> Result<RoomSnapshot, RepositoryError> {
     let status = match row.status.as_str() {
         "live" => LiveStatus::Live,
@@ -367,6 +383,78 @@ impl MonitoringReadRepository for PostgresMonitoringRepository {
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
         u64::try_from(count)
             .map_err(|_| RepositoryError::InvalidData("negative snapshot count".to_string()))
+    }
+
+    async fn viewer_heat(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<ViewerHeat, RepositoryError> {
+        let rows = sqlx::query_as::<_, ViewerCountBucketRow>(
+            "SELECT date_trunc('minute', captured_at) AS bucket_start, MAX(viewer_count)::bigint AS max_viewers, AVG(viewer_count)::float8 AS average_viewers, COUNT(*)::bigint AS sample_count FROM insight_room_snapshot WHERE room_id = $1 AND captured_at >= $2 AND captured_at < $3 AND status = 'live' AND viewer_count IS NOT NULL GROUP BY 1 ORDER BY 1",
+        )
+        .bind(room_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        let mut buckets = Vec::with_capacity(rows.len());
+        for row in rows {
+            let max_viewers = u32::try_from(row.max_viewers).map_err(|_| {
+                RepositoryError::InvalidData("viewer count is out of range".to_string())
+            })?;
+            let sample_count = u32::try_from(row.sample_count).map_err(|_| {
+                RepositoryError::InvalidData("viewer sample count is out of range".to_string())
+            })?;
+            if !row.average_viewers.is_finite() {
+                return Err(RepositoryError::InvalidData(
+                    "viewer count average is not finite".to_string(),
+                ));
+            }
+            let started_at = row.bucket_start.max(from);
+            let ended_at = (row.bucket_start + chrono::Duration::minutes(1)).min(to);
+            if ended_at <= started_at {
+                continue;
+            }
+            buckets.push(ViewerCountBucket {
+                started_at,
+                ended_at,
+                max_viewers,
+                average_viewers: row.average_viewers,
+                sample_count,
+            });
+        }
+
+        let rows = sqlx::query_as::<_, HostLiveTransitionRow>(
+            "WITH transitions AS ((SELECT id, kind, occurred_at FROM insight_host_live_alert WHERE room_id = $1 AND occurred_at < $2 ORDER BY occurred_at DESC, id DESC LIMIT 1) UNION ALL (SELECT id, kind, occurred_at FROM insight_host_live_alert WHERE room_id = $1 AND occurred_at >= $2 AND occurred_at < $3)) SELECT kind, occurred_at FROM transitions ORDER BY occurred_at ASC, id ASC",
+        )
+        .bind(room_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        let mut transitions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let kind = match row.kind.as_str() {
+                "host_live_started" => HostLiveAlertKind::HostLiveStarted,
+                "host_live_ended" => HostLiveAlertKind::HostLiveEnded,
+                other => {
+                    return Err(RepositoryError::InvalidData(format!(
+                        "unknown host-live alert kind: {other}"
+                    )));
+                }
+            };
+            transitions.push((kind, row.occurred_at));
+        }
+        let host_intervals: Vec<HostPresenceInterval> =
+            host_presence_intervals(&transitions, from, to);
+        Ok(ViewerHeat {
+            buckets,
+            host_intervals,
+        })
     }
 
     async fn list_sessions(

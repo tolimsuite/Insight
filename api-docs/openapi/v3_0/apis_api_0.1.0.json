@@ -3222,6 +3222,114 @@
           }
         ]
       }
+    },
+    "/apis/insight.tolim.cn/v1/rooms/{id}/viewer-heat": {
+      "get": {
+        "tags": [
+          "monitoring"
+        ],
+        "summary": "Aggregate room viewer counts into UTC minutes and host-present windows.",
+        "operationId": "get_room_viewer_heat",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Room identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive start of the range (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive end of the range (RFC 3339).",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Viewer heat for the requested range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewerHeatResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid time range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -4249,6 +4357,26 @@
           }
         }
       },
+      "HostPresenceIntervalResponse": {
+        "type": "object",
+        "description": "One host-present window over the requested range.",
+        "required": [
+          "startedAt"
+        ],
+        "properties": {
+          "endedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end, or null while the host is still present.",
+            "nullable": true
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive start of the window."
+          }
+        }
+      },
       "InboxOperationsResponse": {
         "type": "object",
         "description": "Inbox counts and one page of recent rows.",
@@ -5096,6 +5224,95 @@
             "type": "string",
             "description": "Public room URL.",
             "nullable": true
+          }
+        }
+      },
+      "ViewerHeatBucketResponse": {
+        "type": "object",
+        "description": "Viewer counts aggregated into one UTC minute.",
+        "required": [
+          "startedAt",
+          "endedAt",
+          "maxViewers",
+          "averageViewers",
+          "sampleCount"
+        ],
+        "properties": {
+          "averageViewers": {
+            "type": "number",
+            "format": "double",
+            "description": "Mean viewer count across snapshots that reported a count."
+          },
+          "endedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive bucket end."
+          },
+          "maxViewers": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Highest viewer count reported in the bucket.",
+            "minimum": 0
+          },
+          "sampleCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of live snapshots with a viewer count in the bucket.",
+            "minimum": 0
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive bucket start."
+          }
+        }
+      },
+      "ViewerHeatResponse": {
+        "type": "object",
+        "description": "Viewer heat and host-presence evidence for one room time range.",
+        "required": [
+          "roomId",
+          "from",
+          "to",
+          "bucketSeconds",
+          "buckets",
+          "hostIntervals"
+        ],
+        "properties": {
+          "bucketSeconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Width of each viewer-count bucket in seconds.",
+            "minimum": 0
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ViewerHeatBucketResponse"
+            },
+            "description": "Aggregated viewer counts in ascending time order; empty buckets are omitted."
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Inclusive start of the requested range."
+          },
+          "hostIntervals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostPresenceIntervalResponse"
+            },
+            "description": "Host-present windows derived from host-live transition alerts."
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room whose snapshots were aggregated."
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Exclusive end of the requested range."
           }
         }
       }

@@ -234,6 +234,12 @@ impl From<MonitoringQueryError> for ApiError {
                 "Room not found",
                 Some("The requested room does not exist.".to_string()),
             ),
+            MonitoringQueryError::InvalidRange(message) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_VIEWER_HEAT_RANGE",
+                "Invalid viewer heat time range",
+                Some(message),
+            ),
             MonitoringQueryError::Repository(error) => from_repository(error),
         }
     }

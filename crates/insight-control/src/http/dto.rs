@@ -20,7 +20,7 @@ use insight_domain::platform::Platform;
 use insight_domain::recording::{RecordingRun, RecordingSegment};
 use insight_domain::room::{MonitorRoom, MonitorRoomUpdate, NewMonitorRoom};
 use insight_domain::session::LiveSession;
-use insight_domain::snapshot::RoomSnapshot;
+use insight_domain::snapshot::{RoomSnapshot, ViewerHeat};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -281,6 +281,92 @@ impl From<MonitoringPage<RoomSnapshot>> for SnapshotListResponse {
             total: page.total,
             page: page.page,
             size: page.size,
+        }
+    }
+}
+
+/// Query parameters for a room viewer-heat time range.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerHeatQuery {
+    /// Inclusive start of the range (RFC 3339).
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the range (RFC 3339).
+    pub to: DateTime<Utc>,
+}
+
+/// Viewer counts aggregated into one UTC minute.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerHeatBucketResponse {
+    /// Inclusive bucket start.
+    pub started_at: DateTime<Utc>,
+    /// Exclusive bucket end.
+    pub ended_at: DateTime<Utc>,
+    /// Highest viewer count reported in the bucket.
+    pub max_viewers: u32,
+    /// Mean viewer count across snapshots that reported a count.
+    pub average_viewers: f64,
+    /// Number of live snapshots with a viewer count in the bucket.
+    pub sample_count: u32,
+}
+
+/// One host-present window over the requested range.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPresenceIntervalResponse {
+    /// Inclusive start of the window.
+    pub started_at: DateTime<Utc>,
+    /// Exclusive end, or null while the host is still present.
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
+/// Viewer heat and host-presence evidence for one room time range.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewerHeatResponse {
+    /// Room whose snapshots were aggregated.
+    pub room_id: Uuid,
+    /// Inclusive start of the requested range.
+    pub from: DateTime<Utc>,
+    /// Exclusive end of the requested range.
+    pub to: DateTime<Utc>,
+    /// Width of each viewer-count bucket in seconds.
+    pub bucket_seconds: u32,
+    /// Aggregated viewer counts in ascending time order; empty buckets are omitted.
+    pub buckets: Vec<ViewerHeatBucketResponse>,
+    /// Host-present windows derived from host-live transition alerts.
+    pub host_intervals: Vec<HostPresenceIntervalResponse>,
+}
+
+impl ViewerHeatResponse {
+    /// Build a transport response from the aggregated heat and requested range.
+    pub fn new(room_id: Uuid, from: DateTime<Utc>, to: DateTime<Utc>, heat: ViewerHeat) -> Self {
+        Self {
+            room_id,
+            from,
+            to,
+            bucket_seconds: 60,
+            buckets: heat
+                .buckets
+                .into_iter()
+                .map(|bucket| ViewerHeatBucketResponse {
+                    started_at: bucket.started_at,
+                    ended_at: bucket.ended_at,
+                    max_viewers: bucket.max_viewers,
+                    average_viewers: bucket.average_viewers,
+                    sample_count: bucket.sample_count,
+                })
+                .collect(),
+            host_intervals: heat
+                .host_intervals
+                .into_iter()
+                .map(|interval| HostPresenceIntervalResponse {
+                    started_at: interval.started_at,
+                    ended_at: interval.ended_at,
+                })
+                .collect(),
         }
     }
 }

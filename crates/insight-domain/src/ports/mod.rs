@@ -10,7 +10,7 @@ use crate::platform::Platform;
 use crate::recording::{RecordingRun, RecordingSegment};
 use crate::room::MonitorRoom;
 use crate::session::{LiveRoomObservation, LiveSession};
-use crate::snapshot::RoomSnapshot;
+use crate::snapshot::{RoomSnapshot, ViewerHeat};
 
 /// Errors a repository can return.
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +90,14 @@ pub trait MonitoringReadRepository: Send + Sync {
 
     /// Count snapshots recorded for a room.
     async fn count_snapshots(&self, room_id: Uuid) -> Result<u64, RepositoryError>;
+
+    /// Aggregate viewer counts into UTC-minute buckets and derive host-present windows.
+    async fn viewer_heat(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<ViewerHeat, RepositoryError>;
 
     /// List live sessions for a room, newest first.
     async fn list_sessions(

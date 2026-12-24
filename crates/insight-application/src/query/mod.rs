@@ -12,7 +12,7 @@ use insight_domain::ports::{
 };
 use insight_domain::recording::{RecordingRun, RecordingSegment, RecordingSegmentStatus};
 use insight_domain::session::{LiveSession, LiveStatus};
-use insight_domain::snapshot::RoomSnapshot;
+use insight_domain::snapshot::{RoomSnapshot, ViewerHeat};
 use thiserror::Error;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -29,6 +29,9 @@ pub enum MonitoringQueryError {
     /// The requested room does not exist.
     #[error("room not found")]
     RoomNotFound,
+    /// A viewer-heat time range is empty or too wide.
+    #[error("{0}")]
+    InvalidRange(String),
     /// The read repository failed.
     #[error(transparent)]
     Repository(#[from] RepositoryError),
@@ -187,6 +190,27 @@ impl MonitoringQueryService {
             page: page.page(),
             size: page.size(),
         })
+    }
+
+    /// Aggregate viewer counts into minutes and derive host-present windows for a range.
+    pub async fn viewer_heat(
+        &self,
+        room_id: Uuid,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<ViewerHeat, MonitoringQueryError> {
+        if from >= to {
+            return Err(MonitoringQueryError::InvalidRange(
+                "viewer heat range must start before it ends".to_string(),
+            ));
+        }
+        if to - from > chrono::Duration::hours(48) {
+            return Err(MonitoringQueryError::InvalidRange(
+                "viewer heat range must not exceed 48 hours".to_string(),
+            ));
+        }
+        self.ensure_room(room_id).await?;
+        Ok(self.snapshots.viewer_heat(room_id, from, to).await?)
     }
 
     /// Return one page of live sessions for a room, newest first.
