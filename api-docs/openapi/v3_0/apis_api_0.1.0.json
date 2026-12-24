@@ -152,8 +152,15 @@
         "summary": "Revoke the current server-side session.",
         "operationId": "logout",
         "responses": {
-          "204": {
-            "description": "Session revoked"
+          "200": {
+            "description": "Session revoked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogoutResponse"
+                }
+              }
+            }
           },
           "401": {
             "description": "Authentication required",
@@ -4776,6 +4783,19 @@
           "url": {
             "type": "string",
             "description": "Short-lived FLV media URL resolved from the platform's live room data."
+          }
+        }
+      },
+      "LogoutResponse": {
+        "type": "object",
+        "description": "Result of revoking the current server-side session.",
+        "required": [
+          "logoutUrl"
+        ],
+        "properties": {
+          "logoutUrl": {
+            "type": "string",
+            "description": "BrainID end-session URL the browser must visit to finish logout."
           }
         }
       },

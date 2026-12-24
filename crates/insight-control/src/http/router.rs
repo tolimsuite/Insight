@@ -145,14 +145,20 @@ where
         SameSiteSetting::Lax => SameSite::Lax,
         SameSiteSetting::None => SameSite::None,
     };
-    SessionManagerLayer::new(store)
+    let layer = SessionManagerLayer::new(store)
         .with_name(settings.cookie_name.clone())
         .with_secure(settings.cookie_secure)
         .with_same_site(same_site)
         .with_http_only(true)
         .with_expiry(Expiry::OnInactivity(Duration::seconds(
             i64::try_from(settings.idle_timeout_secs).unwrap_or(i64::MAX),
-        )))
+        )));
+    let cookie_domain = settings.cookie_domain.trim();
+    if cookie_domain.is_empty() {
+        layer
+    } else {
+        layer.with_domain(cookie_domain.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -218,7 +224,10 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::auth::{AuthState, SESSION_IDENTITY_KEY, SessionIdentity, UserType};
+    use crate::auth::{
+        AuthState, SESSION_ID_TOKEN_KEY, SESSION_IDENTITY_KEY,
+        SESSION_POST_LOGOUT_REDIRECT_URI_KEY, SessionIdentity, UserType,
+    };
 
     #[derive(Default)]
     struct FakeRoomRepository {
@@ -1139,6 +1148,17 @@ mod tests {
             .insert(SESSION_IDENTITY_KEY, &identity)
             .await
             .expect("test session stores identity");
+        session
+            .insert(SESSION_ID_TOKEN_KEY, "test-id-token".to_string())
+            .await
+            .expect("test session stores logout token hint");
+        session
+            .insert(
+                SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
+                "https://insight.test/".to_string(),
+            )
+            .await
+            .expect("test session stores logout redirect URI");
     }
 
     async fn login_as_user(session: Session) -> StatusCode {
@@ -1264,6 +1284,7 @@ mod tests {
             MemoryStore::default(),
             &SessionSettings {
                 cookie_secure: false,
+                cookie_domain: "insight.test".to_string(),
                 ..SessionSettings::default()
             },
         );
@@ -1493,7 +1514,35 @@ mod tests {
                 .unwrap(),
         )
         .await;
-        assert_eq!(logout.status(), StatusCode::NO_CONTENT);
+        assert_eq!(logout.status(), StatusCode::OK);
+        let logout_body = response_json(logout).await;
+        let logout_url = openidconnect::url::Url::parse(
+            logout_body["logoutUrl"]
+                .as_str()
+                .expect("logout returns a URL"),
+        )
+        .expect("logout URL is valid");
+        assert_eq!(
+            logout_url.as_str().split('?').next(),
+            Some("https://brainid.test/oauth2/logout")
+        );
+        let logout_query: std::collections::HashMap<_, _> = logout_url.query_pairs().collect();
+        assert_eq!(
+            logout_query
+                .get("id_token_hint")
+                .map(|value| value.as_ref()),
+            Some("test-id-token")
+        );
+        assert_eq!(
+            logout_query.get("client_id").map(|value| value.as_ref()),
+            Some("insight")
+        );
+        assert_eq!(
+            logout_query
+                .get("post_logout_redirect_uri")
+                .map(|value| value.as_ref()),
+            Some("https://insight.test/")
+        );
         let after_logout = send(
             &app,
             Request::builder()
@@ -1641,11 +1690,9 @@ mod tests {
             .get(header::SET_COOKIE)
             .expect("login starts a server-side session")
             .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .to_string();
+            .unwrap();
+        assert!(cookie.to_ascii_lowercase().contains("domain=insight.test"));
+        let cookie = cookie.split(';').next().unwrap().to_string();
 
         let callback = send(
             &app,

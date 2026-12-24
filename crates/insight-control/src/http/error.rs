@@ -254,7 +254,7 @@ impl From<AuthFlowError> for ApiError {
                 api.source = Some(Box::new(error));
                 api
             }
-            AuthFlowError::Session(_) => Self::internal(error),
+            AuthFlowError::Session(_) | AuthFlowError::MissingLogoutToken => Self::internal(error),
         }
     }
 }

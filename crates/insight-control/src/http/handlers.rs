@@ -19,7 +19,7 @@ use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceError};
 use insight_domain::room::MonitorRoomUpdate;
 
-use crate::auth::{Audience, AuthState, SessionIdentity};
+use crate::auth::{Audience, SessionIdentity};
 use crate::http::dto::LiveStreamResponse;
 use crate::http::dto::{
     AnalysisBackfillRequest, AnalysisBackfillResponse, AnalysisRunDetailResponse,
@@ -27,11 +27,12 @@ use crate::http::dto::{
     CreateRoomRequest, CurrentMonitoringResponse, CurrentUserResponse, DanmakuHistoryQuery,
     DanmakuMessageListResponse, DeadLetterListResponse, DeadLetterQuery, DeadLetterResponse,
     HealthResponse, HostFaceProfileResponse, HostLiveAlertListResponse, HostLiveStatusResponse,
-    InboxOperationsResponse, ListRoomsQuery, LiveSessionListResponse, ObjectStorageSettingsRequest,
-    ObjectStorageSettingsResponse, OutboxOperationsResponse, ProblemDetails,
-    RecordingRunListResponse, RecordingSegmentListResponse, RecordingSegmentResponse,
-    ReplayDeadLettersRequest, ReplayDeadLettersResponse, RoomListResponse, RoomResponse,
-    SnapshotListResponse, UpdateRoomRequest, ViewerHeatQuery, ViewerHeatResponse,
+    InboxOperationsResponse, ListRoomsQuery, LiveSessionListResponse, LogoutResponse,
+    ObjectStorageSettingsRequest, ObjectStorageSettingsResponse, OutboxOperationsResponse,
+    ProblemDetails, RecordingRunListResponse, RecordingSegmentListResponse,
+    RecordingSegmentResponse, ReplayDeadLettersRequest, ReplayDeadLettersResponse,
+    RoomListResponse, RoomResponse, SnapshotListResponse, UpdateRoomRequest, ViewerHeatQuery,
+    ViewerHeatResponse,
 };
 use crate::http::error::{ApiError, RequestContext};
 use crate::http::extract::{ApiJson, ApiPath, ApiQuery};
@@ -1032,14 +1033,18 @@ pub async fn current_user(Extension(identity): Extension<SessionIdentity>) -> Re
     tag = "auth",
     security(("sessionCookie" = [])),
     responses(
-        (status = 204, description = "Session revoked"),
+        (status = 200, description = "Session revoked", body = LogoutResponse),
         (status = 401, description = "Authentication required", body = ProblemDetails),
         (status = 500, description = "Internal server error", body = ProblemDetails)
     )
 )]
-pub async fn logout(Extension(context): Extension<RequestContext>, session: Session) -> Response {
-    match AuthState::logout(&session).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+pub async fn logout(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    session: Session,
+) -> Response {
+    match state.auth.logout(&session).await {
+        Ok(logout_url) => Json(LogoutResponse { logout_url }).into_response(),
         Err(error) => context.reject(ApiError::from(error)),
     }
 }

@@ -24,6 +24,8 @@ import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError
 // @ts-ignore
 import type { CurrentUserResponse } from '../models';
 // @ts-ignore
+import type { LogoutResponse } from '../models';
+// @ts-ignore
 import type { ProblemDetails } from '../models';
 /**
  * AuthApi - axios parameter creator
@@ -220,7 +222,7 @@ export const AuthApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async logout(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async logout(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<LogoutResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.logout(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AuthApi.logout']?.[localVarOperationServerIndex]?.url;
@@ -273,7 +275,7 @@ export const AuthApiFactory = function (configuration?: Configuration, basePath?
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        logout(options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        logout(options?: RawAxiosRequestConfig): AxiosPromise<LogoutResponse> {
             return localVarFp.logout(options).then((request) => request(axios, basePath));
         },
         /**

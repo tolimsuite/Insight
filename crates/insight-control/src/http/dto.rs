@@ -903,6 +903,14 @@ impl From<SessionIdentity> for CurrentUserResponse {
     }
 }
 
+/// Result of revoking the current server-side session.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LogoutResponse {
+    /// BrainID end-session URL the browser must visit to finish logout.
+    pub logout_url: String,
+}
+
 /// RFC 9457 problem details returned for every API error.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

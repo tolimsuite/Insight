@@ -101,6 +101,10 @@ pub struct OidcSettings {
     pub user_redirect_uri: String,
     /// Callback URL registered for the admin sign-in flow.
     pub admin_redirect_uri: String,
+    /// Post-logout URL registered for the user-facing app.
+    pub user_post_logout_redirect_uri: String,
+    /// Post-logout URL registered for the admin console.
+    pub admin_post_logout_redirect_uri: String,
     /// Additional scopes requested after the mandatory `openid` scope.
     ///
     /// BrainID's `profile` claims currently include an `updated_at` string that openidconnect
@@ -117,6 +121,14 @@ impl fmt::Debug for OidcSettings {
             .field("client_secret", &"<redacted>")
             .field("user_redirect_uri", &self.user_redirect_uri)
             .field("admin_redirect_uri", &self.admin_redirect_uri)
+            .field(
+                "user_post_logout_redirect_uri",
+                &self.user_post_logout_redirect_uri,
+            )
+            .field(
+                "admin_post_logout_redirect_uri",
+                &self.admin_post_logout_redirect_uri,
+            )
             .field("scopes", &self.scopes)
             .finish()
     }
@@ -132,6 +144,8 @@ pub struct SessionSettings {
     pub cookie_secure: bool,
     /// SameSite attribute of the session cookie.
     pub cookie_same_site: SameSiteSetting,
+    /// Shared parent cookie domain; empty keeps cookies host-only.
+    pub cookie_domain: String,
     /// Inactivity timeout in seconds.
     pub idle_timeout_secs: u64,
 }
@@ -142,6 +156,7 @@ impl Default for SessionSettings {
             cookie_name: "insight_session".to_string(),
             cookie_secure: true,
             cookie_same_site: SameSiteSetting::Lax,
+            cookie_domain: String::new(),
             idle_timeout_secs: 28_800,
         }
     }
@@ -654,6 +669,17 @@ impl Settings {
                 "session.cookie_name must not be empty".to_string(),
             ));
         }
+        let cookie_domain = self.session.cookie_domain.trim();
+        if !cookie_domain.is_empty()
+            && cookie_domain
+                .chars()
+                .any(|character| character.is_whitespace() || matches!(character, '/' | ':' | ';'))
+        {
+            return Err(SettingsError::Invalid(
+                "session.cookie_domain must be a bare domain name without a scheme or port"
+                    .to_string(),
+            ));
+        }
         if self.session.idle_timeout_secs == 0 {
             return Err(SettingsError::Invalid(
                 "session.idle_timeout_secs must be greater than zero".to_string(),
@@ -936,6 +962,14 @@ fn validate_oidc_settings(settings: &OidcSettings) -> Result<(), SettingsError> 
         ("client_secret", settings.client_secret.as_str()),
         ("user_redirect_uri", settings.user_redirect_uri.as_str()),
         ("admin_redirect_uri", settings.admin_redirect_uri.as_str()),
+        (
+            "user_post_logout_redirect_uri",
+            settings.user_post_logout_redirect_uri.as_str(),
+        ),
+        (
+            "admin_post_logout_redirect_uri",
+            settings.admin_post_logout_redirect_uri.as_str(),
+        ),
     ] {
         if value.trim().is_empty() {
             return Err(SettingsError::Invalid(format!(
@@ -958,6 +992,7 @@ mod tests {
         assert_eq!(settings.recording.retention_scan_interval_secs, 3_600);
         assert!(!settings.realtime.enabled);
         assert!(settings.oidc.scopes.is_empty());
+        assert!(settings.session.cookie_domain.is_empty());
         assert_eq!(settings.realtime.sample_interval_secs, 5);
         assert_eq!(settings.realtime.present_confirmations, 2);
         assert_eq!(settings.realtime.absent_confirmations, 2);
@@ -1051,6 +1086,8 @@ mod tests {
             client_secret: "secret".to_string(),
             user_redirect_uri: "http://localhost:4200/auth/callback/user".to_string(),
             admin_redirect_uri: "http://localhost:4300/auth/callback/admin".to_string(),
+            user_post_logout_redirect_uri: "http://localhost:4200/".to_string(),
+            admin_post_logout_redirect_uri: "http://localhost:4300/".to_string(),
             ..OidcSettings::default()
         };
         assert!(validate_oidc_settings(&settings).is_ok());
@@ -1059,6 +1096,48 @@ mod tests {
         settings.admin_redirect_uri = "http://localhost:4300/auth/callback/admin".to_string();
         settings.client_id.clear();
         assert!(validate_oidc_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn oidc_application_requires_registered_logout_redirects() {
+        let mut settings = OidcSettings {
+            issuer_url: "https://brainid.example/oidc".to_string(),
+            client_id: "insight".to_string(),
+            client_secret: "secret".to_string(),
+            user_redirect_uri: "https://visual.example/auth/callback/user".to_string(),
+            admin_redirect_uri: "https://mgt.example/auth/callback/admin".to_string(),
+            user_post_logout_redirect_uri: "https://visual.example/".to_string(),
+            admin_post_logout_redirect_uri: "https://mgt.example/".to_string(),
+            ..OidcSettings::default()
+        };
+        assert!(validate_oidc_settings(&settings).is_ok());
+        settings.user_post_logout_redirect_uri.clear();
+        assert!(validate_oidc_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn session_cookie_domain_rejects_urls_but_accepts_shared_hosts() {
+        let mut settings = Settings {
+            database: DatabaseSettings {
+                url: "postgres://localhost/insight".to_string(),
+                ..DatabaseSettings::default()
+            },
+            oidc: OidcSettings {
+                issuer_url: "https://brainid.example/oidc".to_string(),
+                client_id: "insight".to_string(),
+                client_secret: "secret".to_string(),
+                user_redirect_uri: "https://visual.example/auth/callback/user".to_string(),
+                admin_redirect_uri: "https://mgt.example/auth/callback/admin".to_string(),
+                user_post_logout_redirect_uri: "https://visual.example/".to_string(),
+                admin_post_logout_redirect_uri: "https://mgt.example/".to_string(),
+                ..OidcSettings::default()
+            },
+            ..Settings::default()
+        };
+        settings.session.cookie_domain = "example".to_string();
+        assert!(settings.validate().is_ok());
+        settings.session.cookie_domain = "https://example".to_string();
+        assert!(settings.validate().is_err());
     }
 
     #[test]
