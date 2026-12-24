@@ -415,11 +415,10 @@ code depends on a new or replacement choice. Versions were checked against crate
   it builds the Umi visual/mgt apps, then the `insight-apps` and `insight-worker` binaries,
   and runs them with nginx and supervisord as UID/GID 10001.
   FFmpeg is statically embedded via ffmpeg-next, so no FFmpeg executable is installed.
-  OpenCV is linked statically from Debian's `libopencv-dev` archives through
-  `OPENCV_LINK_LIBS` (the seven modules required by the enabled `objdetect` feature plus TBB,
-  zlib, protobuf, BLAS/LAPACK, and GLX); the build fails if a release binary has a
-  `libopencv` dynamic dependency. The runtime image installs no `libopencv*` package, only
-  the remaining shared dependencies (including the C++ runtime).
+  OpenCV is linked from Debian's `libopencv-dev` shared libraries; the runtime image
+  installs `libopencv-dev`. Do not statically link OpenCV DNN while `ort-sys` bundles
+  protobuf-lite: the linker resolves OpenCV's protobuf calls to ONNX Runtime's incompatible
+  copy and realtime YuNet initialization crashes.
   The Rust build stage installs build-essential, clang, libclang-dev, nasm, pkg-config,
   and perl for the ffmpeg-next bindgen/FFmpeg build.
 - `deploy/docker-compose.yml` defines exactly one service, `insight`, built from the

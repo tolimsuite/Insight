@@ -337,10 +337,10 @@ These instructions apply to the entire repository.
   that container. Nginx host-routes `INSIGHT_VISUAL_DOMAIN` to visual and `INSIGHT_MGT_DOMAIN`
   to mgt, proxies `/apis/` to `127.0.0.1:18080`, and exposes 8080 (or optional 8443 TLS with
   certificates from `deploy/certs/`). PostgreSQL, Redis, RabbitMQ, object storage, and OIDC
-  stay external; load a Liquibase-migrated database before first start. OpenCV is linked
-  statically into the backend from Debian's `libopencv-dev` archives; the runtime image
-  installs no `libopencv*` package and keeps only the remaining shared libraries those
-  archives require. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to the dotted common parent of the
+  stay external; load a Liquibase-migrated database before first start. OpenCV uses
+  Debian's shared libraries; keep its DNN archives dynamic while `ort-sys` bundles
+  protobuf-lite, because linking both statically crashes realtime YuNet startup. Set
+  `INSIGHT_SESSION__COOKIE_DOMAIN` to the dotted common parent of the
   frontend hostnames and register both post-logout URLs in BrainID. Persistent local data is
   under `/data`. Use `deploy/.env.example` as the deployment configuration template.
   The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external
