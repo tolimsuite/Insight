@@ -149,14 +149,18 @@ code depends on a new or replacement choice. Versions were checked against crate
   `${apiBasePath}/auth/login/{audience}` for the `user` or `admin` audience. Session state is
   the server-side HttpOnly `insight_session` cookie. There is no local password, public-secret
   or encrypted-password login path.
-- `AuthService` reads `/auth/me`, builds login URLs and posts `/auth/logout` (a 401 logout is
-  treated as an already-ended session). `installUnauthorizedHandler` calls the configured
-  401/403 handlers and ignores `/auth/*` URLs by default.
+- `AuthService` reads `/auth/me`, builds login URLs and posts `/auth/logout` for the BrainID
+  end-session URL (a 401 logout is treated as an already-ended session). `AuthProvider` passes
+  that URL to `onLogout` for browser navigation; if none is returned it clears the session
+  state locally. `installUnauthorizedHandler` calls the configured 401/403 handlers and
+  ignores `/auth/*` URLs by default.
 - `AuthProvider` bootstraps the session, exposes `currentUser`, `isAuthenticated`, `isAdmin`,
   `loading`, `sessionError`, `refresh`, `logout`, and `loginUrl`, checks the session every 25
-  seconds by default while visible, and calls `onSessionExpired` after an unauthorized periodic
-  check. `isAdmin` is only a UI convenience from the server-provided `userType`; authorization
-  stays server-side.
+  seconds by default while visible and when window focus/visibility returns, and calls
+  `onSessionExpired` after an unauthorized periodic check. `isAdmin` is only a UI convenience
+  from the server-provided `userType`; authorization stays server-side. Unauthenticated route
+  guards immediately replace the location with the BrainID login URL; they never render a
+  click-to-login screen.
 - React 19.3.1 / react-dom 19.3.1 are dev dependencies and React is a `^19.0.0` peer.
   Testing uses @testing-library/react 16.3.3, jsdom 31.3.0, @types/react 19.3.4,
   @types/react-dom 19.3.0, and Vitest. The package depends on the workspace
@@ -345,13 +349,21 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Register one BrainID OIDC application/client for Insight. `INSIGHT_OIDC__ISSUER_URL` is its
   app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuer; the single
   `INSIGHT_OIDC__CLIENT_ID`, `INSIGHT_OIDC__CLIENT_SECRET`, and issuer are shared by both
-  audience flows. Register the two explicit callback URLs in that same application and set
-  `INSIGHT_OIDC__USER_REDIRECT_URI` and `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; never accept a
-  dynamic redirect target. Discovery runs once at startup. The default additional OIDC scopes
+  audience flows. Register the two explicit callback URLs and both post-logout redirect URIs
+  in that same application and set the corresponding
+  `INSIGHT_OIDC__*_REDIRECT_URI` and `INSIGHT_OIDC__*_POST_LOGOUT_REDIRECT_URI` values;
+  never accept a dynamic redirect target. Discovery runs once at startup and must expose
+  `end_session_endpoint`. Login stores the ID token hint in the server-side session;
+  `/auth/logout` clears the session and returns the BrainID end-session URL with the matching
+  post-logout redirect URI. The default additional OIDC scopes
   are empty because BrainID's `profile` claims contain an `updated_at` string that
   openidconnect's Timestamp type rejects; `user_type` is still sent.
 - Server-side session: tower-sessions 0.15.0 with tower-sessions-sqlx-store 0.16.0
-  (PostgreSQL). The browser gets only an HttpOnly, Secure, SameSite=Lax session cookie.
+  (PostgreSQL). The browser receives an HttpOnly, Secure, SameSite=Lax session cookie; access
+  and refresh tokens stay server-side. The logout flow exposes the validated ID token only as
+  the required `id_token_hint` in the BrainID end-session URL. Set `session.cookie_domain` to
+  the shared parent of the `visual` and `mgt` hostnames so both frontends share one
+  server-side session and logout.
 - Role source: the `user_type` claim in the validated ID token. Valid values are `user` and
   `admin`. Missing or unknown values grant no admin access.
 - Verify signature (BrainID JWKS), issuer, audience, expiry and nonce before reading claims.

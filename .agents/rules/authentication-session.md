@@ -9,9 +9,9 @@ flows.
 - Use the `openidconnect` crate and Authorization Code flow with PKCE in `insight-control`.
 - Register one BrainID OIDC application/client for Insight. One issuer URL, client id and
   client secret serve both flows; the application registers explicit redirect URIs for the
-  `user` and `admin` frontend callbacks. Validate redirect, callback, and logout targets
-  against that configuration. The `audience` path segment only selects a registered callback
-  URI and never grants a role.
+  `user` and `admin` frontend callbacks and both post-logout redirect URIs. Validate redirect,
+  callback, logout, and post-logout targets against that configuration. The `audience` path
+  segment only selects a registered callback URI and never grants a role.
 - The only role source is the `user_type` claim in the validated ID token: `user` or `admin`.
   Missing or unknown values grant no admin access. Never trust roles from query parameters,
   headers, request bodies, cookies, or local storage.
@@ -19,9 +19,13 @@ flows.
   audience, expiry, not-before, and nonce before reading claims. Store state, nonce, and PKCE
   verifier in the server-side session and consume them once.
 - Use `tower-sessions` 0.15.0 with its PostgreSQL SQLx store 0.16.0 for server-side sessions.
-  Set the session cookie HttpOnly, Secure, SameSite=Lax. Never expose tokens to the browser;
-  exchange the code server-side and store only the identity fields needed for the session
-  (subject, username, user_type).
+  Set the session cookie HttpOnly, Secure, SameSite=Lax. Deployments with different `visual`
+  and `mgt` hostnames must set `session.cookie_domain` to their shared parent so both
+  frontends use the same session and one logout ends both. Exchange the code server-side and
+  keep access and refresh tokens out of browser code. Store identity fields and the validated
+  ID token in the server-side session. Its only browser exposure is the standard
+  `id_token_hint` query parameter on BrainID's end-session URL, which the browser immediately
+  visits and which must never be logged or persisted.
 - Admin endpoints require `user_type == "admin"`; user endpoints require an authenticated
   session. Enforce this centrally in `insight-control` middleware, not in individual handlers
   or by hiding UI.
@@ -29,8 +33,13 @@ flows.
   for the BrainID OIDC flow, `/auth/me` session reads, and `/auth/logout` with the HttpOnly
   `insight_session` cookie. Its `isAdmin` flag is a UI convenience only; never store a role
   or token in local storage or treat client state as authorization.
+- Unauthenticated route guards navigate directly to the BrainID login URL; never render a
+  click-to-login screen. The session is rechecked every 25 seconds and on window
+  focus/visibility so a session ended in the other frontend is noticed promptly.
 - There is no local password login, registration, password reset, or fallback role mechanism.
-- Logout revokes the server-side session; follow BrainID end-session when configured.
+- Logout revokes the shared server-side session and navigates the browser to BrainID's
+  discovered end-session endpoint with the server-held ID token hint and registered
+  post-logout redirect URI. The browser uses `location.replace` for this URL.
 
 ## Framework ownership
 

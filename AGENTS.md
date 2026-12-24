@@ -88,9 +88,10 @@ These instructions apply to the entire repository.
   `.agents/rules/tech-stack.md`.
 - `web/packages/site-authentication` (`@insight/site-authentication`) is the browser session
   package for the BrainID OIDC flow: `AuthService` reads `/auth/me`, builds
-  `/auth/login/{audience}` URLs and posts `/auth/logout`; its `./react` entry exports
-  `AuthProvider`/`useAuth` with session refresh, expiry handling and an `isAdmin` convenience.
-  It relies on the `insight_session` cookie and implements no local password login.
+  `/auth/login/{audience}` URLs and posts `/auth/logout` for the BrainID end-session URL; its
+  `./react` entry exports `AuthProvider`/`useAuth` with session refresh, expiry handling,
+  focus/visibility rechecks and an `isAdmin` convenience. It relies on the `insight_session`
+  cookie and implements no local password login.
 - Insight registers one BrainID OIDC application. Set `INSIGHT_OIDC__ISSUER_URL` to its
   app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuer together with one
   `INSIGHT_OIDC__CLIENT_ID` and `INSIGHT_OIDC__CLIENT_SECRET`. The same application registers
@@ -98,6 +99,12 @@ These instructions apply to the entire repository.
   `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; startup discovers that issuer once and builds both
   audience flows from the shared client. The `audience` path segment selects only the
   callback/UI flow, never a role. Do not set separate per-role issuers or client secrets.
+  The same app must register the two post-logout redirect URIs from
+  `INSIGHT_OIDC__USER_POST_LOGOUT_REDIRECT_URI` and
+  `INSIGHT_OIDC__ADMIN_POST_LOGOUT_REDIRECT_URI`. Login stores the ID token hint in the
+  server-side session; `POST /auth/logout` clears the session and returns BrainID's
+  end-session URL, which the frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
+  the shared parent of the `visual` and `mgt` hostnames so both use one session cookie.
 - Do not request BrainID's `profile` scope by default: it currently emits `updated_at` as a
   non-RFC3339 string, which makes `openidconnect` reject the token response. `user_type` is
   emitted without `profile`, so the default additional scopes stay empty. BrainID's password
@@ -108,13 +115,17 @@ These instructions apply to the entire repository.
 - `web/apps/visual` and `web/apps/mgt` are Umi Max 4.7.49 + Ant Design 6.7.4 apps. Both use
   `AuthProvider` behind a route guard. Visual starts the `user` sign-in flow and mgt the
   `admin` flow; both use the same OIDC application and client. The `user_type` claim still
-  decides access, and all current monitoring endpoints require an admin session. Authenticated non-admin users see a forbidden state.
-  Login starts at the API `/auth/login/{audience}` URL;
+  decides access, and all current monitoring endpoints require an admin session. Authenticated
+  non-admin users see a forbidden state. The route guard redirects unauthenticated users
+  automatically to the API `/auth/login/{audience}` URL, with no click-to-login screen;
   the registered OIDC `redirect_uri` is the frontend route `/auth/callback/{audience}`
   (dev: `http://localhost:4200/auth/callback/user` and
   `http://localhost:4300/auth/callback/admin`). That page calls `auth.completeLogin` and
   returns to the path remembered in session storage. Umi proxies `/apis` to
-  `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
+  `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`). `AuthProvider` rechecks
+  `/auth/me` every 25 seconds and on window focus/visibility; a 401 clears the user and the
+  guard goes to BrainID login again. A logout ends the shared server session and BrainID's
+  SSO session, so the other frontend sees the change on its next check.
 - `visual` uses the same `ProLayout` shell as mgt (`layout="mix"`, light nav, fixed header,
   fixed 216px sider) for its live console at `/` and `/rooms/:id`. The sider's own collapse
   control shrinks it to a 64px icon rail. Its `menuContentRender` holds equal-width
@@ -327,8 +338,9 @@ These instructions apply to the entire repository.
   stay external; load a Liquibase-migrated database before first start. OpenCV is linked
   statically into the backend from Debian's `libopencv-dev` archives; the runtime image
   installs no `libopencv*` package and keeps only the remaining shared libraries those
-  archives require. Persistent local data is under `/data`. Use `deploy/.env.example` as the
-  deployment configuration template.
+  archives require. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to the common parent of the
+  frontend hostnames and register both post-logout URLs in BrainID. Persistent local data is
+  under `/data`. Use `deploy/.env.example` as the deployment configuration template.
   The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external
   `1panel-network`, pulls the registry image, publishes `${INSIGHT_HTTP_PORT:-18080}:8080`,
   and uses `deploy/.env.1panel.example` for its DB/broker/OIDC variable names.
