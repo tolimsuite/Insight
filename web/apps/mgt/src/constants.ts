@@ -2,4 +2,4 @@ import type { Audience } from '@insight/site-authentication';
 
 // All current monitoring endpoints require an admin session; switch to 'user' when user-facing reads exist.
 export const LOGIN_AUDIENCE: Audience = 'admin';
-export const APP_NAME = 'Insight 管理后台';
+export const APP_NAME = '洞悉 Insight';

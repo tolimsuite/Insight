@@ -5,7 +5,7 @@ import routes from './routes';
 const API_PROXY_TARGET = process.env.INSIGHT_API_PROXY_TARGET ?? 'http://127.0.0.1:8080';
 
 export default defineConfig({
-  title: 'Insight 直播监控',
+  title: '洞悉 Insight',
   hash: true,
   esbuildMinifyIIFE: true,
   // Workspace packages are consumed as source; MFSU's dependency cache goes stale on their edits.

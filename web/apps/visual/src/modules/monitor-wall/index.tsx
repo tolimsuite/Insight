@@ -5,7 +5,6 @@ import {
   FilterOutlined,
   HistoryOutlined,
   LinkOutlined,
-  RadarChartOutlined,
   ReloadOutlined,
   SearchOutlined,
   VideoCameraOutlined
@@ -60,6 +59,8 @@ import { ProLayout } from '@ant-design/pro-components';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement, ReactNode } from 'react';
 
+import logoUrl from '@/assets/insight-logo.svg';
+import { APP_NAME } from '@/constants';
 import { UserMenu } from '@/components/user-menu';
 import { useErrorNotification } from '@/components/use-error-notification';
 import { apiClient } from '@/requests';
@@ -769,23 +770,15 @@ export default function MonitorWallPage(): ReactElement {
     <ProLayout
       layout="mix"
       navTheme="light"
-      title="Insight 直播监控"
+      title={APP_NAME}
       logo={
-        <span
+        <img
+          src={logoUrl}
+          alt=""
           aria-hidden
-          style={{
-            display: 'grid',
-            width: 32,
-            height: 32,
-            placeItems: 'center',
-            borderRadius: 9,
-            background: token.colorPrimary,
-            color: token.colorTextLightSolid,
-            fontSize: 17
-          }}
-        >
-          <RadarChartOutlined />
-        </span>
+          draggable={false}
+          style={{ display: 'block', width: 32, height: 32, objectFit: 'contain' }}
+        />
       }
       fixSiderbar
       fixedHeader
