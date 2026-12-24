@@ -25,14 +25,30 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       build-essential ca-certificates clang git libclang-dev libopencv-dev nasm pkg-config perl; \
     rm -rf /var/lib/apt/lists/*
+# Link-name packages for the system libraries referenced by the static OpenCV archives.
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      libblas-dev libglx-dev liblapack-dev libprotobuf-dev; \
+    rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY apps ./apps
+# Link the OpenCV modules selected by the crate from Debian's static archives.
+# The dynamic libraries at the end are dependencies of those static archives and
+# are installed explicitly in the runtime stage instead of any libopencv* package.
+ENV OPENCV_LINK_LIBS="static=opencv_objdetect,static=opencv_calib3d,static=opencv_features2d,static=opencv_dnn,static=opencv_flann,static=opencv_imgproc,static=opencv_core,dylib=tbb,dylib=z,dylib=protobuf,dylib=lapack,dylib=blas,dylib=GLX"
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release -p insight-apps -p insight-worker \
- && mkdir -p /out/bin \
- && cp target/release/insight-apps target/release/insight-worker /out/bin/
+    set -eux; \
+    cargo clean -p opencv; \
+    cargo build --locked --release -p insight-apps -p insight-worker; \
+    if readelf -d target/release/insight-apps target/release/insight-worker | grep -q 'libopencv'; then \
+      echo 'OpenCV must be statically linked' >&2; \
+      exit 1; \
+    fi; \
+    mkdir -p /out/bin; \
+    cp target/release/insight-apps target/release/insight-worker /out/bin/
 
 FROM ${RUNTIME_IMAGE} AS runtime
 ENV TZ=Asia/Shanghai \
@@ -44,11 +60,13 @@ ENV TZ=Asia/Shanghai \
     INSIGHT_RECORDING__SPOOL_DIR=/data/recording-spool \
     INSIGHT_STORAGE__ROOT=/data/recordings \
     INSIGHT_ANALYTICS__SPOOL_DIR=/data/analytics-spool
+# OpenCV is linked statically; install only its remaining shared dependencies.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl gettext-base libopencv-dev nginx supervisor tzdata; \
+      ca-certificates curl gettext-base libblas3 libgcc-s1 libglx0 libgfortran5 \
+      liblapack3 libprotobuf32t64 libstdc++6 libtbb12 nginx supervisor tzdata zlib1g; \
     rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default /etc/supervisor/conf.d/*; \
     mkdir -p /app/bin /app/config /app/frontends/visual /app/frontends/mgt \
       /app/logs /app/run/nginx /data /etc/nginx/templates /etc/nginx/snippets; \
