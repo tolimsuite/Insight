@@ -55,12 +55,18 @@ function SessionWatcher() {
   return null;
 }
 
+function redirectToBrainIdLogout(logoutUrl?: string): void {
+  if (logoutUrl) {
+    window.location.replace(logoutUrl);
+  }
+}
+
 function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <ConfigProvider locale={zhCN} theme={themeConfig} button={{ autoInsertSpace: false }}>
       <AntdApp>
         <ThemeDocument />
-        <AuthProvider service={authService}>
+        <AuthProvider service={authService} onLogout={redirectToBrainIdLogout}>
           <SessionWatcher />
           <ErrorBoundary>
             <RouteGuard>{children}</RouteGuard>

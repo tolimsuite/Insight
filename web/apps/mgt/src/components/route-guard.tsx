@@ -1,19 +1,29 @@
 import { useAuth } from '@insight/site-authentication/react';
 import { Button, Result, Spin } from 'antd';
 import { history } from '@umijs/max';
-import { useSyncExternalStore } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
-import { LoginScreen } from './login-screen';
+import { LOGIN_AUDIENCE } from '@/constants';
+import { redirectToLogin, shouldStartBrainIdLogin } from '@/utils/login-flow';
 
 export function RouteGuard({ children }: Readonly<{ children: ReactNode }>): ReactElement {
   const pathname = useSyncExternalStore(
     (onStoreChange) => history.listen(onStoreChange),
     () => history.location.pathname
   );
-  const { currentUser, isAdmin, loading, logout, refresh, sessionError } = useAuth();
+  const { currentUser, isAdmin, loading, loginUrl, logout, refresh, sessionError } = useAuth();
 
-  if (pathname.startsWith('/auth/callback/')) {
+  const isCallback = pathname.startsWith('/auth/callback/');
+  const shouldLogin = shouldStartBrainIdLogin({ isCallback, loading, sessionError, currentUser });
+  useEffect(() => {
+    if (!shouldLogin) {
+      return;
+    }
+    redirectToLogin(loginUrl(LOGIN_AUDIENCE));
+  }, [loginUrl, shouldLogin]);
+
+  if (isCallback) {
     return <>{children}</>;
   }
 
@@ -46,7 +56,11 @@ export function RouteGuard({ children }: Readonly<{ children: ReactNode }>): Rea
   }
 
   if (!currentUser) {
-    return <LoginScreen />;
+    return (
+      <div style={{ display: 'grid', minHeight: '100vh', placeItems: 'center' }}>
+        <Spin size="large" />
+      </div>
+    );
   }
 
   if (!isAdmin) {

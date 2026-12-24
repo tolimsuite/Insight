@@ -7,6 +7,27 @@ export function rememberLoginReturnPath(): void {
   }
 }
 
+interface LoginRedirectState {
+  isCallback: boolean;
+  loading: boolean;
+  sessionError: unknown;
+  currentUser: unknown;
+}
+
+export function shouldStartBrainIdLogin({
+  isCallback,
+  loading,
+  sessionError,
+  currentUser
+}: LoginRedirectState): boolean {
+  return !isCallback && !loading && !sessionError && !currentUser;
+}
+
+export function redirectToLogin(loginUrl: string): void {
+  rememberLoginReturnPath();
+  window.location.replace(loginUrl);
+}
+
 export function takeLoginReturnPath(): string {
   const value = window.sessionStorage.getItem(RETURN_PATH_KEY);
   window.sessionStorage.removeItem(RETURN_PATH_KEY);

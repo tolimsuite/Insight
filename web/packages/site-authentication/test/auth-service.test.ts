@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { CurrentUserResponse } from '@insight/api-client';
+import type { CurrentUserResponse, LogoutResponse } from '@insight/api-client';
 import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig } from 'axios';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -12,6 +12,7 @@ import {
 
 const requests: InternalAxiosRequestConfig[] = [];
 let currentUserResponse: CurrentUserResponse;
+let logoutResponse: LogoutResponse;
 let currentUserStatus: number;
 
 const adapter: AxiosAdapter = async (config) => {
@@ -27,8 +28,8 @@ const adapter: AxiosAdapter = async (config) => {
     throw new AxiosError('request failed', String(currentUserStatus), config, null, response);
   }
   return {
-    data: config.url?.endsWith('/auth/logout') ? undefined : currentUserResponse,
-    status: config.url?.endsWith('/auth/logout') ? 204 : 200,
+    data: config.url?.endsWith('/auth/logout') ? logoutResponse : currentUserResponse,
+    status: 200,
     statusText: 'OK',
     headers: {},
     config
@@ -41,6 +42,7 @@ beforeEach(() => {
   requests.length = 0;
   currentUserStatus = 200;
   currentUserResponse = { subject: 'subject-1', username: 'alice', userType: 'user' };
+  logoutResponse = { logoutUrl: 'https://brainid.test/oauth2/logout?id_token_hint=test' };
 });
 
 describe('AuthService.getCurrentUser', () => {
@@ -95,7 +97,7 @@ describe('AuthService.logout', () => {
   it('posts to the logout endpoint', async () => {
     const service = createAuthService({ axios: axiosInstance });
 
-    await expect(service.logout()).resolves.toBeUndefined();
+    await expect(service.logout()).resolves.toBe(logoutResponse.logoutUrl);
     expect(requests[0]?.url).toBe(DEFAULT_LOGOUT_URL);
     expect(requests[0]?.method).toBe('post');
   });

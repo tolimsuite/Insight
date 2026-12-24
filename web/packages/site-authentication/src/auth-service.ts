@@ -1,4 +1,4 @@
-import type { CurrentUserResponse } from '@insight/api-client';
+import type { CurrentUserResponse, LogoutResponse } from '@insight/api-client';
 import type { AxiosInstance } from 'axios';
 
 import {
@@ -38,13 +38,15 @@ export class AuthService implements AuthServiceLike {
     return this.loginUrlBuilder(audience);
   }
 
-  async logout(): Promise<void> {
+  async logout(): Promise<string | undefined> {
     try {
-      await this.axios.post(this.logoutUrl);
+      const response = await this.axios.post<LogoutResponse>(this.logoutUrl);
+      return response.data.logoutUrl;
     } catch (reason) {
       if (!isAuthenticationFailure(reason)) {
         throw reason;
       }
+      return undefined;
     }
   }
 }

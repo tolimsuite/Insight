@@ -214,4 +214,89 @@ describe('AuthProvider', () => {
     expect(screen.getByTestId('auth').textContent).toBe('false');
     expect(screen.getByTestId('admin').textContent).toBe('false');
   });
+
+  it('passes the BrainID logout URL to onLogout without clearing the session first', async () => {
+    const service = createService({
+      logout: vi.fn(async () => 'https://brainid.test/oauth2/logout?id_token_hint=test')
+    });
+    const onLogout = vi.fn();
+    render(
+      <AuthProvider service={service} initialCurrentUser={adminUser} onLogout={onLogout}>
+        <AuthProbe />
+      </AuthProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('logout'));
+
+    await waitFor(() => {
+      expect(onLogout).toHaveBeenCalledWith('https://brainid.test/oauth2/logout?id_token_hint=test');
+    });
+    expect(service.logout).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('user').textContent).toBe('admin');
+  });
+
+  it('clears the current user when no logout navigation callback is provided', async () => {
+    const service = createService({
+      logout: vi.fn(async () => 'https://brainid.test/oauth2/logout?id_token_hint=test')
+    });
+    render(
+      <AuthProvider service={service} initialCurrentUser={adminUser}>
+        <AuthProbe />
+      </AuthProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('logout'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user').textContent).toBe('anonymous');
+    });
+  });
+
+  it('rechecks an authenticated session when the window regains focus', async () => {
+    const getCurrentUser = vi.fn().mockRejectedValue({ response: { status: 401 } });
+    const service = createService({ getCurrentUser });
+    const onSessionExpired = vi.fn();
+    render(
+      <AuthProvider
+        service={service}
+        initialCurrentUser={adminUser}
+        sessionCheckInterval={1000}
+        onSessionExpired={onSessionExpired}
+      >
+        <AuthProbe />
+      </AuthProvider>
+    );
+
+    window.dispatchEvent(new Event('focus'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user').textContent).toBe('anonymous');
+    });
+    expect(getCurrentUser).toHaveBeenCalledTimes(1);
+    expect(onSessionExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks an authenticated session when the page becomes visible', async () => {
+    const getCurrentUser = vi.fn().mockRejectedValue({ response: { status: 401 } });
+    const service = createService({ getCurrentUser });
+    const onSessionExpired = vi.fn();
+    render(
+      <AuthProvider
+        service={service}
+        initialCurrentUser={adminUser}
+        sessionCheckInterval={1000}
+        onSessionExpired={onSessionExpired}
+      >
+        <AuthProbe />
+      </AuthProvider>
+    );
+
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('user').textContent).toBe('anonymous');
+    });
+    expect(getCurrentUser).toHaveBeenCalledTimes(1);
+    expect(onSessionExpired).toHaveBeenCalledTimes(1);
+  });
 });

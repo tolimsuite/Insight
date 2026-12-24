@@ -30,7 +30,7 @@ export interface AuthProviderProps {
   children: ReactNode;
   service: AuthServiceLike;
   initialCurrentUser?: CurrentUserResponse;
-  onLogout?: () => void | Promise<void>;
+  onLogout?: (logoutUrl?: string) => void | Promise<void>;
   onSessionExpired?: () => void;
   sessionCheckInterval?: number;
 }
@@ -96,18 +96,36 @@ export function AuthProvider({
     if (currentUser === undefined || sessionCheckInterval <= 0) {
       return;
     }
+    let checking = false;
     const check = async (): Promise<void> => {
-      if (typeof document !== 'undefined' && document.hidden) {
+      if (checking || (typeof document !== 'undefined' && document.hidden)) {
         return;
       }
+      checking = true;
       try {
         await loadSession(false, true);
       } catch {
-        return;
+        // loadSession records the failure and the next check retries.
+      } finally {
+        checking = false;
       }
     };
     const timer = setInterval(() => void check(), sessionCheckInterval);
-    return () => clearInterval(timer);
+    const onFocus = (): void => {
+      void check();
+    };
+    const onVisibilityChange = (): void => {
+      if (!document.hidden) {
+        void check();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [currentUser, loadSession, sessionCheckInterval]);
 
   const loginUrl = useCallback(
@@ -116,7 +134,11 @@ export function AuthProvider({
   );
 
   const logout = useCallback(async () => {
-    await service.logout();
+    const logoutUrl = await service.logout();
+    if (logoutUrl && onLogout) {
+      await onLogout(logoutUrl);
+      return;
+    }
     setCurrentUser(undefined);
     setSessionError(undefined);
     await onLogout?.();
