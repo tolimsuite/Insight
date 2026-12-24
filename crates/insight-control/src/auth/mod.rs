@@ -191,22 +191,15 @@ pub enum AuthFlowError {
 }
 
 impl AuthState {
-    /// Discover BrainID metadata and build the user and admin OIDC clients.
+    /// Discover BrainID metadata and build the audience-specific OIDC clients from one app.
     pub async fn from_settings(settings: &OidcSettings) -> Result<Self, AuthInitError> {
         let http_client = openidconnect::reqwest::ClientBuilder::new()
             .redirect(openidconnect::reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| AuthInitError::HttpClient(error.to_string()))?;
-        let user_issuer_url = settings.client_issuer_url(&settings.user);
-        let admin_issuer_url = settings.client_issuer_url(&settings.admin);
-        let user_metadata = Self::discover_metadata(user_issuer_url, &http_client).await?;
-        let admin_metadata = if admin_issuer_url == user_issuer_url {
-            user_metadata.clone()
-        } else {
-            Self::discover_metadata(admin_issuer_url, &http_client).await?
-        };
-        let user_client = Self::build_client(&user_metadata, &settings.user)?;
-        let admin_client = Self::build_client(&admin_metadata, &settings.admin)?;
+        let metadata = Self::discover_metadata(&settings.issuer_url, &http_client).await?;
+        let user_client = Self::build_client(&metadata, settings, &settings.user_redirect_uri)?;
+        let admin_client = Self::build_client(&metadata, settings, &settings.admin_redirect_uri)?;
 
         Ok(Self {
             user_client,
@@ -229,9 +222,10 @@ impl AuthState {
 
     fn build_client(
         metadata: &CoreProviderMetadata,
-        settings: &insight_shared::config::OidcClientSettings,
+        settings: &OidcSettings,
+        redirect_uri: &str,
     ) -> Result<ConfiguredOidcClient, AuthInitError> {
-        let redirect_uri = RedirectUrl::new(settings.redirect_uri.clone())
+        let redirect_uri = RedirectUrl::new(redirect_uri.to_string())
             .map_err(|error| AuthInitError::InvalidRedirectUri(error.to_string()))?;
         Ok(ConfiguredOidcClient::from_provider_metadata(
             metadata.clone(),
@@ -408,24 +402,20 @@ impl AuthState {
             "id_token_signing_alg_values_supported": ["RS256"]
         }))
         .expect("test provider metadata is valid");
-        let user_settings = insight_shared::config::OidcClientSettings {
-            client_id: "insight-user".to_string(),
-            client_secret: "user-secret".to_string(),
-            redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/user"
+        let settings = OidcSettings {
+            issuer_url: "https://brainid.test".to_string(),
+            client_id: "insight".to_string(),
+            client_secret: "client-secret".to_string(),
+            user_redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/user"
                 .to_string(),
-            issuer_url: String::new(),
-        };
-        let admin_settings = insight_shared::config::OidcClientSettings {
-            client_id: "insight-admin".to_string(),
-            client_secret: "admin-secret".to_string(),
-            redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/admin"
+            admin_redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/admin"
                 .to_string(),
-            issuer_url: String::new(),
+            scopes: vec!["profile".to_string()],
         };
         Self {
-            user_client: Self::build_client(&metadata, &user_settings)
+            user_client: Self::build_client(&metadata, &settings, &settings.user_redirect_uri)
                 .expect("test user client builds"),
-            admin_client: Self::build_client(&metadata, &admin_settings)
+            admin_client: Self::build_client(&metadata, &settings, &settings.admin_redirect_uri)
                 .expect("test admin client builds"),
             http_client: openidconnect::reqwest::Client::new(),
             scopes: vec![Scope::new("profile".to_string())],

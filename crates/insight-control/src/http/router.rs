@@ -1528,9 +1528,10 @@ mod tests {
             .expect("Location is ASCII");
         let url = openidconnect::url::Url::parse(location).expect("redirect is a URL");
         let query: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(query.get("client_id").map(|v| v.as_ref()), Some("insight"));
         assert_eq!(
-            query.get("client_id").map(|v| v.as_ref()),
-            Some("insight-user")
+            query.get("redirect_uri").map(|v| v.as_ref()),
+            Some("https://insight.test/apis/insight.tolim.cn/v1/auth/callback/user")
         );
         assert_eq!(query.get("response_type").map(|v| v.as_ref()), Some("code"));
         assert_eq!(
@@ -1540,6 +1541,33 @@ mod tests {
         assert!(query.get("code_challenge").is_some_and(|v| !v.is_empty()));
         let state = query.get("state").expect("login URL has state").to_string();
         assert!(query.get("nonce").is_some_and(|v| !v.is_empty()));
+        let admin_login = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/auth/login/admin"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(admin_login.status(), StatusCode::SEE_OTHER);
+        let admin_url = openidconnect::url::Url::parse(
+            admin_login
+                .headers()
+                .get(header::LOCATION)
+                .expect("admin login redirects")
+                .to_str()
+                .expect("admin Location is ASCII"),
+        )
+        .expect("admin redirect is a URL");
+        let admin_query: std::collections::HashMap<_, _> = admin_url.query_pairs().collect();
+        assert_eq!(
+            admin_query.get("client_id").map(|v| v.as_ref()),
+            Some("insight")
+        );
+        assert_eq!(
+            admin_query.get("redirect_uri").map(|v| v.as_ref()),
+            Some("https://insight.test/apis/insight.tolim.cn/v1/auth/callback/admin")
+        );
         let cookie = login
             .headers()
             .get(header::SET_COOKIE)

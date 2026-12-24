@@ -84,15 +84,19 @@ impl fmt::Debug for DatabaseSettings {
 }
 
 /// BrainID OpenID Connect settings.
-#[derive(Debug, Clone, Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct OidcSettings {
-    /// Shared BrainID issuer URL used for discovery when a client has no issuer URL.
+    /// BrainID issuer URL for the one Insight application.
     pub issuer_url: String,
-    /// OIDC client used by the user-facing sign-in flow.
-    pub user: OidcClientSettings,
-    /// OIDC client used by the admin sign-in flow.
-    pub admin: OidcClientSettings,
+    /// OAuth client identifier of the Insight BrainID application.
+    pub client_id: String,
+    /// OAuth client secret of the Insight BrainID application.
+    pub client_secret: String,
+    /// Callback URL registered for the user-facing sign-in flow.
+    pub user_redirect_uri: String,
+    /// Callback URL registered for the admin sign-in flow.
+    pub admin_redirect_uri: String,
     /// Additional scopes requested after the mandatory `openid` scope.
     ///
     /// BrainID's `profile` claims currently include an `updated_at` string that openidconnect
@@ -100,39 +104,16 @@ pub struct OidcSettings {
     pub scopes: Vec<String>,
 }
 
-impl OidcSettings {
-    /// Return the issuer for `client`, falling back to the shared issuer URL.
-    pub fn client_issuer_url<'a>(&'a self, client: &'a OidcClientSettings) -> &'a str {
-        if client.issuer_url.trim().is_empty() {
-            &self.issuer_url
-        } else {
-            &client.issuer_url
-        }
-    }
-}
-
-/// One registered OIDC client.
-#[derive(Clone, Deserialize, Default)]
-#[serde(default)]
-pub struct OidcClientSettings {
-    /// OAuth client identifier.
-    pub client_id: String,
-    /// OAuth client secret.
-    pub client_secret: String,
-    /// Absolute callback URL registered for this client.
-    pub redirect_uri: String,
-    /// OIDC issuer URL for this client; falls back to `oidc.issuer_url` when empty.
-    pub issuer_url: String,
-}
-
-impl fmt::Debug for OidcClientSettings {
+impl fmt::Debug for OidcSettings {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("OidcClientSettings")
+            .debug_struct("OidcSettings")
+            .field("issuer_url", &self.issuer_url)
             .field("client_id", &self.client_id)
             .field("client_secret", &"<redacted>")
-            .field("redirect_uri", &self.redirect_uri)
-            .field("issuer_url", &self.issuer_url)
+            .field("user_redirect_uri", &self.user_redirect_uri)
+            .field("admin_redirect_uri", &self.admin_redirect_uri)
+            .field("scopes", &self.scopes)
             .finish()
     }
 }
@@ -598,17 +579,7 @@ impl Settings {
                 "database.max_connections must be greater than zero".to_string(),
             ));
         }
-        for (prefix, client) in [
-            ("oidc.user", &self.oidc.user),
-            ("oidc.admin", &self.oidc.admin),
-        ] {
-            validate_oidc_client(prefix, client)?;
-            if self.oidc.client_issuer_url(client).trim().is_empty() {
-                return Err(SettingsError::Invalid(format!(
-                    "{prefix}.issuer_url or oidc.issuer_url must be configured"
-                )));
-            }
-        }
+        validate_oidc_settings(&self.oidc)?;
         if self.session.cookie_name.trim().is_empty() {
             return Err(SettingsError::Invalid(
                 "session.cookie_name must not be empty".to_string(),
@@ -878,15 +849,17 @@ fn validate_model_settings(prefix: &str, model: &ModelSettings) -> Result<(), Se
     Ok(())
 }
 
-fn validate_oidc_client(prefix: &str, client: &OidcClientSettings) -> Result<(), SettingsError> {
+fn validate_oidc_settings(settings: &OidcSettings) -> Result<(), SettingsError> {
     for (field, value) in [
-        ("client_id", client.client_id.as_str()),
-        ("client_secret", client.client_secret.as_str()),
-        ("redirect_uri", client.redirect_uri.as_str()),
+        ("issuer_url", settings.issuer_url.as_str()),
+        ("client_id", settings.client_id.as_str()),
+        ("client_secret", settings.client_secret.as_str()),
+        ("user_redirect_uri", settings.user_redirect_uri.as_str()),
+        ("admin_redirect_uri", settings.admin_redirect_uri.as_str()),
     ] {
         if value.trim().is_empty() {
             return Err(SettingsError::Invalid(format!(
-                "{prefix}.{field} must be configured"
+                "oidc.{field} must be configured"
             )));
         }
     }
@@ -925,7 +898,7 @@ mod tests {
     fn debug_redacts_secrets() {
         let mut settings = Settings::default();
         settings.database.url = "postgres://user:password@localhost/insight".to_string();
-        settings.oidc.user.client_secret = "client-secret".to_string();
+        settings.oidc.client_secret = "client-secret".to_string();
         settings.douyin.cookie = Some("session-cookie".to_string());
         settings.storage.access_key_id = "storage-access-id".to_string();
         settings.storage.secret_access_key = "storage-secret".to_string();
@@ -989,31 +962,21 @@ mod tests {
     }
 
     #[test]
-    fn per_client_oidc_issuers_override_the_shared_issuer() {
-        let shared = OidcSettings {
-            issuer_url: "https://shared.example".to_string(),
+    fn single_oidc_application_requires_one_client_and_two_redirect_uris() {
+        let mut settings = OidcSettings {
+            issuer_url: "https://brainid.example/oidc".to_string(),
+            client_id: "insight".to_string(),
+            client_secret: "secret".to_string(),
+            user_redirect_uri: "http://localhost:4200/auth/callback/user".to_string(),
+            admin_redirect_uri: "http://localhost:4300/auth/callback/admin".to_string(),
             ..OidcSettings::default()
         };
-        assert_eq!(
-            shared.client_issuer_url(&shared.user),
-            "https://shared.example"
-        );
-
-        let overridden = OidcSettings {
-            user: OidcClientSettings {
-                issuer_url: "https://user.example".to_string(),
-                ..OidcClientSettings::default()
-            },
-            ..shared.clone()
-        };
-        assert_eq!(
-            overridden.client_issuer_url(&overridden.user),
-            "https://user.example"
-        );
-        assert_eq!(
-            overridden.client_issuer_url(&overridden.admin),
-            "https://shared.example"
-        );
+        assert!(validate_oidc_settings(&settings).is_ok());
+        settings.admin_redirect_uri.clear();
+        assert!(validate_oidc_settings(&settings).is_err());
+        settings.admin_redirect_uri = "http://localhost:4300/auth/callback/admin".to_string();
+        settings.client_id.clear();
+        assert!(validate_oidc_settings(&settings).is_err());
     }
 
     #[test]
