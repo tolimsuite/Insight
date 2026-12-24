@@ -24,8 +24,8 @@ flows.
   example `insight.localhost` with `visual.insight.localhost` and `mgt.insight.localhost`;
   browsers reject `Domain=localhost`) so both frontends use the same session and one logout
   ends both. Exchange the code server-side and
-  keep access and refresh tokens out of browser code. Store identity fields and the validated
-  ID token in the server-side session. Its only browser exposure is the standard
+  keep access and refresh tokens out of browser code. Store identity fields, access and refresh
+  tokens, and the validated ID token in the server-side session. Its only browser exposure is the standard
   `id_token_hint` query parameter on BrainID's end-session URL, which the browser immediately
   visits and which must never be logged or persisted.
 - Admin endpoints require `user_type == "admin"`; user endpoints require an authenticated
@@ -38,6 +38,11 @@ flows.
 - Unauthenticated route guards navigate directly to the BrainID login URL; never render a
   click-to-login screen. The session is rechecked every 25 seconds and on window
   focus/visibility so a session ended in the other frontend is noticed promptly.
+- `/auth/me` revalidates the server-side session with BrainID by introspecting the stored
+  access token. If it is inactive, refresh the tokens once under a server-side lock and save
+  the rotated pair. A BrainID `invalid_grant` response to that refresh means the authorization
+  ended, so flush the session and return 401; a transient provider failure must keep the
+  session and be retried on the next check. This also ends Insight after logout at BrainID.
 - There is no local password login, registration, password reset, or fallback role mechanism.
 - Logout revokes the shared server-side session and navigates the browser to BrainID's
   discovered end-session endpoint with the server-held ID token hint and registered

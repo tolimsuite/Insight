@@ -101,9 +101,12 @@ These instructions apply to the entire repository.
   callback/UI flow, never a role. Do not set separate per-role issuers or client secrets.
   The same app must register the two post-logout redirect URIs from
   `INSIGHT_OIDC__USER_POST_LOGOUT_REDIRECT_URI` and
-  `INSIGHT_OIDC__ADMIN_POST_LOGOUT_REDIRECT_URI`. Login stores the ID token hint in the
-  server-side session; `POST /auth/logout` clears the session and returns BrainID's
-  end-session URL, which the frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
+  `INSIGHT_OIDC__ADMIN_POST_LOGOUT_REDIRECT_URI`. Login stores the ID token hint and access and
+  refresh tokens in the server-side session. `/auth/me` introspects the access token with
+  BrainID and rotates tokens through its refresh grant; BrainID's `invalid_grant` flushes the
+  Insight session, so logging out in BrainID also ends Insight on the next session check.
+  `POST /auth/logout` clears the session and returns BrainID's end-session URL, which the
+  frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
   a dotted shared parent of the `visual` and `mgt` hostnames so both use one session cookie;
   for local use `insight.localhost` with `visual.insight.localhost` and
   `mgt.insight.localhost` because browsers reject `Domain=localhost`.

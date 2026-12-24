@@ -1,16 +1,21 @@
 //! BrainID OpenID Connect login and server-side session identity.
 
+use std::sync::Arc;
+
 use openidconnect::core::{
-    CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
-    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreRevocableToken,
-    CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
+    CoreAuthDisplay, CoreAuthPrompt, CoreClaimName, CoreClaimType, CoreClientAuthMethod,
+    CoreErrorResponseType, CoreGenderClaim, CoreGrantType, CoreJsonWebKey,
+    CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
+    CoreResponseMode, CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
+    CoreSubjectIdentifierType, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::{
-    AccessTokenHash, AdditionalClaims, AuthorizationCode, Client, ClientId, ClientSecret,
-    CsrfToken, EmptyExtraTokenFields, EndSessionUrl, EndpointMaybeSet, EndpointNotSet, EndpointSet,
-    IdTokenClaims, IdTokenFields, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, PostLogoutRedirectUrl, ProviderMetadataWithLogout, RedirectUrl, Scope,
-    StandardErrorResponse, StandardTokenResponse, TokenResponse,
+    AccessToken, AccessTokenHash, AdditionalClaims, AdditionalProviderMetadata, AuthorizationCode,
+    Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields, EndSessionUrl,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, IdTokenClaims, IdTokenFields, IntrospectionUrl,
+    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
+    PostLogoutRedirectUrl, ProviderMetadata, RedirectUrl, RefreshToken, RequestTokenError, Scope,
+    StandardErrorResponse, StandardTokenResponse, TokenIntrospectionResponse, TokenResponse,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -22,6 +27,36 @@ pub(crate) const SESSION_IDENTITY_KEY: &str = "insight.identity";
 const PENDING_AUTHORIZATION_KEY: &str = "insight.pending_authorization";
 pub(crate) const SESSION_ID_TOKEN_KEY: &str = "insight.id_token_hint";
 pub(crate) const SESSION_POST_LOGOUT_REDIRECT_URI_KEY: &str = "insight.post_logout_redirect_uri";
+pub(crate) const SESSION_TOKENS_KEY: &str = "insight.tokens";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SessionTokens {
+    pub(crate) access_token: String,
+    pub(crate) refresh_token: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct InsightProviderMetadata {
+    end_session_endpoint: Option<EndSessionUrl>,
+    introspection_endpoint: Option<IntrospectionUrl>,
+}
+
+impl AdditionalProviderMetadata for InsightProviderMetadata {}
+
+type ProviderMetadataWithIntrospection = ProviderMetadata<
+    InsightProviderMetadata,
+    CoreAuthDisplay,
+    CoreClientAuthMethod,
+    CoreClaimName,
+    CoreClaimType,
+    CoreGrantType,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJweKeyManagementAlgorithm,
+    CoreJsonWebKey,
+    CoreResponseMode,
+    CoreResponseType,
+    CoreSubjectIdentifierType,
+>;
 
 /// The two configured BrainID login flows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,7 +147,7 @@ type InsightIdTokenFields = IdTokenFields<
 type InsightTokenResponse = StandardTokenResponse<InsightIdTokenFields, CoreTokenType>;
 type InsightIdTokenClaims = IdTokenClaims<InsightClaims, CoreGenderClaim>;
 
-type ConfiguredOidcClient = Client<
+type OidcClientWithoutIntrospection = Client<
     InsightClaims,
     CoreAuthDisplay,
     CoreGenderClaim,
@@ -132,6 +167,26 @@ type ConfiguredOidcClient = Client<
     EndpointMaybeSet,
 >;
 
+type ConfiguredOidcClient = Client<
+    InsightClaims,
+    CoreAuthDisplay,
+    CoreGenderClaim,
+    CoreJweContentEncryptionAlgorithm,
+    CoreJsonWebKey,
+    CoreAuthPrompt,
+    StandardErrorResponse<CoreErrorResponseType>,
+    InsightTokenResponse,
+    CoreTokenIntrospectionResponse,
+    CoreRevocableToken,
+    CoreRevocationErrorResponse,
+    EndpointSet,
+    EndpointNotSet,
+    EndpointSet,
+    EndpointNotSet,
+    EndpointMaybeSet,
+    EndpointMaybeSet,
+>;
+
 /// Shared OIDC clients and state used by the authentication handlers.
 #[derive(Clone)]
 pub struct AuthState {
@@ -143,6 +198,7 @@ pub struct AuthState {
     client_id: String,
     user_post_logout_redirect_uri: PostLogoutRedirectUrl,
     admin_post_logout_redirect_uri: PostLogoutRedirectUrl,
+    session_validation_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Errors returned while initializing the OIDC integration.
@@ -163,6 +219,9 @@ pub enum AuthInitError {
     /// The provider does not expose RP-initiated logout.
     #[error("OIDC provider metadata has no end_session_endpoint")]
     MissingEndSessionEndpoint,
+    /// The provider does not expose token introspection.
+    #[error("OIDC provider metadata has no introspection_endpoint")]
+    MissingIntrospectionEndpoint,
     /// A registered post-logout redirect URI is invalid.
     #[error("invalid post-logout redirect URI: {0}")]
     InvalidPostLogoutRedirectUri(String),
@@ -201,6 +260,12 @@ pub enum AuthFlowError {
     /// The ID token's access token hash did not match.
     #[error("access token hash does not match the ID token")]
     AccessTokenMismatch,
+    /// Access token introspection failed.
+    #[error("BrainID access token introspection failed: {0}")]
+    TokenIntrospection(String),
+    /// Refresh token exchange failed.
+    #[error("BrainID token refresh failed: {0}")]
+    TokenRefresh(String),
     /// Server-side session access failed.
     #[error("server-side session storage failed: {0}")]
     Session(String),
@@ -235,33 +300,40 @@ impl AuthState {
             client_id: settings.client_id.clone(),
             user_post_logout_redirect_uri,
             admin_post_logout_redirect_uri,
+            session_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
     async fn discover_metadata(
         issuer_url: &str,
         http_client: &openidconnect::reqwest::Client,
-    ) -> Result<ProviderMetadataWithLogout, AuthInitError> {
+    ) -> Result<ProviderMetadataWithIntrospection, AuthInitError> {
         let issuer = IssuerUrl::new(issuer_url.to_string())
             .map_err(|error| AuthInitError::InvalidIssuer(error.to_string()))?;
-        ProviderMetadataWithLogout::discover_async(issuer, http_client)
+        ProviderMetadataWithIntrospection::discover_async(issuer, http_client)
             .await
             .map_err(|error| AuthInitError::Discovery(error.to_string()))
     }
 
     fn build_client(
-        metadata: &ProviderMetadataWithLogout,
+        metadata: &ProviderMetadataWithIntrospection,
         settings: &OidcSettings,
         redirect_uri: &str,
     ) -> Result<ConfiguredOidcClient, AuthInitError> {
+        let introspection_endpoint = metadata
+            .additional_metadata()
+            .introspection_endpoint
+            .clone()
+            .ok_or(AuthInitError::MissingIntrospectionEndpoint)?;
         let redirect_uri = RedirectUrl::new(redirect_uri.to_string())
             .map_err(|error| AuthInitError::InvalidRedirectUri(error.to_string()))?;
-        Ok(ConfiguredOidcClient::from_provider_metadata(
+        let client = OidcClientWithoutIntrospection::from_provider_metadata(
             metadata.clone(),
             ClientId::new(settings.client_id.clone()),
             Some(ClientSecret::new(settings.client_secret.clone())),
         )
-        .set_redirect_uri(redirect_uri))
+        .set_redirect_uri(redirect_uri);
+        Ok(client.set_introspection_url(introspection_endpoint))
     }
 
     fn parse_post_logout_redirect_uri(value: &str) -> Result<PostLogoutRedirectUrl, AuthInitError> {
@@ -389,6 +461,16 @@ impl AuthState {
             .insert(SESSION_ID_TOKEN_KEY, &id_token.to_string())
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        let session_tokens = SessionTokens {
+            access_token: token_response.access_token().secret().to_owned(),
+            refresh_token: token_response
+                .refresh_token()
+                .map(|token| token.secret().to_owned()),
+        };
+        session
+            .insert(SESSION_TOKENS_KEY, &session_tokens)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
         session
             .insert(
                 SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
@@ -420,8 +502,113 @@ impl AuthState {
         Ok(if id_token.is_some() { identity } else { None })
     }
 
+    async fn session_tokens(session: &Session) -> Result<Option<SessionTokens>, AuthFlowError> {
+        session
+            .get::<SessionTokens>(SESSION_TOKENS_KEY)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))
+    }
+
+    async fn discard_session(session: &Session) -> Result<(), AuthFlowError> {
+        session
+            .flush()
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))
+    }
+
+    async fn is_access_token_active(&self, access_token: &str) -> Result<bool, AuthFlowError> {
+        let introspection = self
+            .user_client
+            .introspect(&AccessToken::new(access_token.to_owned()))
+            .request_async(&self.http_client)
+            .await
+            .map_err(|error| AuthFlowError::TokenIntrospection(error.to_string()))?;
+        Ok(introspection.active())
+    }
+
+    async fn refresh_session_tokens(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<SessionTokens>, AuthFlowError> {
+        let refresh_token_request = RefreshToken::new(refresh_token.to_owned());
+        let request = self
+            .user_client
+            .exchange_refresh_token(&refresh_token_request)
+            .map_err(|error| AuthFlowError::TokenRefresh(error.to_string()))?;
+        let response = match request.request_async(&self.http_client).await {
+            Ok(response) => response,
+            Err(RequestTokenError::ServerResponse(error))
+                if error.error() == &CoreErrorResponseType::InvalidGrant =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(AuthFlowError::TokenRefresh(error.to_string())),
+        };
+        Ok(Some(SessionTokens {
+            access_token: response.access_token().secret().to_owned(),
+            refresh_token: response
+                .refresh_token()
+                .map(|token| token.secret().to_owned())
+                .or_else(|| Some(refresh_token.to_owned())),
+        }))
+    }
+
+    /// Revalidate the session with BrainID, refreshing its tokens or clearing the session.
+    pub async fn revalidate_session(
+        &self,
+        session: &Session,
+    ) -> Result<Option<SessionIdentity>, AuthFlowError> {
+        let Some(identity) = Self::identity(session).await? else {
+            return Ok(None);
+        };
+        let Some(tokens) = Self::session_tokens(session).await? else {
+            Self::discard_session(session).await?;
+            return Ok(None);
+        };
+        let original_access_token = tokens.access_token.clone();
+        if self.is_access_token_active(&original_access_token).await? {
+            return Ok(Some(identity));
+        }
+
+        let _validation_guard = self.session_validation_lock.lock().await;
+        session
+            .load()
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        let Some(identity) = Self::identity(session).await? else {
+            return Ok(None);
+        };
+        let Some(tokens) = Self::session_tokens(session).await? else {
+            Self::discard_session(session).await?;
+            return Ok(None);
+        };
+        if tokens.access_token != original_access_token
+            && self.is_access_token_active(&tokens.access_token).await?
+        {
+            return Ok(Some(identity));
+        }
+        let Some(refresh_token) = tokens.refresh_token.as_deref() else {
+            Self::discard_session(session).await?;
+            return Ok(None);
+        };
+        let Some(tokens) = self.refresh_session_tokens(refresh_token).await? else {
+            Self::discard_session(session).await?;
+            return Ok(None);
+        };
+        session
+            .insert(SESSION_TOKENS_KEY, &tokens)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        session
+            .save()
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        Ok(Some(identity))
+    }
+
     /// Revoke the server-side session and return the BrainID end-session URL.
     pub async fn logout(&self, session: &Session) -> Result<String, AuthFlowError> {
+        let _validation_guard = self.session_validation_lock.lock().await;
         let id_token_hint = session
             .get::<String>(SESSION_ID_TOKEN_KEY)
             .await
@@ -471,17 +658,29 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 impl AuthState {
     pub(crate) fn test_state() -> Self {
-        let metadata: ProviderMetadataWithLogout = serde_json::from_value(serde_json::json!({
-            "issuer": "https://brainid.test",
-            "authorization_endpoint": "https://brainid.test/oauth2/authorize",
-            "token_endpoint": "https://brainid.test/oauth2/token",
-            "jwks_uri": "https://brainid.test/oauth2/jwks",
-            "end_session_endpoint": "https://brainid.test/oauth2/logout",
-            "response_types_supported": ["code"],
-            "subject_types_supported": ["public"],
-            "id_token_signing_alg_values_supported": ["RS256"]
-        }))
-        .expect("test provider metadata is valid");
+        Self::test_state_with_endpoints(
+            "https://brainid.test/oauth2/introspect",
+            "https://brainid.test/oauth2/token",
+        )
+    }
+
+    pub(crate) fn test_state_with_endpoints(
+        introspection_endpoint: &str,
+        token_endpoint: &str,
+    ) -> Self {
+        let metadata: ProviderMetadataWithIntrospection =
+            serde_json::from_value(serde_json::json!({
+                "issuer": "https://brainid.test",
+                "authorization_endpoint": "https://brainid.test/oauth2/authorize",
+                "token_endpoint": token_endpoint,
+                "jwks_uri": "https://brainid.test/oauth2/jwks",
+                "end_session_endpoint": "https://brainid.test/oauth2/logout",
+                "introspection_endpoint": introspection_endpoint,
+                "response_types_supported": ["code"],
+                "subject_types_supported": ["public"],
+                "id_token_signing_alg_values_supported": ["RS256"]
+            }))
+            .expect("test provider metadata is valid");
         let settings = OidcSettings {
             issuer_url: "https://brainid.test".to_string(),
             client_id: "insight".to_string(),
@@ -515,12 +714,80 @@ impl AuthState {
                 &settings.admin_post_logout_redirect_uri,
             )
             .expect("test admin post-logout URI is valid"),
+            session_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 }
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use serde_json::json;
+    use tower_sessions::MemoryStore;
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
     use super::*;
+
+    fn auth_for(server: &MockServer) -> AuthState {
+        AuthState::test_state_with_endpoints(
+            &format!("{}/oauth2/introspect", server.uri()),
+            &format!("{}/oauth2/token", server.uri()),
+        )
+    }
+
+    fn introspection_mock(token: &str, active: bool) -> Mock {
+        Mock::given(method("POST"))
+            .and(path("/oauth2/introspect"))
+            .and(body_string_contains(token))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active": active})))
+    }
+
+    fn refresh_mock(refresh_token: &str, status: u16, body: serde_json::Value) -> Mock {
+        Mock::given(method("POST"))
+            .and(path("/oauth2/token"))
+            .and(body_string_contains(refresh_token))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+    }
+
+    async fn insert_test_session(
+        session: &Session,
+        access_token: &str,
+        refresh_token: Option<&str>,
+    ) {
+        session
+            .insert(
+                SESSION_IDENTITY_KEY,
+                SessionIdentity {
+                    subject: "subject-1".to_string(),
+                    username: Some("tester".to_string()),
+                    user_type: Some(UserType::Admin),
+                },
+            )
+            .await
+            .expect("test session stores identity");
+        session
+            .insert(SESSION_ID_TOKEN_KEY, "test-id-token".to_string())
+            .await
+            .expect("test session stores logout token hint");
+        session
+            .insert(
+                SESSION_TOKENS_KEY,
+                &SessionTokens {
+                    access_token: access_token.to_string(),
+                    refresh_token: refresh_token.map(str::to_owned),
+                },
+            )
+            .await
+            .expect("test session stores BrainID tokens");
+    }
+
+    async fn session_with_tokens(access_token: &str, refresh_token: Option<&str>) -> Session {
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        insert_test_session(&session, access_token, refresh_token).await;
+        session.save().await.expect("test session is saved");
+        session
+    }
 
     #[test]
     fn parses_known_user_types_and_grants_nothing_for_unknown_claims() {
@@ -542,5 +809,231 @@ mod tests {
         assert!(constant_time_eq("same-state", "same-state"));
         assert!(!constant_time_eq("same-state", "other-state"));
         assert!(!constant_time_eq("short", "longer"));
+    }
+
+    #[tokio::test]
+    async fn revalidation_keeps_identity_when_brainid_reports_access_token_active() {
+        let server = MockServer::start().await;
+        introspection_mock("active-access-token", true)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let session = session_with_tokens("active-access-token", Some("refresh-token")).await;
+
+        let identity = auth_for(&server)
+            .revalidate_session(&session)
+            .await
+            .expect("revalidation succeeds")
+            .expect("active token is authenticated");
+
+        assert_eq!(identity.subject, "subject-1");
+        assert_eq!(identity.user_type, Some(UserType::Admin));
+        let tokens = session
+            .get::<SessionTokens>(SESSION_TOKENS_KEY)
+            .await
+            .expect("test session is readable")
+            .expect("tokens remain in the session");
+        assert_eq!(tokens.access_token, "active-access-token");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn revalidation_flushes_the_session_when_brainid_rejects_refresh() {
+        let server = MockServer::start().await;
+        introspection_mock("expired-access-token", false)
+            .expect(1)
+            .mount(&server)
+            .await;
+        refresh_mock(
+            "revoked-refresh-token",
+            400,
+            json!({"error": "invalid_grant"}),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+        let session =
+            session_with_tokens("expired-access-token", Some("revoked-refresh-token")).await;
+
+        let identity = auth_for(&server)
+            .revalidate_session(&session)
+            .await
+            .expect("a rejected refresh is a completed revalidation");
+
+        assert!(identity.is_none());
+        assert!(session.id().is_none());
+        assert!(session.is_empty().await);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn revalidation_rotates_tokens_when_brainid_reports_access_token_inactive() {
+        let server = MockServer::start().await;
+        introspection_mock("expired-access-token", false)
+            .expect(1)
+            .mount(&server)
+            .await;
+        refresh_mock(
+            "refresh-token-from-login",
+            200,
+            json!({
+                "access_token": "refreshed-access-token",
+                "token_type": "Bearer",
+                "expires_in": 600,
+                "refresh_token": "rotated-refresh-token"
+            }),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+        introspection_mock("refreshed-access-token", true)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth = auth_for(&server);
+        let session =
+            session_with_tokens("expired-access-token", Some("refresh-token-from-login")).await;
+
+        auth.revalidate_session(&session)
+            .await
+            .expect("refreshing succeeds")
+            .expect("the refreshed session is authenticated");
+        let tokens = session
+            .get::<SessionTokens>(SESSION_TOKENS_KEY)
+            .await
+            .expect("test session is readable")
+            .expect("tokens remain in the session");
+        assert_eq!(tokens.access_token, "refreshed-access-token");
+        assert_eq!(
+            tokens.refresh_token.as_deref(),
+            Some("rotated-refresh-token")
+        );
+
+        auth.revalidate_session(&session)
+            .await
+            .expect("the refreshed token is checked")
+            .expect("the refreshed token is active");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn revalidation_keeps_the_session_when_brainid_is_unavailable() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/introspect"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let session = session_with_tokens("active-access-token", Some("refresh-token")).await;
+
+        let error = auth_for(&server)
+            .revalidate_session(&session)
+            .await
+            .expect_err("provider failure is not a logout");
+
+        assert!(matches!(error, AuthFlowError::TokenIntrospection(_)));
+        assert!(session.id().is_some());
+        assert!(
+            session
+                .get::<SessionIdentity>(SESSION_IDENTITY_KEY)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let tokens = session
+            .get::<SessionTokens>(SESSION_TOKENS_KEY)
+            .await
+            .unwrap()
+            .expect("tokens remain after a transient failure");
+        assert_eq!(tokens.access_token, "active-access-token");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn revalidation_flushes_sessions_created_before_tokens_were_stored() {
+        let server = MockServer::start().await;
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        session
+            .insert(
+                SESSION_IDENTITY_KEY,
+                SessionIdentity {
+                    subject: "subject-1".to_string(),
+                    username: Some("tester".to_string()),
+                    user_type: Some(UserType::Admin),
+                },
+            )
+            .await
+            .unwrap();
+        session
+            .insert(SESSION_ID_TOKEN_KEY, "test-id-token".to_string())
+            .await
+            .unwrap();
+        session.save().await.unwrap();
+
+        let identity = auth_for(&server)
+            .revalidate_session(&session)
+            .await
+            .expect("a missing access token is a completed revalidation");
+
+        assert!(identity.is_none());
+        assert!(session.id().is_none());
+    }
+
+    #[tokio::test]
+    async fn concurrent_revalidations_refresh_the_rotating_token_only_once() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/introspect"))
+            .and(body_string_contains("expired-access-token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"active": false}))
+                    .set_delay(Duration::from_millis(50)),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        refresh_mock(
+            "refresh-token-from-login",
+            200,
+            json!({
+                "access_token": "refreshed-access-token",
+                "token_type": "Bearer",
+                "expires_in": 600,
+                "refresh_token": "rotated-refresh-token"
+            }),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+        introspection_mock("refreshed-access-token", true)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth = auth_for(&server);
+        let store = Arc::new(MemoryStore::default());
+        let first = Session::new(None, store.clone(), None);
+        insert_test_session(
+            &first,
+            "expired-access-token",
+            Some("refresh-token-from-login"),
+        )
+        .await;
+        first.save().await.expect("test session is saved");
+        let second = Session::new(first.id(), store, None);
+
+        let (first_result, second_result) = tokio::join!(
+            auth.revalidate_session(&first),
+            auth.revalidate_session(&second),
+        );
+
+        assert!(first_result.expect("first revalidation succeeds").is_some());
+        assert!(
+            second_result
+                .expect("second revalidation succeeds")
+                .is_some()
+        );
+        server.verify().await;
     }
 }

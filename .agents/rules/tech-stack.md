@@ -353,7 +353,11 @@ code depends on a new or replacement choice. Versions were checked against crate
   in that same application and set the corresponding
   `INSIGHT_OIDC__*_REDIRECT_URI` and `INSIGHT_OIDC__*_POST_LOGOUT_REDIRECT_URI` values;
   never accept a dynamic redirect target. Discovery runs once at startup and must expose
-  `end_session_endpoint`. Login stores the ID token hint in the server-side session;
+  `end_session_endpoint` and `introspection_endpoint`. Login stores the ID token hint, access
+  token and refresh token in the server-side session. `/auth/me` introspects the access token
+  with BrainID and refreshes it under a server-side lock when inactive; a refresh rejected
+  with `invalid_grant` flushes the Insight session, so logout at BrainID also ends Insight on
+  the next session check. A transient provider failure keeps the session for retry.
   `/auth/logout` clears the session and returns the BrainID end-session URL with the matching
   post-logout redirect URI. The default additional OIDC scopes
   are empty because BrainID's `profile` claims contain an `updated_at` string that

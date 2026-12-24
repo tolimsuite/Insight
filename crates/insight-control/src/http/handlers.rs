@@ -19,7 +19,7 @@ use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::targets::{DEFAULT_PAGE_SIZE, PageRequest, RoomServiceError};
 use insight_domain::room::MonitorRoomUpdate;
 
-use crate::auth::{Audience, SessionIdentity};
+use crate::auth::Audience;
 use crate::http::dto::LiveStreamResponse;
 use crate::http::dto::{
     AnalysisBackfillRequest, AnalysisBackfillResponse, AnalysisRunDetailResponse,
@@ -1022,8 +1022,16 @@ pub async fn complete_login(
         (status = 500, description = "Internal server error", body = ProblemDetails)
     )
 )]
-pub async fn current_user(Extension(identity): Extension<SessionIdentity>) -> Response {
-    Json(CurrentUserResponse::from(identity)).into_response()
+pub async fn current_user(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    session: Session,
+) -> Response {
+    match state.auth.revalidate_session(&session).await {
+        Ok(Some(identity)) => Json(CurrentUserResponse::from(identity)).into_response(),
+        Ok(None) => context.reject(ApiError::unauthenticated()),
+        Err(error) => context.reject(ApiError::from(error)),
+    }
 }
 
 /// Revoke the current server-side session.

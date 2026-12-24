@@ -226,7 +226,8 @@ mod tests {
     use super::*;
     use crate::auth::{
         AuthState, SESSION_ID_TOKEN_KEY, SESSION_IDENTITY_KEY,
-        SESSION_POST_LOGOUT_REDIRECT_URI_KEY, SessionIdentity, UserType,
+        SESSION_POST_LOGOUT_REDIRECT_URI_KEY, SESSION_TOKENS_KEY, SessionIdentity, SessionTokens,
+        UserType,
     };
 
     #[derive(Default)]
@@ -1154,6 +1155,16 @@ mod tests {
             .expect("test session stores logout token hint");
         session
             .insert(
+                SESSION_TOKENS_KEY,
+                &SessionTokens {
+                    access_token: "test-access-token".to_string(),
+                    refresh_token: Some("test-refresh-token".to_string()),
+                },
+            )
+            .await
+            .expect("test session stores BrainID tokens");
+        session
+            .insert(
                 SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
                 "https://insight.test/".to_string(),
             )
@@ -1184,21 +1195,26 @@ mod tests {
     }
 
     fn test_app_with_optional_analytics(with_analytics: bool) -> (Router, TestHandles) {
-        test_app_with_optional_operations(with_analytics, None, None)
+        test_app_with_optional_operations(with_analytics, None, None, None)
     }
 
     fn test_app_with_operations(operations: Arc<EventOperationsService>) -> (Router, TestHandles) {
-        test_app_with_optional_operations(false, Some(operations), None)
+        test_app_with_optional_operations(false, Some(operations), None, None)
     }
 
     fn test_app_with_host_live(host_live: Arc<dyn HostLiveRepository>) -> (Router, TestHandles) {
-        test_app_with_optional_operations(false, None, Some(host_live))
+        test_app_with_optional_operations(false, None, Some(host_live), None)
+    }
+
+    fn test_app_with_auth(auth: Arc<AuthState>) -> Router {
+        test_app_with_optional_operations(false, None, None, Some(auth)).0
     }
 
     fn test_app_with_optional_operations(
         with_analytics: bool,
         operations: Option<Arc<EventOperationsService>>,
         host_live_repository: Option<Arc<dyn HostLiveRepository>>,
+        auth: Option<Arc<AuthState>>,
     ) -> (Router, TestHandles) {
         let repository: Arc<dyn RoomRepository> = Arc::new(FakeRoomRepository::default());
         let rooms = Arc::new(RoomService::new(repository));
@@ -1270,7 +1286,7 @@ mod tests {
             recording,
             live_stream,
             danmaku_queries,
-            auth: Arc::new(AuthState::test_state()),
+            auth: auth.unwrap_or_else(|| Arc::new(AuthState::test_state())),
             danmaku_hub: danmaku_hub.clone(),
             analytics,
             host_live,
@@ -1492,18 +1508,6 @@ mod tests {
         assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
         assert_eq!(response_json(forbidden).await["code"], "ADMIN_REQUIRED");
 
-        let me = send(
-            &app,
-            Request::builder()
-                .uri(format!("{API_PREFIX}/auth/me"))
-                .header(header::COOKIE, &user_cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(me.status(), StatusCode::OK);
-        assert_eq!(response_json(me).await["userType"], "user");
-
         let logout = send(
             &app,
             Request::builder()
@@ -1553,6 +1557,138 @@ mod tests {
         )
         .await;
         assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn auth_me_returns_identity_when_brainid_confirms_the_access_token() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/introspect"))
+            .and(body_string_contains("test-access-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active": true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = test_app_with_auth(Arc::new(AuthState::test_state_with_endpoints(
+            &format!("{}/oauth2/introspect", server.uri()),
+            &format!("{}/oauth2/token", server.uri()),
+        )));
+        let cookie = login_cookie(&app, "admin").await;
+
+        let me = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/auth/me"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(me.status(), StatusCode::OK);
+        let body = response_json(me).await;
+        assert_eq!(body["subject"], "subject-1");
+        assert_eq!(body["userType"], "admin");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn auth_me_clears_the_session_after_brainid_revokes_its_tokens() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/introspect"))
+            .and(body_string_contains("test-access-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active": false})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/token"))
+            .and(body_string_contains("test-refresh-token"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error": "invalid_grant"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = test_app_with_auth(Arc::new(AuthState::test_state_with_endpoints(
+            &format!("{}/oauth2/introspect", server.uri()),
+            &format!("{}/oauth2/token", server.uri()),
+        )));
+        let cookie = login_cookie(&app, "admin").await;
+
+        let me = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/auth/me"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response_json(me).await["code"], "AUTHENTICATION_REQUIRED");
+        let after_logout = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/auth/me"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn auth_me_keeps_the_session_when_brainid_is_unavailable() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/oauth2/introspect"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let app = test_app_with_auth(Arc::new(AuthState::test_state_with_endpoints(
+            &format!("{}/oauth2/introspect", server.uri()),
+            &format!("{}/oauth2/token", server.uri()),
+        )));
+        let cookie = login_cookie(&app, "admin").await;
+
+        let me = send(
+            &app,
+            Request::builder()
+                .uri(format!("{API_PREFIX}/auth/me"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(me.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let logout = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("{API_PREFIX}/auth/logout"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(logout.status(), StatusCode::OK);
+        server.verify().await;
     }
 
     #[tokio::test]
