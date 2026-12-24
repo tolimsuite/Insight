@@ -11,6 +11,7 @@ import {
   OperationsApi,
   RecordingsApi,
   RoomsApi,
+  SettingsApi,
   SystemApi,
 } from "../src/index.js";
 
@@ -43,6 +44,7 @@ export function createApiClient(axiosInstance: AxiosInstance = defaultAxiosInsta
     operations: new OperationsApi(undefined, baseURL, axiosInstance),
     recordings: new RecordingsApi(undefined, baseURL, axiosInstance),
     rooms: new RoomsApi(undefined, baseURL, axiosInstance),
+    settings: new SettingsApi(undefined, baseURL, axiosInstance),
     system: new SystemApi(undefined, baseURL, axiosInstance),
   };
 }

@@ -8,7 +8,7 @@ use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::error::DomainError;
 use insight_domain::ports::{
     DanmakuReadRepository, MonitoringReadRepository, MonitoringRepository, RecordingReadRepository,
-    RecordingRepository, RecordingStorage, RepositoryError,
+    RecordingRepository, RepositoryError,
 };
 use insight_domain::recording::{RecordingRun, RecordingSegment, RecordingSegmentStatus};
 use insight_domain::session::{LiveSession, LiveStatus};
@@ -18,6 +18,7 @@ use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::recording::{RecordingError, spool_segment_path, upload_segment_file};
+use crate::storage_settings::StorageRegistry;
 use crate::targets::{PageRequest, RoomService, RoomServiceError};
 
 /// Errors returned by monitoring read use cases.
@@ -254,7 +255,7 @@ pub struct RecordingQueryService {
     rooms: Arc<RoomService>,
     read: Arc<dyn RecordingReadRepository>,
     write: Arc<dyn RecordingRepository>,
-    storage: Arc<dyn RecordingStorage>,
+    storage: Arc<StorageRegistry>,
     spool_root: PathBuf,
     upload_attempts: u32,
     recovery_lock: Arc<Mutex<()>>,
@@ -266,7 +267,7 @@ impl RecordingQueryService {
         rooms: Arc<RoomService>,
         read: Arc<dyn RecordingReadRepository>,
         write: Arc<dyn RecordingRepository>,
-        storage: Arc<dyn RecordingStorage>,
+        storage: Arc<StorageRegistry>,
         spool_root: PathBuf,
         upload_attempts: u32,
     ) -> Self {
@@ -346,7 +347,8 @@ impl RecordingQueryService {
         if segment.status != RecordingSegmentStatus::Ready {
             return Err(RecordingQueryError::SegmentNotReady);
         }
-        let bytes = self
+        let target = self.storage.for_segment(segment.storage_profile_id).await?;
+        let bytes = target
             .storage
             .get_bytes(&segment.object_key)
             .await?
@@ -371,9 +373,10 @@ impl RecordingQueryService {
             return Err(RecordingQueryError::SegmentNotRetryable);
         }
         let path = spool_segment_path(&self.spool_root, segment.run_id, segment.sequence);
+        let target = self.storage.for_segment(segment.storage_profile_id).await?;
         upload_segment_file(
             &self.write,
-            &self.storage,
+            &target.storage,
             segment,
             &path,
             self.upload_attempts,
@@ -391,9 +394,17 @@ impl RecordingQueryService {
             report.attempted += 1;
             let segment_id = segment.id;
             let path = spool_segment_path(&self.spool_root, segment.run_id, segment.sequence);
+            let target = match self.storage.for_segment(segment.storage_profile_id).await {
+                Ok(target) => target,
+                Err(error) => {
+                    report.failed += 1;
+                    tracing::warn!(%error, %segment_id, "recording segment recovery failed");
+                    continue;
+                }
+            };
             match upload_segment_file(
                 &self.write,
-                &self.storage,
+                &target.storage,
                 segment,
                 &path,
                 self.upload_attempts,

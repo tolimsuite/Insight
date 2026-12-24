@@ -4,4 +4,4 @@ mod ffmpeg;
 mod storage;
 
 pub use ffmpeg::FfmpegLiveRecorder;
-pub use storage::OpenDalRecordingStorage;
+pub use storage::{OpenDalRecordingStorage, OpenDalRecordingStorageFactory};

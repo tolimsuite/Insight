@@ -23,6 +23,8 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::storage_settings::StorageRegistry;
+
 /// Errors returned by recording orchestration or its adapters.
 #[derive(Debug, Error)]
 pub enum RecordingError {
@@ -135,10 +137,9 @@ pub fn spool_segment_path(spool_root: &Path, run_id: Uuid, sequence: u32) -> Pat
 #[derive(Clone)]
 pub struct RecordingService {
     repository: Arc<dyn RecordingRepository>,
-    storage: Arc<dyn RecordingStorage>,
+    storage: Arc<StorageRegistry>,
     recorder: Arc<dyn LiveRecorder>,
     streams: Arc<dyn LiveStreamProvider>,
-    bucket: String,
     segment_seconds: u32,
     upload_attempts: u32,
     active: Arc<Mutex<HashMap<Uuid, ActiveRecording>>>,
@@ -149,10 +150,9 @@ impl RecordingService {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         repository: Arc<dyn RecordingRepository>,
-        storage: Arc<dyn RecordingStorage>,
+        storage: Arc<StorageRegistry>,
         recorder: Arc<dyn LiveRecorder>,
         streams: Arc<dyn LiveStreamProvider>,
-        bucket: String,
         segment_seconds: u32,
         upload_attempts: u32,
     ) -> Self {
@@ -161,7 +161,6 @@ impl RecordingService {
             storage,
             recorder,
             streams,
-            bucket,
             segment_seconds,
             upload_attempts,
             active: Arc::new(Mutex::new(HashMap::new())),
@@ -271,7 +270,6 @@ impl RecordingService {
         let sink = Arc::new(PersistentSegmentSink {
             repository: self.repository.clone(),
             storage: self.storage.clone(),
-            bucket: self.bucket.clone(),
             run_id: run.id,
             upload_attempts: self.upload_attempts,
         });
@@ -320,31 +318,32 @@ impl RecordingService {
 
 struct PersistentSegmentSink {
     repository: Arc<dyn RecordingRepository>,
-    storage: Arc<dyn RecordingStorage>,
-    bucket: String,
+    storage: Arc<StorageRegistry>,
     run_id: Uuid,
     upload_attempts: u32,
 }
 
 impl PersistentSegmentSink {
     async fn store(&self, finalized: FinalizedSegment) -> Result<(), RecordingError> {
+        let target = self.storage.current().await?;
         let object_key = format!(
             "recordings/{}/{}/{}/{:06}.ts",
             finalized.room_id, finalized.live_session_id, finalized.run_id, finalized.sequence
         );
-        let segment = RecordingSegment::pending(
+        let mut segment = RecordingSegment::pending(
             self.run_id,
             finalized.sequence,
             object_key.clone(),
-            self.bucket.clone(),
+            target.bucket,
             "video/mp2t".to_string(),
             finalized.started_at,
             finalized.ended_at,
         );
+        segment.storage_profile_id = target.profile_id;
         self.repository.insert_segment(&segment).await?;
         upload_segment_file(
             &self.repository,
-            &self.storage,
+            &target.storage,
             segment,
             &finalized.path,
             self.upload_attempts,
@@ -723,12 +722,12 @@ mod tests {
         let file = root.join("segment.ts");
         let repository = Arc::new(FakeRepository::default());
         let storage = Arc::new(FakeStorage::default());
+        let registry = Arc::new(StorageRegistry::fixed(storage.clone(), "test"));
         let service = RecordingService::new(
             repository.clone(),
-            storage.clone(),
+            registry,
             Arc::new(FakeRecorder { file: file.clone() }),
             Arc::new(FakeStreams),
-            "test".to_string(),
             60,
             2,
         );
@@ -771,6 +770,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("insight-recovery-{}", Uuid::now_v7()));
         let repository = Arc::new(FakeRepository::default());
         let storage = Arc::new(FakeStorage::default());
+        let registry = Arc::new(StorageRegistry::fixed(storage.clone(), "test"));
         let started_at = Utc::now();
         let run = RecordingRun::start(Uuid::now_v7(), Uuid::now_v7(), started_at);
         repository.runs.lock().unwrap().push(run.clone());
@@ -807,7 +807,7 @@ mod tests {
             rooms,
             repository.clone(),
             repository.clone(),
-            storage.clone(),
+            registry,
             root.clone(),
             1,
         );

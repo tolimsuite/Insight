@@ -8,6 +8,7 @@
     "prebuild": "bun run --cwd ../.. build:api-client",
     "build": "max build",
     "postinstall": "max setup",
+    "test": "bun test",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

@@ -9,6 +9,9 @@ use insight_application::operations::{
     ReplayReport,
 };
 use insight_application::query::{CurrentMonitoringStatus, MonitoringPage};
+use insight_application::storage_settings::{
+    StorageSettingsError, StorageSettingsInput, StorageSettingsSource, StorageSettingsView,
+};
 use insight_application::targets::RoomPage;
 use insight_domain::alert::{HostLiveAlert, HostLiveState};
 use insight_domain::analytics::{
@@ -21,6 +24,7 @@ use insight_domain::recording::{RecordingRun, RecordingSegment};
 use insight_domain::room::{MonitorRoom, MonitorRoomUpdate, NewMonitorRoom};
 use insight_domain::session::LiveSession;
 use insight_domain::snapshot::{RoomSnapshot, ViewerHeat};
+use insight_shared::config::StorageProvider;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
@@ -1482,6 +1486,92 @@ impl From<MonitoringPage<HostLiveAlert>> for HostLiveAlertListResponse {
             total: page.total,
             page: page.page,
             size: page.size,
+        }
+    }
+}
+
+/// Request body for testing or saving administrator-managed object-storage settings.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectStorageSettingsRequest {
+    /// Storage backend: `filesystem`, `oss`, `cos`, or `s3`.
+    pub provider: String,
+    /// Bucket name, or a logical label for the filesystem provider.
+    pub bucket: String,
+    /// Filesystem root; required only for the filesystem provider.
+    #[serde(default)]
+    pub root: String,
+    /// Provider endpoint for remote storage.
+    #[serde(default)]
+    pub endpoint: String,
+    /// S3-compatible signing region.
+    #[serde(default)]
+    pub region: String,
+    /// Replacement access key identifier; omit or leave empty to keep the current value.
+    pub access_key_id: Option<String>,
+    /// Replacement secret access key; omit or leave empty to keep the current value.
+    pub secret_access_key: Option<String>,
+}
+
+impl ObjectStorageSettingsRequest {
+    /// Convert the transport request into the application settings input.
+    pub fn into_input(self) -> Result<StorageSettingsInput, StorageSettingsError> {
+        let provider = StorageProvider::parse(self.provider.trim()).ok_or_else(|| {
+            StorageSettingsError::Invalid(
+                "storage.provider must be filesystem, oss, cos, or s3".to_string(),
+            )
+        })?;
+        Ok(StorageSettingsInput {
+            provider,
+            bucket: self.bucket,
+            root: self.root,
+            endpoint: self.endpoint,
+            region: self.region,
+            access_key_id: self.access_key_id,
+            secret_access_key: self.secret_access_key,
+        })
+    }
+}
+
+/// Effective object-storage settings without credential values.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectStorageSettingsResponse {
+    /// Storage backend: `filesystem`, `oss`, `cos`, or `s3`.
+    pub provider: String,
+    /// Bucket name.
+    pub bucket: String,
+    /// Filesystem root.
+    pub root: String,
+    /// Remote endpoint URL.
+    pub endpoint: String,
+    /// S3-compatible signing region.
+    pub region: String,
+    /// Whether both credential fields currently hold a value.
+    pub credentials_configured: bool,
+    /// Effective settings origin: `environment` or `database`.
+    pub source: String,
+    /// When the active profile was saved; null for environment settings.
+    pub updated_at: Option<DateTime<Utc>>,
+    /// Whether this process has a valid credentials master key and can save profiles.
+    pub credential_key_configured: bool,
+}
+
+impl From<StorageSettingsView> for ObjectStorageSettingsResponse {
+    fn from(view: StorageSettingsView) -> Self {
+        Self {
+            provider: view.provider.as_str().to_string(),
+            bucket: view.bucket,
+            root: view.root,
+            endpoint: view.endpoint,
+            region: view.region,
+            credentials_configured: view.credentials_configured,
+            source: match view.source {
+                StorageSettingsSource::Environment => "environment".to_string(),
+                StorageSettingsSource::Database => "database".to_string(),
+            },
+            updated_at: view.updated_at,
+            credential_key_configured: view.credential_key_configured,
         }
     }
 }

@@ -1,5 +1,10 @@
 import React from 'react';
-import { ApartmentOutlined, DashboardOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import {
+  ApartmentOutlined,
+  DashboardOutlined,
+  SettingOutlined,
+  VideoCameraOutlined
+} from '@ant-design/icons';
 import type { ReactNode } from 'react';
 
 export interface AppRoute {
@@ -22,7 +27,8 @@ const routes: AppRoute[] = [
       { path: '/dashboard', name: '运行总览', icon: <DashboardOutlined />, component: '@/modules/dashboard' },
       { path: '/rooms', name: '直播间', icon: <VideoCameraOutlined />, component: '@/modules/rooms' },
       { path: '/rooms/:id', hideInMenu: true, component: '@/modules/room-detail' },
-      { path: '/operations', name: '事件运维', icon: <ApartmentOutlined />, component: '@/modules/operations' }
+      { path: '/operations', name: '事件运维', icon: <ApartmentOutlined />, component: '@/modules/operations' },
+      { path: '/settings', name: '系统设置', icon: <SettingOutlined />, component: '@/modules/settings' }
     ]
   },
   { path: '*', component: '@/modules/error/not-found' }

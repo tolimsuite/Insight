@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use async_trait::async_trait;
+use insight_application::storage_settings::RecordingStorageFactory;
 use insight_domain::ports::{RecordingStorage, RecordingStorageError};
 use insight_shared::config::{StorageProvider, StorageSettings};
 use opendal::Operator;
@@ -12,6 +13,21 @@ use opendal::services::{Cos, Fs, Oss, S3};
 #[derive(Clone)]
 pub struct OpenDalRecordingStorage {
     operator: Operator,
+}
+
+/// Builds OpenDAL-backed recording storage from one validated settings profile.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OpenDalRecordingStorageFactory;
+
+impl RecordingStorageFactory for OpenDalRecordingStorageFactory {
+    fn create(
+        &self,
+        settings: &StorageSettings,
+    ) -> Result<std::sync::Arc<dyn RecordingStorage>, RecordingStorageError> {
+        let storage: std::sync::Arc<dyn RecordingStorage> =
+            std::sync::Arc::new(OpenDalRecordingStorage::from_settings(settings)?);
+        Ok(storage)
+    }
 }
 
 impl OpenDalRecordingStorage {

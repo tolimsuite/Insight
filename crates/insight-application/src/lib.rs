@@ -14,5 +14,6 @@ pub mod operations;
 pub mod query;
 pub mod recording;
 pub mod retention;
+pub mod storage_settings;
 pub mod targets;
 pub mod worker;

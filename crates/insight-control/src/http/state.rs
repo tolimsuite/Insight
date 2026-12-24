@@ -10,6 +10,7 @@ use insight_application::operations::EventOperationsService;
 use insight_application::query::{
     DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
 };
+use insight_application::storage_settings::StorageSettingsService;
 use insight_application::targets::RoomService;
 
 use crate::auth::AuthState;
@@ -37,4 +38,6 @@ pub struct AppState {
     pub host_live: Option<Arc<HostLiveQueryService>>,
     /// Event-delivery inspection and dead-letter operations.
     pub operations: Option<Arc<EventOperationsService>>,
+    /// Administrator-managed object-storage settings.
+    pub storage_settings: Arc<StorageSettingsService>,
 }

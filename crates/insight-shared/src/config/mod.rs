@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
+use crate::crypto::CredentialCipherError;
+
 /// Top-level application settings.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -26,6 +28,8 @@ pub struct Settings {
     pub recording: RecordingSettings,
     /// Selected object-storage provider and provider-specific connection settings.
     pub storage: StorageSettings,
+    /// Protection for credentials saved through the admin console.
+    pub credentials: CredentialSettings,
     /// Offline video-analysis model, sampling, and privacy settings.
     pub analytics: AnalyticsSettings,
     /// Optional real-time host-live sampling rules and webhook settings.
@@ -257,6 +261,29 @@ pub enum StorageProvider {
     S3,
 }
 
+impl StorageProvider {
+    /// Stable value stored in PostgreSQL and exposed through settings APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Filesystem => "filesystem",
+            Self::Oss => "oss",
+            Self::Cos => "cos",
+            Self::S3 => "s3",
+        }
+    }
+
+    /// Parse a persisted provider name; unknown values fail closed.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "filesystem" => Some(Self::Filesystem),
+            "oss" => Some(Self::Oss),
+            "cos" => Some(Self::Cos),
+            "s3" => Some(Self::S3),
+            _ => None,
+        }
+    }
+}
+
 /// Object-storage provider selection and credentials.
 #[derive(Clone, Deserialize)]
 #[serde(default)]
@@ -291,6 +318,33 @@ impl Default for StorageSettings {
     }
 }
 
+/// Master key for credentials persisted by administrator-managed settings.
+#[derive(Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct CredentialSettings {
+    /// 64-character hexadecimal 256-bit AEAD key; empty keeps persisted settings disabled.
+    pub master_key: String,
+}
+
+impl CredentialSettings {
+    /// Parse the configured master key, returning `None` when settings writes are disabled.
+    pub fn cipher(&self) -> Result<Option<crate::crypto::CredentialCipher>, CredentialCipherError> {
+        if self.master_key.trim().is_empty() {
+            return Ok(None);
+        }
+        crate::crypto::CredentialCipher::from_hex(&self.master_key).map(Some)
+    }
+}
+
+impl fmt::Debug for CredentialSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CredentialSettings")
+            .field("master_key", &"<redacted>")
+            .finish()
+    }
+}
+
 impl fmt::Debug for StorageSettings {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -303,6 +357,16 @@ impl fmt::Debug for StorageSettings {
             .field("access_key_id", &"<redacted>")
             .field("secret_access_key", &"<redacted>")
             .finish()
+    }
+}
+
+impl StorageSettings {
+    /// Validate storage fields and return the caller-facing reason without a config wrapper.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_storage_settings(self).map_err(|error| match error {
+            SettingsError::Invalid(message) => message,
+            other => other.to_string(),
+        })
     }
 }
 
@@ -580,6 +644,11 @@ impl Settings {
             ));
         }
         validate_oidc_settings(&self.oidc)?;
+        self.credentials.cipher().map_err(|_| {
+            SettingsError::Invalid(
+                "credentials.master_key must be 64 hexadecimal characters".to_string(),
+            )
+        })?;
         if self.session.cookie_name.trim().is_empty() {
             return Err(SettingsError::Invalid(
                 "session.cookie_name must not be empty".to_string(),
@@ -681,10 +750,21 @@ fn validate_realtime_settings(settings: &RealtimeSettings) -> Result<(), Setting
     Ok(())
 }
 
-fn validate_storage_settings(settings: &StorageSettings) -> Result<(), SettingsError> {
+/// Validate provider-specific object-storage settings at configuration or request boundaries.
+pub fn validate_storage_settings(settings: &StorageSettings) -> Result<(), SettingsError> {
     if settings.bucket.trim().is_empty() {
         return Err(SettingsError::Invalid(
             "storage.bucket must not be empty".to_string(),
+        ));
+    }
+    if settings.bucket.chars().count() > 128 {
+        return Err(SettingsError::Invalid(
+            "storage.bucket must be at most 128 characters".to_string(),
+        ));
+    }
+    if settings.region.chars().count() > 128 {
+        return Err(SettingsError::Invalid(
+            "storage.region must be at most 128 characters".to_string(),
         ));
     }
     match settings.provider {
@@ -899,6 +979,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.database.url = "postgres://user:password@localhost/insight".to_string();
         settings.oidc.client_secret = "client-secret".to_string();
+        settings.credentials.master_key = "credential-secret".to_string();
         settings.douyin.cookie = Some("session-cookie".to_string());
         settings.storage.access_key_id = "storage-access-id".to_string();
         settings.storage.secret_access_key = "storage-secret".to_string();
@@ -909,6 +990,7 @@ mod tests {
 
         assert!(!debug.contains("password"));
         assert!(!debug.contains("client-secret"));
+        assert!(!debug.contains("credential-secret"));
         assert!(!debug.contains("session-cookie"));
         assert!(!debug.contains("storage-access-id"));
         assert!(!debug.contains("storage-secret"));
@@ -977,6 +1059,17 @@ mod tests {
         settings.admin_redirect_uri = "http://localhost:4300/auth/callback/admin".to_string();
         settings.client_id.clear();
         assert!(validate_oidc_settings(&settings).is_err());
+    }
+
+    #[test]
+    fn credential_key_is_optional_but_must_be_hex_when_configured() {
+        let mut settings = CredentialSettings::default();
+        assert!(settings.cipher().unwrap().is_none());
+        settings.master_key = "not-a-key".to_string();
+        assert!(settings.cipher().is_err());
+        settings.master_key = "ab".repeat(32);
+        assert!(settings.cipher().unwrap().is_some());
+        assert!(format!("{settings:?}").contains("<redacted>"));
     }
 
     #[test]

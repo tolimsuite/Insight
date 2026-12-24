@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use insight_domain::ports::{RecordingStorage, RecordingStorageError, RepositoryError};
+use insight_domain::ports::{RecordingStorageError, RepositoryError};
 use insight_domain::recording::RecordingSegment;
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::recording::spool_segment_path;
+use crate::storage_settings::StorageRegistry;
 
 /// Persistence operations needed by the retention cleanup service.
 #[async_trait]
@@ -70,7 +71,7 @@ pub struct RetentionReport {
 #[derive(Clone)]
 pub struct RetentionService {
     repository: Arc<dyn RecordingRetentionRepository>,
-    storage: Arc<dyn RecordingStorage>,
+    storage: Arc<StorageRegistry>,
     spool_root: PathBuf,
     retention_days: u32,
     batch_size: u32,
@@ -80,7 +81,7 @@ impl RetentionService {
     /// Create a retention service; zero days disables deletion.
     pub fn new(
         repository: Arc<dyn RecordingRetentionRepository>,
-        storage: Arc<dyn RecordingStorage>,
+        storage: Arc<StorageRegistry>,
         spool_root: PathBuf,
         retention_days: u32,
         batch_size: u32,
@@ -137,7 +138,8 @@ impl RetentionService {
     }
 
     async fn delete_segment(&self, segment: &RecordingSegment) -> Result<(), RetentionError> {
-        self.storage.delete_bytes(&segment.object_key).await?;
+        let target = self.storage.for_segment(segment.storage_profile_id).await?;
+        target.storage.delete_bytes(&segment.object_key).await?;
         let path = spool_segment_path(&self.spool_root, segment.run_id, segment.sequence);
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {}
@@ -300,9 +302,10 @@ mod tests {
         let now = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
         let repository = Arc::new(FakeRepository::new(vec![expired_segment(now)]));
         let storage = Arc::new(FlakyStorage::default());
+        let registry = Arc::new(StorageRegistry::fixed(storage.clone(), "local"));
         let service = RetentionService::new(
             repository.clone(),
-            storage,
+            registry,
             PathBuf::from("/tmp/insight-retention-unused"),
             0,
             10,
@@ -323,9 +326,10 @@ mod tests {
         let storage = Arc::new(FlakyStorage {
             fail: AtomicBool::new(true),
         });
+        let registry = Arc::new(StorageRegistry::fixed(storage.clone(), "local"));
         let service = RetentionService::new(
             repository.clone(),
-            storage.clone(),
+            registry,
             PathBuf::from("/tmp/insight-retention-unused"),
             7,
             10,

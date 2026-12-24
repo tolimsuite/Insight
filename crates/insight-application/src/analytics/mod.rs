@@ -10,8 +10,8 @@ use insight_domain::analytics::{
 };
 use insight_domain::error::DomainError;
 use insight_domain::ports::{
-    AnalysisRepository, HostFaceRepository, RecordingReadRepository, RecordingStorage,
-    RecordingStorageError, RepositoryError,
+    AnalysisRepository, HostFaceRepository, RecordingReadRepository, RecordingStorageError,
+    RepositoryError,
 };
 use insight_domain::recording::{RecordingSegment, RecordingSegmentStatus};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::query::MonitoringPage;
+use crate::storage_settings::StorageRegistry;
 use crate::targets::{PageRequest, RoomService, RoomServiceError};
 
 /// A decoded frame sampled from a finalized recording segment.
@@ -330,7 +331,7 @@ pub enum VideoAnalysisError {
 pub struct VideoAnalysisService {
     rooms: Arc<RoomService>,
     recording_read: Arc<dyn RecordingReadRepository>,
-    storage: Arc<dyn RecordingStorage>,
+    storage: Arc<StorageRegistry>,
     analyses: Arc<dyn AnalysisRepository>,
     host_faces: Arc<dyn HostFaceRepository>,
     frames: Arc<dyn FrameExtractor>,
@@ -344,7 +345,7 @@ impl VideoAnalysisService {
     pub fn new(
         rooms: Arc<RoomService>,
         recording_read: Arc<dyn RecordingReadRepository>,
-        storage: Arc<dyn RecordingStorage>,
+        storage: Arc<StorageRegistry>,
         analyses: Arc<dyn AnalysisRepository>,
         host_faces: Arc<dyn HostFaceRepository>,
         frames: Arc<dyn FrameExtractor>,
@@ -605,7 +606,8 @@ impl VideoAnalysisService {
         analysis: &VideoAnalysis,
         segment: &RecordingSegment,
     ) -> Result<(u32, Vec<AnalysisDetection>), VideoAnalysisError> {
-        let bytes = self
+        let target = self.storage.for_segment(segment.storage_profile_id).await?;
+        let bytes = target
             .storage
             .get_bytes(&segment.object_key)
             .await?

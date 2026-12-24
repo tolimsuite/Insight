@@ -22,6 +22,9 @@ use insight_application::query::{
 };
 use insight_application::recording::RecordingService;
 use insight_application::retention::{RecordingRetentionRepository, RetentionService};
+use insight_application::storage_settings::{
+    RecordingStorageFactory, StorageRegistry, StorageSettingsRepository, StorageSettingsService,
+};
 use insight_application::targets::RoomService;
 use insight_communal::analytics::{
     FfmpegFrameExtractor, FfmpegLiveFrameSampler, OpenCvFaceDetector, OrtVisionEngine,
@@ -32,16 +35,17 @@ use insight_communal::notify::WebhookNotifier;
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
     PostgresOutboxRepository, PostgresRecordingRepository, PostgresRoomRepository,
+    PostgresStorageSettingsRepository,
 };
 use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
-use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorage};
+use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorageFactory};
 use insight_control::auth::AuthState;
 use insight_control::http::router::{router, session_manager_layer};
 use insight_control::http::state::AppState;
 use insight_domain::ports::{
     AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
     LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
-    RecordingReadRepository, RecordingRepository, RecordingStorage, RoomRepository,
+    RecordingReadRepository, RecordingRepository, RoomRepository,
 };
 use insight_scheduler::lease::run_leader_elected;
 use insight_scheduler::retention::run_retention_cleanup;
@@ -128,10 +132,28 @@ async fn main() -> anyhow::Result<()> {
 
     let spool_dir = absolute_directory(&settings.recording.spool_dir)
         .context("prepare recording spool directory")?;
-    let storage: Arc<dyn RecordingStorage> = Arc::new(
-        OpenDalRecordingStorage::from_settings(&settings.storage)
-            .map_err(|error| anyhow::anyhow!("initialize recording storage: {error}"))?,
+    let credential_cipher = settings
+        .credentials
+        .cipher()
+        .map_err(|error| anyhow::anyhow!("validate credentials.master_key: {error}"))?;
+    let credential_key_configured = credential_cipher.is_some();
+    let credential_cipher = credential_cipher.map(Arc::new);
+    let storage_settings_repository: Arc<dyn StorageSettingsRepository> = Arc::new(
+        PostgresStorageSettingsRepository::new(pool.clone(), credential_cipher),
     );
+    let storage_factory: Arc<dyn RecordingStorageFactory> =
+        Arc::new(OpenDalRecordingStorageFactory);
+    let storage_registry = Arc::new(StorageRegistry::new(
+        storage_settings_repository.clone(),
+        storage_factory.clone(),
+        settings.storage.clone(),
+    ));
+    let storage_settings = Arc::new(StorageSettingsService::new(
+        storage_settings_repository,
+        storage_factory,
+        settings.storage.clone(),
+        credential_key_configured,
+    ));
     let recording_store = Arc::new(PostgresRecordingRepository::new(pool.clone()));
     let recording_repository: Arc<dyn RecordingRepository> = recording_store.clone();
     let recording_read_repository: Arc<dyn RecordingReadRepository> = recording_store.clone();
@@ -139,14 +161,14 @@ async fn main() -> anyhow::Result<()> {
         rooms.clone(),
         recording_read_repository.clone(),
         recording_repository.clone(),
-        storage.clone(),
+        storage_registry.clone(),
         spool_dir.clone(),
         settings.recording.upload_attempts,
     ));
     let retention_repository: Arc<dyn RecordingRetentionRepository> = recording_store;
     let retention = Arc::new(RetentionService::new(
         retention_repository,
-        storage.clone(),
+        storage_registry.clone(),
         spool_dir.clone(),
         settings.recording.retention_days,
         100,
@@ -173,7 +195,7 @@ async fn main() -> anyhow::Result<()> {
         Some(Arc::new(VideoAnalysisService::new(
             rooms.clone(),
             recording_read_repository.clone(),
-            storage.clone(),
+            storage_registry.clone(),
             analysis_repository,
             host_face_repository,
             frames,
@@ -232,10 +254,9 @@ async fn main() -> anyhow::Result<()> {
         let recorder = FfmpegLiveRecorder::new(spool_dir);
         Some(Arc::new(RecordingService::new(
             recording_repository,
-            storage,
+            storage_registry,
             Arc::new(recorder),
             stream_provider,
-            settings.storage.bucket.clone(),
             settings.recording.segment_seconds,
             settings.recording.upload_attempts,
         )))
@@ -291,6 +312,7 @@ async fn main() -> anyhow::Result<()> {
         analytics,
         host_live: host_live_queries,
         operations: Some(operations),
+        storage_settings,
     };
     let app = router(state).layer(session_manager_layer(session_store, &settings.session));
 

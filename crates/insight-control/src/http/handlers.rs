@@ -27,11 +27,11 @@ use crate::http::dto::{
     CreateRoomRequest, CurrentMonitoringResponse, CurrentUserResponse, DanmakuHistoryQuery,
     DanmakuMessageListResponse, DeadLetterListResponse, DeadLetterQuery, DeadLetterResponse,
     HealthResponse, HostFaceProfileResponse, HostLiveAlertListResponse, HostLiveStatusResponse,
-    InboxOperationsResponse, ListRoomsQuery, LiveSessionListResponse, OutboxOperationsResponse,
-    ProblemDetails, RecordingRunListResponse, RecordingSegmentListResponse,
-    RecordingSegmentResponse, ReplayDeadLettersRequest, ReplayDeadLettersResponse,
-    RoomListResponse, RoomResponse, SnapshotListResponse, UpdateRoomRequest, ViewerHeatQuery,
-    ViewerHeatResponse,
+    InboxOperationsResponse, ListRoomsQuery, LiveSessionListResponse, ObjectStorageSettingsRequest,
+    ObjectStorageSettingsResponse, OutboxOperationsResponse, ProblemDetails,
+    RecordingRunListResponse, RecordingSegmentListResponse, RecordingSegmentResponse,
+    ReplayDeadLettersRequest, ReplayDeadLettersResponse, RoomListResponse, RoomResponse,
+    SnapshotListResponse, UpdateRoomRequest, ViewerHeatQuery, ViewerHeatResponse,
 };
 use crate::http::error::{ApiError, RequestContext};
 use crate::http::extract::{ApiJson, ApiPath, ApiQuery};
@@ -1362,6 +1362,103 @@ pub async fn list_host_live_alerts(
             .list_alerts(id, page)
             .await
             .map(|page| Json(HostLiveAlertListResponse::from(page)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Read the effective administrator-managed object-storage settings.
+#[utoipa::path(
+    get,
+    path = "/settings/object-storage",
+    tag = "settings",
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Effective object-storage settings", body = ObjectStorageSettingsResponse),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn get_object_storage_settings(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+) -> Response {
+    context.finish(
+        state
+            .storage_settings
+            .get()
+            .await
+            .map(|view| Json(ObjectStorageSettingsResponse::from(view)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Save a new immutable object-storage profile for future recording uploads.
+#[utoipa::path(
+    put,
+    path = "/settings/object-storage",
+    tag = "settings",
+    request_body = ObjectStorageSettingsRequest,
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 200, description = "Saved object-storage settings", body = ObjectStorageSettingsResponse),
+        (status = 400, description = "Invalid storage settings", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails),
+        (status = 503, description = "Storage credential encryption is not configured", body = ProblemDetails)
+    )
+)]
+pub async fn update_object_storage_settings(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiJson(request): ApiJson<ObjectStorageSettingsRequest>,
+) -> Response {
+    let input = match request.into_input() {
+        Ok(input) => input,
+        Err(error) => return context.reject(ApiError::from(error)),
+    };
+    context.finish(
+        state
+            .storage_settings
+            .save(input)
+            .await
+            .map(|view| Json(ObjectStorageSettingsResponse::from(view)).into_response())
+            .map_err(ApiError::from),
+    )
+}
+
+/// Verify candidate storage settings with a bounded write, read, and delete probe.
+#[utoipa::path(
+    post,
+    path = "/settings/object-storage/test",
+    tag = "settings",
+    request_body = ObjectStorageSettingsRequest,
+    security(("sessionCookie" = [])),
+    responses(
+        (status = 204, description = "The storage probe succeeded"),
+        (status = 400, description = "Invalid storage settings", body = ProblemDetails),
+        (status = 401, description = "Authentication required", body = ProblemDetails),
+        (status = 403, description = "Administrator access required", body = ProblemDetails),
+        (status = 502, description = "The storage probe failed", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn test_object_storage_connection(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    ApiJson(request): ApiJson<ObjectStorageSettingsRequest>,
+) -> Response {
+    let input = match request.into_input() {
+        Ok(input) => input,
+        Err(error) => return context.reject(ApiError::from(error)),
+    };
+    context.finish(
+        state
+            .storage_settings
+            .test_connection(input)
+            .await
+            .map(|()| StatusCode::NO_CONTENT)
             .map_err(ApiError::from),
     )
 }

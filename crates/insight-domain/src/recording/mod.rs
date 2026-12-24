@@ -120,6 +120,11 @@ pub struct RecordingSegment {
     pub object_key: String,
     /// Object-storage bucket name stored with the object metadata.
     pub bucket: String,
+    /// Immutable object-storage profile used to upload and read this segment.
+    ///
+    /// `None` identifies segments written with the startup environment configuration before
+    /// the first persisted storage profile was saved.
+    pub storage_profile_id: Option<Uuid>,
     /// MIME type of the finalized media object.
     pub content_type: String,
     /// Size of the object when known.
@@ -166,6 +171,7 @@ impl RecordingSegment {
             sequence,
             object_key,
             bucket,
+            storage_profile_id: None,
             content_type,
             byte_size: None,
             sha256: None,

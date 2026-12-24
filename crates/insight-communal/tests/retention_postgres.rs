@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use insight_application::query::{RecordingQueryError, RecordingQueryService};
 use insight_application::recording::spool_segment_path;
 use insight_application::retention::{RecordingRetentionRepository, RetentionService};
+use insight_application::storage_settings::StorageRegistry;
 use insight_application::targets::RoomService;
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresMonitoringRepository, PostgresRecordingRepository,
@@ -196,8 +197,14 @@ async fn retention_deletes_expired_objects_protects_running_analysis_and_retries
         .await
         .unwrap();
 
-    let service =
-        RetentionService::new(retention_repo, storage.clone(), spool_root.clone(), 7, 100);
+    let storage_registry = Arc::new(StorageRegistry::fixed(storage.clone(), "local"));
+    let service = RetentionService::new(
+        retention_repo,
+        storage_registry.clone(),
+        spool_root.clone(),
+        7,
+        100,
+    );
     let report = service.run_once(now).await.unwrap();
     assert_eq!(report.attempted, 3);
     assert_eq!(report.deleted, 2);
@@ -286,7 +293,7 @@ async fn retention_deletes_expired_objects_protects_running_analysis_and_retries
         Arc::new(RoomService::new(room_repo.clone())),
         recording_read,
         recording_repo,
-        storage.clone(),
+        storage_registry,
         spool_root.clone(),
         3,
     );

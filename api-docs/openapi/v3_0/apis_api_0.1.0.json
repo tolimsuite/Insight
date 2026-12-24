@@ -3330,6 +3330,225 @@
           }
         ]
       }
+    },
+    "/apis/insight.tolim.cn/v1/settings/object-storage": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Read the effective administrator-managed object-storage settings.",
+        "operationId": "get_object_storage_settings",
+        "responses": {
+          "200": {
+            "description": "Effective object-storage settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectStorageSettingsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save a new immutable object-storage profile for future recording uploads.",
+        "operationId": "update_object_storage_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectStorageSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved object-storage settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectStorageSettingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid storage settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Storage credential encryption is not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/settings/object-storage/test": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Verify candidate storage settings with a bounded write, read, and delete probe.",
+        "operationId": "test_object_storage_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectStorageSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The storage probe succeeded"
+          },
+          "400": {
+            "description": "Invalid storage settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The storage probe failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -4557,6 +4776,100 @@
           "url": {
             "type": "string",
             "description": "Short-lived FLV media URL resolved from the platform's live room data."
+          }
+        }
+      },
+      "ObjectStorageSettingsRequest": {
+        "type": "object",
+        "description": "Request body for testing or saving administrator-managed object-storage settings.",
+        "required": [
+          "provider",
+          "bucket"
+        ],
+        "properties": {
+          "accessKeyId": {
+            "type": "string",
+            "description": "Replacement access key identifier; omit or leave empty to keep the current value.",
+            "nullable": true
+          },
+          "bucket": {
+            "type": "string",
+            "description": "Bucket name, or a logical label for the filesystem provider."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Provider endpoint for remote storage."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Storage backend: `filesystem`, `oss`, `cos`, or `s3`."
+          },
+          "region": {
+            "type": "string",
+            "description": "S3-compatible signing region."
+          },
+          "root": {
+            "type": "string",
+            "description": "Filesystem root; required only for the filesystem provider."
+          },
+          "secretAccessKey": {
+            "type": "string",
+            "description": "Replacement secret access key; omit or leave empty to keep the current value.",
+            "nullable": true
+          }
+        }
+      },
+      "ObjectStorageSettingsResponse": {
+        "type": "object",
+        "description": "Effective object-storage settings without credential values.",
+        "required": [
+          "provider",
+          "bucket",
+          "root",
+          "endpoint",
+          "region",
+          "credentialsConfigured",
+          "source",
+          "credentialKeyConfigured"
+        ],
+        "properties": {
+          "bucket": {
+            "type": "string",
+            "description": "Bucket name."
+          },
+          "credentialKeyConfigured": {
+            "type": "boolean",
+            "description": "Whether this process has a valid credentials master key and can save profiles."
+          },
+          "credentialsConfigured": {
+            "type": "boolean",
+            "description": "Whether both credential fields currently hold a value."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Remote endpoint URL."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Storage backend: `filesystem`, `oss`, `cos`, or `s3`."
+          },
+          "region": {
+            "type": "string",
+            "description": "S3-compatible signing region."
+          },
+          "root": {
+            "type": "string",
+            "description": "Filesystem root."
+          },
+          "source": {
+            "type": "string",
+            "description": "Effective settings origin: `environment` or `database`."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the active profile was saved; null for environment settings.",
+            "nullable": true
           }
         }
       },

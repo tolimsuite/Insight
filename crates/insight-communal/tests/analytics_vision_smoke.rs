@@ -13,6 +13,7 @@ use common::generate_mpegts_fixture;
 use insight_application::analytics::{
     FrameExtractor, SampledFrame, VideoAnalysisOptions, VideoAnalysisService, VisionEngine,
 };
+use insight_application::storage_settings::StorageRegistry;
 use insight_application::targets::{PageRequest, RoomService};
 use insight_communal::analytics::{FfmpegFrameExtractor, OrtVisionEngine};
 use insight_communal::persistence::{
@@ -300,7 +301,7 @@ async fn full_offline_pipeline_uses_postgres_storage_ffmpeg_models_and_admin_que
     let service = VideoAnalysisService::new(
         room_service.clone(),
         recording_store.clone(),
-        storage,
+        Arc::new(StorageRegistry::fixed(storage.clone(), "local")),
         analyses,
         host_faces,
         frames,

@@ -523,6 +523,7 @@ struct RecordingSegmentRow {
     sequence: i32,
     object_key: String,
     bucket: String,
+    storage_profile_id: Option<Uuid>,
     content_type: String,
     byte_size: Option<i64>,
     sha256: Option<String>,
@@ -597,6 +598,7 @@ fn recording_segment_from_row(
         sequence,
         object_key: row.object_key,
         bucket: row.bucket,
+        storage_profile_id: row.storage_profile_id,
         content_type: row.content_type,
         byte_size,
         sha256: row.sha256,
@@ -681,7 +683,7 @@ impl RecordingRepository for PostgresRecordingRepository {
             })
             .transpose()?;
         sqlx::query(
-            "INSERT INTO insight_recording_segment (id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+            "INSERT INTO insight_recording_segment (id, run_id, sequence, object_key, bucket, storage_profile_id, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(segment.id)
         .bind(segment.run_id)
@@ -690,6 +692,7 @@ impl RecordingRepository for PostgresRecordingRepository {
         })?)
         .bind(&segment.object_key)
         .bind(&segment.bucket)
+        .bind(segment.storage_profile_id)
         .bind(&segment.content_type)
         .bind(byte_size)
         .bind(&segment.sha256)
@@ -808,7 +811,7 @@ impl RecordingRetentionRepository for PostgresRecordingRepository {
         limit: u32,
     ) -> Result<Vec<RecordingSegment>, RepositoryError> {
         let rows = sqlx::query_as::<_, RecordingSegmentRow>(
-            "WITH due AS (SELECT s.id FROM insight_recording_segment AS s WHERE ((s.status = 'ready' AND s.uploaded_at IS NOT NULL AND s.uploaded_at <= $1 AND NOT EXISTS (SELECT 1 FROM insight_analysis_run AS a WHERE a.segment_id = s.id AND a.status = 'running')) OR s.status = 'deleting') ORDER BY s.uploaded_at ASC NULLS LAST, s.id ASC LIMIT $2 FOR UPDATE OF s SKIP LOCKED) UPDATE insight_recording_segment AS s SET status = 'deleting', deletion_started_at = COALESCE(s.deletion_started_at, $3), deletion_attempts = s.deletion_attempts + 1 FROM due WHERE s.id = due.id RETURNING s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at, s.deletion_attempts, s.deletion_failure, s.deletion_started_at, s.deleted_at",
+            "WITH due AS (SELECT s.id FROM insight_recording_segment AS s WHERE ((s.status = 'ready' AND s.uploaded_at IS NOT NULL AND s.uploaded_at <= $1 AND NOT EXISTS (SELECT 1 FROM insight_analysis_run AS a WHERE a.segment_id = s.id AND a.status = 'running')) OR s.status = 'deleting') ORDER BY s.uploaded_at ASC NULLS LAST, s.id ASC LIMIT $2 FOR UPDATE OF s SKIP LOCKED) UPDATE insight_recording_segment AS s SET status = 'deleting', deletion_started_at = COALESCE(s.deletion_started_at, $3), deletion_attempts = s.deletion_attempts + 1 FROM due WHERE s.id = due.id RETURNING s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.storage_profile_id, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at, s.deletion_attempts, s.deletion_failure, s.deletion_started_at, s.deleted_at",
         )
         .bind(cutoff)
         .bind(i64::from(limit))
@@ -923,7 +926,7 @@ impl RecordingReadRepository for PostgresRecordingRepository {
             RepositoryError::InvalidData("pagination offset is out of range".to_string())
         })?;
         let rows = sqlx::query_as::<_, RecordingSegmentRow>(
-            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at, deletion_attempts, deletion_failure, deletion_started_at, deleted_at FROM insight_recording_segment WHERE run_id = $1 ORDER BY sequence ASC LIMIT $2 OFFSET $3",
+            "SELECT id, run_id, sequence, object_key, bucket, storage_profile_id, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at, deletion_attempts, deletion_failure, deletion_started_at, deleted_at FROM insight_recording_segment WHERE run_id = $1 ORDER BY sequence ASC LIMIT $2 OFFSET $3",
         )
             .bind(run_id)
             .bind(i64::from(limit))
@@ -953,7 +956,7 @@ impl RecordingReadRepository for PostgresRecordingRepository {
         segment_id: Uuid,
     ) -> Result<Option<RecordingSegment>, RepositoryError> {
         let row = sqlx::query_as::<_, RecordingSegmentRow>(
-            "SELECT s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at, s.deletion_attempts, s.deletion_failure, s.deletion_started_at, s.deleted_at FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id WHERE s.id = $1 AND r.room_id = $2",
+            "SELECT s.id, s.run_id, s.sequence, s.object_key, s.bucket, s.storage_profile_id, s.content_type, s.byte_size, s.sha256, s.started_at, s.ended_at, s.status, s.failure, s.attempts, s.uploaded_at, s.deletion_attempts, s.deletion_failure, s.deletion_started_at, s.deleted_at FROM insight_recording_segment s JOIN insight_recording_run r ON r.id = s.run_id WHERE s.id = $1 AND r.room_id = $2",
         )
             .bind(segment_id)
             .bind(room_id)
@@ -965,7 +968,7 @@ impl RecordingReadRepository for PostgresRecordingRepository {
 
     async fn list_recoverable_segments(&self) -> Result<Vec<RecordingSegment>, RepositoryError> {
         let rows = sqlx::query_as::<_, RecordingSegmentRow>(
-            "SELECT id, run_id, sequence, object_key, bucket, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at, deletion_attempts, deletion_failure, deletion_started_at, deleted_at FROM insight_recording_segment WHERE status IN ('pending', 'failed') ORDER BY created_at ASC, id ASC",
+            "SELECT id, run_id, sequence, object_key, bucket, storage_profile_id, content_type, byte_size, sha256, started_at, ended_at, status, failure, attempts, uploaded_at, deletion_attempts, deletion_failure, deletion_started_at, deleted_at FROM insight_recording_segment WHERE status IN ('pending', 'failed') ORDER BY created_at ASC, id ASC",
         )
             .fetch_all(&self.pool)
             .await

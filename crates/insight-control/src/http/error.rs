@@ -11,6 +11,7 @@ use insight_application::analytics::{AnalyticsError, VideoAnalysisError};
 use insight_application::live_stream::LiveStreamError;
 use insight_application::operations::EventOperationsError;
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
+use insight_application::storage_settings::StorageSettingsError;
 use insight_application::targets::RoomServiceError;
 use insight_domain::ports::RepositoryError;
 use uuid::Uuid;
@@ -134,7 +135,10 @@ impl ApiError {
     }
 
     fn is_expected_disabled(&self) -> bool {
-        matches!(self.code, "ANALYTICS_DISABLED" | "HOST_LIVE_DISABLED")
+        matches!(
+            self.code,
+            "ANALYTICS_DISABLED" | "HOST_LIVE_DISABLED" | "SETTINGS_ENCRYPTION_KEY_NOT_CONFIGURED"
+        )
     }
 }
 
@@ -164,6 +168,42 @@ impl From<RoomServiceError> for ApiError {
                 Some("A room with this platform and room identifier already exists.".to_string()),
             ),
             RoomServiceError::Repository(error) => from_repository(error),
+        }
+    }
+}
+
+impl From<StorageSettingsError> for ApiError {
+    fn from(error: StorageSettingsError) -> Self {
+        match error {
+            StorageSettingsError::Invalid(message) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_STORAGE_SETTINGS",
+                "Invalid object storage settings",
+                Some(message),
+            ),
+            StorageSettingsError::CredentialKeyMissing => Self::client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SETTINGS_ENCRYPTION_KEY_NOT_CONFIGURED",
+                "Object-storage settings are read-only",
+                Some(
+                    "Set credentials.master_key before saving administrator-managed storage credentials."
+                        .to_string(),
+                ),
+            ),
+            StorageSettingsError::Connection(error) => {
+                let mut api = Self::client(
+                    StatusCode::BAD_GATEWAY,
+                    "OBJECT_STORAGE_CONNECTION_FAILED",
+                    "Object storage connection test failed",
+                    Some(
+                        "The candidate storage settings could not complete a write, read, and delete probe."
+                            .to_string(),
+                    ),
+                );
+                api.source = Some(Box::new(error));
+                api
+            }
+            StorageSettingsError::Repository(error) => from_repository(error),
         }
     }
 }

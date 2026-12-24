@@ -8,6 +8,9 @@ use insight_application::analytics::{VideoAnalysisOptions, VideoAnalysisService}
 use insight_application::events::{
     EventEnvelope, EventPublisher, InboxRepository, OutboxRepository,
 };
+use insight_application::storage_settings::{
+    RecordingStorageFactory, StorageRegistry, StorageSettingsRepository,
+};
 use insight_application::targets::RoomService;
 use insight_application::worker::{
     SegmentReadyHandler, SegmentReadyHandlerError, SegmentReadyOutcome,
@@ -19,12 +22,10 @@ use insight_communal::messaging::{
 };
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresOutboxRepository, PostgresRecordingRepository,
-    PostgresRoomRepository,
+    PostgresRoomRepository, PostgresStorageSettingsRepository,
 };
-use insight_communal::recording::OpenDalRecordingStorage;
-use insight_domain::ports::{
-    AnalysisRepository, HostFaceRepository, RecordingReadRepository, RecordingStorage,
-};
+use insight_communal::recording::OpenDalRecordingStorageFactory;
+use insight_domain::ports::{AnalysisRepository, HostFaceRepository, RecordingReadRepository};
 use insight_scheduler::outbox::{OutboxRelay, OutboxRelayOptions};
 use insight_shared::config::{Settings, WorkerSettings};
 use insight_shared::telemetry;
@@ -121,10 +122,21 @@ fn build_analytics_service(
     ))));
     let recording_store = Arc::new(PostgresRecordingRepository::new(pool.clone()));
     let recording_read: Arc<dyn RecordingReadRepository> = recording_store;
-    let storage: Arc<dyn RecordingStorage> = Arc::new(
-        OpenDalRecordingStorage::from_settings(&settings.storage)
-            .map_err(|error| anyhow::anyhow!("initialize worker recording storage: {error}"))?,
+    let credential_cipher = settings
+        .credentials
+        .cipher()
+        .map_err(|error| anyhow::anyhow!("validate credentials.master_key: {error}"))?
+        .map(Arc::new);
+    let storage_settings_repository: Arc<dyn StorageSettingsRepository> = Arc::new(
+        PostgresStorageSettingsRepository::new(pool.clone(), credential_cipher),
     );
+    let storage_factory: Arc<dyn RecordingStorageFactory> =
+        Arc::new(OpenDalRecordingStorageFactory);
+    let storage_registry = Arc::new(StorageRegistry::new(
+        storage_settings_repository,
+        storage_factory,
+        settings.storage.clone(),
+    ));
     let analytics_store = Arc::new(PostgresAnalyticsRepository::new(pool.clone()));
     let analysis_repository: Arc<dyn AnalysisRepository> = analytics_store.clone();
     let host_face_repository: Arc<dyn HostFaceRepository> = analytics_store;
@@ -144,7 +156,7 @@ fn build_analytics_service(
     Ok(Some(Arc::new(VideoAnalysisService::new(
         rooms,
         recording_read,
-        storage,
+        storage_registry,
         analysis_repository,
         host_face_repository,
         frames,

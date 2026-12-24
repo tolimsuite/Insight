@@ -22,4 +22,5 @@ export * from './api/monitoring-api';
 export * from './api/operations-api';
 export * from './api/recordings-api';
 export * from './api/rooms-api';
+export * from './api/settings-api';
 export * from './api/system-api';

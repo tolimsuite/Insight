@@ -19,6 +19,7 @@ describe('api-client entry', () => {
       'operations',
       'recordings',
       'rooms',
+      'settings',
       'system',
     ]);
   });
@@ -43,5 +44,31 @@ describe('api-client entry', () => {
 
   it('allows session credentials to be disabled', () => {
     expect(createInsightAxiosInstance({ withCredentials: false }).defaults.withCredentials).toBe(false);
+  });
+
+  it('sends object storage settings calls through the settings client', async () => {
+    const requests: InternalAxiosRequestConfig[] = [];
+    const adapter: AxiosAdapter = async (config) => {
+      requests.push(config);
+      return { data: {}, status: 200, statusText: 'OK', headers: {}, config };
+    };
+    const instance = createInsightAxiosInstance({ baseUrl: 'https://insight.example' });
+    instance.defaults.adapter = adapter;
+    const client = createApiClient(instance);
+    const objectStorageSettingsRequest = {
+      provider: 'filesystem',
+      bucket: 'local',
+      root: 'data/recordings'
+    };
+
+    await client.settings.getObjectStorageSettings();
+    await client.settings.updateObjectStorageSettings({ objectStorageSettingsRequest });
+    await client.settings.testObjectStorageConnection({ objectStorageSettingsRequest });
+
+    expect(requests.map((request) => [request.method, request.url])).toEqual([
+      ['get', '/apis/insight.tolim.cn/v1/settings/object-storage'],
+      ['put', '/apis/insight.tolim.cn/v1/settings/object-storage'],
+      ['post', '/apis/insight.tolim.cn/v1/settings/object-storage/test']
+    ]);
   });
 });

@@ -18,21 +18,24 @@ use crate::http::handlers::{
     __path_create_room, __path_current_user, __path_delete_host_face, __path_delete_room,
     __path_enroll_host_face, __path_get_analysis_run, __path_get_analysis_summary,
     __path_get_current_room_status, __path_get_host_face_profile, __path_get_host_live_status,
-    __path_get_inbox_operations, __path_get_outbox_operations,
+    __path_get_inbox_operations, __path_get_object_storage_settings, __path_get_outbox_operations,
     __path_get_recording_segment_content, __path_get_room, __path_get_room_live_stream,
     __path_get_room_viewer_heat, __path_health, __path_list_analysis_runs,
     __path_list_dead_letters, __path_list_host_live_alerts, __path_list_recording_run_segments,
     __path_list_room_danmaku_messages, __path_list_room_live_sessions,
     __path_list_room_recording_runs, __path_list_room_snapshots, __path_list_rooms, __path_logout,
     __path_replay_dead_letters, __path_retry_recording_segment, __path_start_login,
+    __path_test_object_storage_connection, __path_update_object_storage_settings,
     __path_update_room, analyze_recording_segment, backfill_room_analysis, complete_login,
     create_room, current_user, delete_host_face, delete_room, enroll_host_face, get_analysis_run,
     get_analysis_summary, get_current_room_status, get_host_face_profile, get_host_live_status,
-    get_inbox_operations, get_outbox_operations, get_recording_segment_content, get_room,
-    get_room_live_stream, get_room_viewer_heat, health, list_analysis_runs, list_dead_letters,
-    list_host_live_alerts, list_recording_run_segments, list_room_danmaku_messages,
-    list_room_live_sessions, list_room_recording_runs, list_room_snapshots, list_rooms, logout,
-    replay_dead_letters, retry_recording_segment, route_not_found, start_login, update_room,
+    get_inbox_operations, get_object_storage_settings, get_outbox_operations,
+    get_recording_segment_content, get_room, get_room_live_stream, get_room_viewer_heat, health,
+    list_analysis_runs, list_dead_letters, list_host_live_alerts, list_recording_run_segments,
+    list_room_danmaku_messages, list_room_live_sessions, list_room_recording_runs,
+    list_room_snapshots, list_rooms, logout, replay_dead_letters, retry_recording_segment,
+    route_not_found, start_login, test_object_storage_connection, update_object_storage_settings,
+    update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
@@ -124,6 +127,9 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_inbox_operations))
         .routes(routes!(list_dead_letters))
         .routes(routes!(replay_dead_letters))
+        .routes(routes!(get_object_storage_settings))
+        .routes(routes!(update_object_storage_settings))
+        .routes(routes!(test_object_storage_connection))
         .route_layer(middleware::from_fn(require_admin));
 
     OpenApiRouter::new().nest(API_PREFIX, public.merge(authenticated).merge(admin))
@@ -160,6 +166,7 @@ mod tests {
     use axum::body::{Body, to_bytes};
     use axum::http::{Method, Request, StatusCode, header};
     use axum::response::Response;
+    use chrono::Utc;
     use serde_json::{Value, json};
     use tower::ServiceExt;
     use tower_sessions::{MemoryStore, Session};
@@ -180,6 +187,10 @@ mod tests {
         DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
     };
     use insight_application::recording::spool_segment_path;
+    use insight_application::storage_settings::{
+        RecordingStorageFactory, StorageProfile, StorageRegistry, StorageSettingsRepository,
+        StorageSettingsService,
+    };
     use insight_application::targets::RoomService;
     use insight_domain::alert::{
         HostLiveAlert, HostLiveAlertKind, HostLiveState, HostPresenceState,
@@ -203,7 +214,7 @@ mod tests {
     use insight_domain::snapshot::{
         RoomSnapshot, ViewerCountBucket, ViewerHeat, host_presence_intervals,
     };
-    use insight_shared::config::SessionSettings;
+    use insight_shared::config::{SessionSettings, StorageSettings};
     use uuid::Uuid;
 
     use super::*;
@@ -678,6 +689,52 @@ mod tests {
     }
 
     #[derive(Default)]
+    struct FakeStorageSettingsRepository {
+        active: Mutex<Option<StorageProfile>>,
+    }
+
+    #[async_trait]
+    impl StorageSettingsRepository for FakeStorageSettingsRepository {
+        async fn active_profile(&self) -> Result<Option<StorageProfile>, RepositoryError> {
+            Ok(self.active.lock().unwrap().clone())
+        }
+
+        async fn find_profile(&self, id: Uuid) -> Result<Option<StorageProfile>, RepositoryError> {
+            Ok(self
+                .active
+                .lock()
+                .unwrap()
+                .clone()
+                .filter(|profile| profile.id == id))
+        }
+
+        async fn save_active(
+            &self,
+            settings: &StorageSettings,
+            _legacy_settings: &StorageSettings,
+        ) -> Result<StorageProfile, RepositoryError> {
+            let profile = StorageProfile {
+                id: Uuid::now_v7(),
+                settings: settings.clone(),
+                created_at: Utc::now(),
+            };
+            *self.active.lock().unwrap() = Some(profile.clone());
+            Ok(profile)
+        }
+    }
+
+    struct FakeRecordingStorageFactory(Arc<dyn RecordingStorage>);
+
+    impl RecordingStorageFactory for FakeRecordingStorageFactory {
+        fn create(
+            &self,
+            _settings: &StorageSettings,
+        ) -> Result<Arc<dyn RecordingStorage>, RecordingStorageError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[derive(Default)]
     struct FakeDanmakuRepository {
         messages: Mutex<Vec<DanmakuMessage>>,
     }
@@ -1137,11 +1194,21 @@ mod tests {
         let recording_read: Arc<dyn RecordingReadRepository> = recording_store.clone();
         let recording_write: Arc<dyn RecordingRepository> = recording_store.clone();
         let recording_storage: Arc<dyn RecordingStorage> = recording_store.clone();
+        let storage_registry = Arc::new(StorageRegistry::fixed(
+            recording_storage.clone(),
+            "test-bucket",
+        ));
+        let storage_settings = Arc::new(StorageSettingsService::new(
+            Arc::new(FakeStorageSettingsRepository::default()),
+            Arc::new(FakeRecordingStorageFactory(recording_storage.clone())),
+            StorageSettings::default(),
+            true,
+        ));
         let recording = Arc::new(RecordingQueryService::new(
             rooms.clone(),
             recording_read.clone(),
             recording_write,
-            recording_storage.clone(),
+            storage_registry.clone(),
             spool_root.clone(),
             1,
         ));
@@ -1156,7 +1223,7 @@ mod tests {
             Some(Arc::new(VideoAnalysisService::new(
                 rooms.clone(),
                 recording_read,
-                recording_storage,
+                storage_registry,
                 analysis_repository,
                 host_face_repository,
                 Arc::new(FakeFrameExtractor),
@@ -1188,6 +1255,7 @@ mod tests {
             analytics,
             host_live,
             operations,
+            storage_settings,
         };
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
@@ -3269,6 +3337,158 @@ mod tests {
         assert_eq!(
             response_json(unavailable).await["code"],
             "EVENT_BROKER_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn object_storage_settings_require_an_admin_session() {
+        let app = test_app();
+        let path = format!("{API_PREFIX}/settings/object-storage");
+        let anonymous = send(&app, room_request(Method::GET, &path, "", None)).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+
+        let user_cookie = login_cookie(&app, "user").await;
+        let forbidden = send(&app, room_request(Method::GET, &path, &user_cookie, None)).await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let admin_cookie = login_cookie(&app, "admin").await;
+        let response = send(&app, room_request(Method::GET, &path, &admin_cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["provider"], "filesystem");
+        assert_eq!(body["bucket"], "local");
+        assert_eq!(body["source"], "environment");
+        assert_eq!(body["credentialsConfigured"], false);
+        assert_eq!(body["credentialKeyConfigured"], true);
+        assert!(body.get("accessKeyId").is_none());
+        assert!(body.get("secretAccessKey").is_none());
+    }
+
+    #[tokio::test]
+    async fn admin_can_save_and_probe_object_storage_settings_without_credential_echo() {
+        let app = test_app();
+        let cookie = login_cookie(&app, "admin").await;
+        let path = format!("{API_PREFIX}/settings/object-storage");
+
+        let invalid = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &path,
+                &cookie,
+                Some(json!({
+                    "provider": "s3",
+                    "bucket": "recorded",
+                    "endpoint": "https://s3.example",
+                    "region": "us-east-1"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid).await["code"],
+            "INVALID_STORAGE_SETTINGS"
+        );
+
+        let saved = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &path,
+                &cookie,
+                Some(json!({
+                    "provider": "filesystem",
+                    "bucket": "recorded",
+                    "root": "data/recordings",
+                    "accessKeyId": "not-echoed-access",
+                    "secretAccessKey": "not-echoed-secret"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(saved.status(), StatusCode::OK);
+        let body = response_json(saved).await;
+        assert_eq!(body["provider"], "filesystem");
+        assert_eq!(body["bucket"], "recorded");
+        assert_eq!(body["source"], "database");
+        assert_eq!(body["credentialsConfigured"], true);
+        assert!(body.get("accessKeyId").is_none());
+        assert!(body.get("secretAccessKey").is_none());
+        assert!(!body.to_string().contains("not-echoed"));
+
+        let probe = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{path}/test"),
+                &cookie,
+                Some(json!({
+                    "provider": "filesystem",
+                    "bucket": "recorded",
+                    "root": "data/recordings"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(probe.status(), StatusCode::NO_CONTENT);
+
+        let remote = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &path,
+                &cookie,
+                Some(json!({
+                    "provider": "s3",
+                    "bucket": "recorded",
+                    "endpoint": "https://s3.example",
+                    "region": "us-east-1",
+                    "accessKeyId": "remote-access",
+                    "secretAccessKey": "remote-secret"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(remote.status(), StatusCode::OK);
+        assert_eq!(response_json(remote).await["provider"], "s3");
+
+        let retained = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &path,
+                &cookie,
+                Some(json!({
+                    "provider": "s3",
+                    "bucket": "next-recorded",
+                    "endpoint": "https://s3.example",
+                    "region": "us-east-1",
+                    "accessKeyId": "",
+                    "secretAccessKey": ""
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(retained.status(), StatusCode::OK);
+        let body = response_json(retained).await;
+        assert_eq!(body["bucket"], "next-recorded");
+        assert_eq!(body["credentialsConfigured"], true);
+
+        let bad_provider = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &path,
+                &cookie,
+                Some(json!({"provider": "minio", "bucket": "recorded"})),
+            ),
+        )
+        .await;
+        assert_eq!(bad_provider.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(bad_provider).await["code"],
+            "INVALID_STORAGE_SETTINGS"
         );
     }
 }
