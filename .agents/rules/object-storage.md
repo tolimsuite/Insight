@@ -11,6 +11,22 @@ These rules apply to storing recording segments and other large blobs.
   provider-specific SDK or a separate Qiniu client.
 - Select the provider through configuration. Each provider has its own endpoint, region and
   credentials; never assume one provider's defaults work for another.
+
+## Settings profiles
+
+- Administrative storage settings are persisted as immutable rows in `insight_storage_profiles`.
+  `insight_storage_settings.active_profile_id` selects the profile for new uploads, and
+  `insight_recording_segment.storage_profile_id` pins the profile that uploaded each segment.
+  Never delete a referenced profile or rewrite its settings; old segments must still resolve
+  their own profile for playback, retry, retention, and analysis.
+- Storage credentials are write-only through the admin API and encrypted at rest with
+  `insight-shared::crypto::CredentialCipher`. Never echo them in API responses, put them in
+  logs, or persist them in plaintext. The startup `storage.*` values are the fallback before
+  the first saved profile; on the first save they are captured as a profile that binds
+  pre-existing unbound segments before the new active profile is selected.
+- The admin connection test performs a server-generated probe write, read, and delete without
+  persisting the candidate. It must remain behind the admin guard and must not reveal
+  credentials or signed URLs.
 - Do not add a provider-specific SDK. Keep all object-storage calls behind the
   `insight-communal` adapter that implements a domain port.
 - Bucket, endpoint, region and credentials come from configuration. Never hard-code or log

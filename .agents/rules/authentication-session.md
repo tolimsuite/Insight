@@ -7,9 +7,11 @@ flows.
 
 - Both the user side and the admin console sign in through BrainID OpenID Connect.
 - Use the `openidconnect` crate and Authorization Code flow with PKCE in `insight-control`.
-- Register two OIDC clients in BrainID: `insight-user` and `insight-admin`. Each client has an
-  explicit redirect URI; validate redirect, callback, and logout targets against that
-  configuration.
+- Register one BrainID OIDC application/client for Insight. One issuer URL, client id and
+  client secret serve both flows; the application registers explicit redirect URIs for the
+  `user` and `admin` frontend callbacks. Validate redirect, callback, and logout targets
+  against that configuration. The `audience` path segment only selects a registered callback
+  URI and never grants a role.
 - The only role source is the `user_type` claim in the validated ID token: `user` or `admin`.
   Missing or unknown values grant no admin access. Never trust roles from query parameters,
   headers, request bodies, cookies, or local storage.

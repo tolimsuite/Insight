@@ -28,6 +28,10 @@ an approved operational need requires it.
 
 - Never commit secrets, private keys, tokens, or credentials. Configuration holds placeholders;
   real values come from the environment or a secret manager.
+- Administrator-managed object-storage credentials are written only through the admin-only
+  settings API and stored only as AEAD ciphertext produced by the `CredentialCipher` facade
+  with a master key from the environment. API responses, logs, and error details must never
+  contain the credential values.
 - Never log secrets, tokens, passwords, session identifiers, or full request headers and bodies
   that may contain them.
 - Do not hardcode fallback credentials or development backdoors in production code paths.

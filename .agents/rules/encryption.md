@@ -9,6 +9,12 @@ authentication, digital signatures, random-number generation, key generation, or
 - A single repository-owned module is the only place allowed to declare the underlying
   cryptography dependencies; it exposes facades, and every other module uses those facades.
   Other modules must not import the underlying cryptography types.
+- `insight-shared::crypto::CredentialCipher` is the approved credential-at-rest facade and the
+  only module allowed to import `chacha20poly1305` 0.11.0. It uses XChaCha20-Poly1305 with a
+  fresh random nonce and profile-bound associated data. The 64-character hexadecimal master
+  key comes from `INSIGHT_CREDENTIALS__MASTER_KEY`; an absent key disables settings writes and
+  prevents decrypting saved profiles, while an invalid key fails startup validation. Never log
+  or return the key or plaintext.
 - Declare the cryptography version once in the single dependency management location; build
   files reference it through that declaration.
 

@@ -63,6 +63,18 @@ code depends on a new or replacement choice. Versions were checked against crate
   file are deleted idempotently (missing objects succeed), and metadata becomes `deleted`.
   Failures record `deletion_failure` and stay due for retry; segments with a running analysis
   are not claimed; playback of deleting/deleted segments is `410 RECORDING_SEGMENT_EXPIRED`.
+- Object-storage settings: the admin console saves immutable profiles through
+  `/settings/object-storage`; `insight_storage_settings` selects the active profile and
+  `insight_recording_segment.storage_profile_id` pins the profile used by each segment. The
+  startup `storage` values remain the fallback until the first save; the first save binds any
+  legacy unbound segment to a profile built from those environment values. New uploads use the
+  active profile while playback, retry, retention, and analysis use the segment's profile.
+  Storage credentials are write-only through the API and encrypted at rest by
+  `insight-shared::crypto::CredentialCipher`; `credentials.master_key`
+  (`INSIGHT_CREDENTIALS__MASTER_KEY`, 64 hex characters) is required to save and to decrypt
+  saved profiles. Without it the pre-save environment fallback remains readable but saves
+  return `503 SETTINGS_ENCRYPTION_KEY_NOT_CONFIGURED`; existing encrypted profiles fail closed.
+  `POST /settings/object-storage/test` runs a write-read-delete probe without persisting it.
 - Reliable delivery: marking a segment `Ready` inserts one `insight.recording.segment_ready`
   envelope into `insight_outbox` in the same PostgreSQL transaction. The standalone
   `insight-worker` claims due rows with `FOR UPDATE SKIP LOCKED`, publishes to the durable topic
@@ -170,8 +182,9 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Both apps wrap the router with `AuthProvider` and a route guard. `/auth/callback/:audience`
   is the only unguarded page: it calls `apiClient.auth.completeLogin` and redirects to the
   stored return path. The dev OIDC redirect URIs are `http://localhost:4200/auth/callback/user`
-  and `http://localhost:4300/auth/callback/admin`. Visual logs in with the `user` OIDC
-  client and mgt with the `admin` client; the `user_type` claim still decides access. Every
+  and `http://localhost:4300/auth/callback/admin`; both belong to the same BrainID application
+  and client. Visual starts the `user` flow and mgt the `admin` flow; the `user_type` claim
+  still decides access. Every
   monitoring endpoint is admin-only, so an authenticated non-admin user sees a forbidden
   state. Do not add another client-side permission mechanism beyond the provider's `isAdmin`
   hint.
@@ -179,9 +192,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   tabs, fixed-left 9:16 live FLV stage with a separately scrolling multi-column info pane,
   history drawer, and a date-scoped recording timeline that plays ready recording
   segments); mgt dashboard
-  `/dashboard`, room list `/rooms`, room detail `/rooms/:id`, and operations `/operations`.
-  Analysis controls, host-face management, danmaku display, and other admin screens
-  are not implemented yet.
+  `/dashboard`, room list `/rooms`, room detail `/rooms/:id`, operations `/operations`, and
+  object-storage system settings `/settings`. Analysis controls, host-face management,
+  danmaku display, and other admin screens are not implemented yet.
 - `web/packages/site-utils` (`@insight/site-utils`) is a source-only shared helper package:
   date/duration/viewer formatting, Axios problem-details helpers, and room overview loaders.
   It depends on `@insight/api-client`; its tests use Vitest.
@@ -292,7 +305,10 @@ code depends on a new or replacement choice. Versions were checked against crate
     active-analysis lookups. Migration 0.7.0 adds `insight_host_live_state` (one current state
     row per room with live session, confirmation counters, last evidence, and last error) and
     `insight_host_live_alert` (transition kind, reason, evidence counts, and webhook delivery
-    timestamps/attempts).
+    timestamps/attempts). Migration 0.8.0 adds `insight_host_live_state.last_face_boxes`;
+    migration 0.9.0 adds `insight_storage_profiles` (immutable encrypted storage profiles and
+    creation time), the `insight_storage_settings` singleton selecting `active_profile_id`,
+    and `insight_recording_segment.storage_profile_id` with its foreign-key index.
 
 ## Supporting infrastructure
 
@@ -326,14 +342,14 @@ code depends on a new or replacement choice. Versions were checked against crate
   `openidconnect` 4.1.0 crate and Authorization Code flow with PKCE. Its bundled reqwest 0.12
   client is used for OIDC discovery and token requests; the Douyin adapter uses reqwest
   0.13.5.
-- Register two BrainID OIDC clients: `insight-user` and `insight-admin`. Each has an explicit
-  redirect URI; never accept a dynamic redirect target. BrainID app-scoped OIDC issues a
-  separate issuer for each app code, so `oidc.user.issuer_url` and `oidc.admin.issuer_url`
-  (env: `INSIGHT_OIDC__USER__ISSUER_URL`, `INSIGHT_OIDC__ADMIN__ISSUER_URL`) may point at their
-  app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuers. Empty per-client
-  values fall back to `oidc.issuer_url`; each distinct issuer is discovered at startup. The
-  default additional OIDC scopes are empty because BrainID's `profile` claims contain an
-  `updated_at` string that openidconnect's Timestamp type rejects; `user_type` is still sent.
+- Register one BrainID OIDC application/client for Insight. `INSIGHT_OIDC__ISSUER_URL` is its
+  app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuer; the single
+  `INSIGHT_OIDC__CLIENT_ID`, `INSIGHT_OIDC__CLIENT_SECRET`, and issuer are shared by both
+  audience flows. Register the two explicit callback URLs in that same application and set
+  `INSIGHT_OIDC__USER_REDIRECT_URI` and `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; never accept a
+  dynamic redirect target. Discovery runs once at startup. The default additional OIDC scopes
+  are empty because BrainID's `profile` claims contain an `updated_at` string that
+  openidconnect's Timestamp type rejects; `user_type` is still sent.
 - Server-side session: tower-sessions 0.15.0 with tower-sessions-sqlx-store 0.16.0
   (PostgreSQL). The browser gets only an HttpOnly, Secure, SameSite=Lax session cookie.
 - Role source: the `user_type` claim in the validated ID token. Valid values are `user` and
@@ -346,6 +362,12 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 ## Shared libraries
 
+- Credential encryption: chacha20poly1305 0.11.0, wrapped only by
+  `insight-shared::crypto::CredentialCipher` (XChaCha20-Poly1305 with a fresh random nonce and
+  profile-bound associated data); no other module imports the cipher crate. The master key is
+  `INSIGHT_CREDENTIALS__MASTER_KEY` (64 hex characters); without a key the pre-save
+  environment fallback remains readable but saves are disabled, and an invalid key fails
+  startup validation.
 - Serialization: serde 1.0.230, serde_json 1.0.157.
 - Errors: thiserror 2.0.21 in library crates; anyhow 1.0.105 only at app entry points.
 - Async object-safe ports use async-trait 0.1.92.
@@ -380,6 +402,11 @@ code depends on a new or replacement choice. Versions were checked against crate
   it builds the Umi visual/mgt apps, then the `insight-apps` and `insight-worker` binaries,
   and runs them with nginx and supervisord as UID/GID 10001.
   FFmpeg is statically embedded via ffmpeg-next, so no FFmpeg executable is installed.
+  OpenCV is linked statically from Debian's `libopencv-dev` archives through
+  `OPENCV_LINK_LIBS` (the seven modules required by the enabled `objdetect` feature plus TBB,
+  zlib, protobuf, BLAS/LAPACK, and GLX); the build fails if a release binary has a
+  `libopencv` dynamic dependency. The runtime image installs no `libopencv*` package, only
+  the remaining shared dependencies (including the C++ runtime).
   The Rust build stage installs build-essential, clang, libclang-dev, nasm, pkg-config,
   and perl for the ffmpeg-next bindgen/FFmpeg build.
 - `deploy/docker-compose.yml` defines exactly one service, `insight`, built from the

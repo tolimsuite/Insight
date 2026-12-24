@@ -91,10 +91,13 @@ These instructions apply to the entire repository.
   `/auth/login/{audience}` URLs and posts `/auth/logout`; its `./react` entry exports
   `AuthProvider`/`useAuth` with session refresh, expiry handling and an `isAdmin` convenience.
   It relies on the `insight_session` cookie and implements no local password login.
-- BrainID app-scoped OIDC has one issuer per application code. Set
-  `INSIGHT_OIDC__USER__ISSUER_URL` and `INSIGHT_OIDC__ADMIN__ISSUER_URL` to the corresponding
-  `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` URLs; an empty per-client value falls
-  back to `INSIGHT_OIDC__ISSUER_URL`. Auth startup discovers each distinct issuer separately.
+- Insight registers one BrainID OIDC application. Set `INSIGHT_OIDC__ISSUER_URL` to its
+  app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuer together with one
+  `INSIGHT_OIDC__CLIENT_ID` and `INSIGHT_OIDC__CLIENT_SECRET`. The same application registers
+  both frontend callbacks through `INSIGHT_OIDC__USER_REDIRECT_URI` and
+  `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; startup discovers that issuer once and builds both
+  audience flows from the shared client. The `audience` path segment selects only the
+  callback/UI flow, never a role. Do not set separate per-role issuers or client secrets.
 - Do not request BrainID's `profile` scope by default: it currently emits `updated_at` as a
   non-RFC3339 string, which makes `openidconnect` reject the token response. `user_type` is
   emitted without `profile`, so the default additional scopes stay empty. BrainID's password
@@ -103,9 +106,9 @@ These instructions apply to the entire repository.
   field to include the app code. Treat that as a BrainID provider blocker, not an Insight
   config workaround.
 - `web/apps/visual` and `web/apps/mgt` are Umi Max 4.7.49 + Ant Design 6.7.4 apps. Both use
-  `AuthProvider` behind a route guard. Visual logs in with the `user` OIDC client and mgt with
-  the `admin` client; the `user_type` claim still decides access, and all current monitoring
-  endpoints require an admin session. Authenticated non-admin users see a forbidden state.
+  `AuthProvider` behind a route guard. Visual starts the `user` sign-in flow and mgt the
+  `admin` flow; both use the same OIDC application and client. The `user_type` claim still
+  decides access, and all current monitoring endpoints require an admin session. Authenticated non-admin users see a forbidden state.
   Login starts at the API `/auth/login/{audience}` URL;
   the registered OIDC `redirect_uri` is the frontend route `/auth/callback/{audience}`
   (dev: `http://localhost:4200/auth/callback/user` and
@@ -164,8 +167,9 @@ These instructions apply to the entire repository.
   the error resolves). Do not render inline error/warning `Alert` banners; informational
   disabled/empty states remain inline.
 - `mgt` currently provides a dashboard (`/dashboard`), room list with create/edit/delete
-  (`/rooms`), room detail (`/rooms/:id`), and operations (`/operations`) with outbox/inbox
-  tables, dead-letter inspection, and replay. All of these are behind the admin guard.
+  (`/rooms`), room detail (`/rooms/:id`), operations (`/operations`) with outbox/inbox
+  tables, dead-letter inspection, and replay, plus system settings (`/settings`) for
+  object-storage configuration. All of these are behind the admin guard.
 - `@insight/site-utils` holds shared date/duration/viewer formatting, API problem helpers,
   and `RoomOverview` loaders used by both apps; its tests run in the normal web test script.
 - `web/e2e` is the Playwright package (`@insight/e2e`). Its `api` project covers the health
@@ -207,6 +211,22 @@ These instructions apply to the entire repository.
   danmaku history is at `/rooms/{id}/danmaku/messages`, optionally filtered by `liveSessionId`.
   Startup retries pending/failed segments from their deterministic spool path and retains spool
   files that still fail. See `.agents/rules/tech-stack.md`.
+- Object-storage settings are managed in mgt at `/settings` through
+  `GET /settings/object-storage`, `PUT /settings/object-storage`, and
+  `POST /settings/object-storage/test` (all admin-only). The effective configuration comes
+  from immutable `insight_storage_profiles` rows selected by `insight_storage_settings`; the
+  startup `storage` environment values are the fallback until the first save. Credentials are
+  write-only in the API, must be omitted or blank to keep the current values, and are encrypted
+  at rest with the XChaCha20-Poly1305 `CredentialCipher` using `credentials.master_key`
+  (`INSIGHT_CREDENTIALS__MASTER_KEY`, 64 hexadecimal characters). A valid key is required to
+  save profiles and to decrypt them later; without a configured key the pre-save environment
+  fallback remains readable and saves return 503
+  `SETTINGS_ENCRYPTION_KEY_NOT_CONFIGURED`. Every recording segment pins its
+  `storage_profile_id`; new uploads resolve the active profile while playback, retry, retention,
+  and analysis resolve the segment's own profile. The first save also creates a profile from the
+  startup environment settings and binds any legacy `NULL` segment bindings before switching.
+  Profiles are immutable; the connection test performs a write-read-delete probe and does not
+  persist the candidate.
 - Recording retention uses global `recording.retention_days` (zero keeps segments forever).
   The leader cleanup loop marks expired ready segments `deleting`, deletes the object
   idempotently (a missing object succeeds), removes the deterministic spool file, then marks
@@ -295,18 +315,20 @@ These instructions apply to the entire repository.
   provider failure) without leaking provider details, and sends `Cache-Control: no-store`.
   Visual plays the URL with `mpegts.js` 1.8.2; signed media URLs must never be logged.
 - The frontend is an initial slice only: visual has the unified live console and recording
-  playback in the details pane; mgt has the dashboard, room management, room detail, and
-  operations pages. Recording/analysis control views, danmaku display, and most other admin
-  screens are not built yet. There is
-  no CI workflow yet.
+  playback in the details pane; mgt has the dashboard, room management, room detail,
+  operations, and object-storage settings pages. Recording/analysis control views, danmaku
+  display, and most other admin screens are not built yet. There is no CI workflow yet.
 - Deployment follows BrainID's single-container model: the root `Dockerfile` builds both Umi
   frontends and the two Rust binaries; `deploy/docker-compose.yml` defines one `insight`
   service. `deploy/supervisord.conf` runs `insight-apps`, `insight-worker`, and nginx inside
   that container. Nginx host-routes `INSIGHT_VISUAL_DOMAIN` to visual and `INSIGHT_MGT_DOMAIN`
   to mgt, proxies `/apis/` to `127.0.0.1:18080`, and exposes 8080 (or optional 8443 TLS with
   certificates from `deploy/certs/`). PostgreSQL, Redis, RabbitMQ, object storage, and OIDC
-  stay external; load a Liquibase-migrated database before first start. Persistent local data
-  is under `/data`. Use `deploy/.env.example` as the deployment configuration template.
+  stay external; load a Liquibase-migrated database before first start. OpenCV is linked
+  statically into the backend from Debian's `libopencv-dev` archives; the runtime image
+  installs no `libopencv*` package and keeps only the remaining shared libraries those
+  archives require. Persistent local data is under `/data`. Use `deploy/.env.example` as the
+  deployment configuration template.
   The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external
   `1panel-network`, pulls the registry image, publishes `${INSIGHT_HTTP_PORT:-18080}:8080`,
   and uses `deploy/.env.1panel.example` for its DB/broker/OIDC variable names.
