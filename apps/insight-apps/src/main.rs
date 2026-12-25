@@ -41,7 +41,7 @@ use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
 use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorageFactory};
 use insight_communal::startup::{STARTUP_ATTEMPTS, retry_until_ready};
 use insight_control::auth::AuthState;
-use insight_control::http::router::{router, session_manager_layer};
+use insight_control::http::router::{router, with_session_management};
 use insight_control::http::state::AppState;
 use insight_domain::ports::{
     AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
@@ -327,7 +327,7 @@ async fn main() -> anyhow::Result<()> {
         operations: Some(operations),
         storage_settings,
     };
-    let app = router(state).layer(session_manager_layer(session_store, &settings.session));
+    let app = with_session_management(router(state), session_store, &settings.session);
 
     let mut scheduler = MonitoringScheduler::new(
         rooms,

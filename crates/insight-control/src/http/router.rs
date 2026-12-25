@@ -1,11 +1,17 @@
 //! HTTP route definitions.
 
 use axum::Router;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware;
+use axum::middleware::Next;
+use axum::response::Response;
 use insight_shared::config::{SameSiteSetting, SessionSettings};
 use tower_http::trace::{DefaultOnFailure, OnFailure, TraceLayer};
+use tower_sessions::cookie::Cookie;
 use tower_sessions::cookie::SameSite;
 use tower_sessions::cookie::time::Duration;
+use tower_sessions::session::Id;
 use tower_sessions::{Expiry, SessionManagerLayer, SessionStore};
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 use utoipa::openapi::{Components, Info, OpenApi, Server};
@@ -140,15 +146,10 @@ pub fn session_manager_layer<S>(store: S, settings: &SessionSettings) -> Session
 where
     S: SessionStore,
 {
-    let same_site = match settings.cookie_same_site {
-        SameSiteSetting::Strict => SameSite::Strict,
-        SameSiteSetting::Lax => SameSite::Lax,
-        SameSiteSetting::None => SameSite::None,
-    };
     let layer = SessionManagerLayer::new(store)
         .with_name(settings.cookie_name.clone())
         .with_secure(settings.cookie_secure)
-        .with_same_site(same_site)
+        .with_same_site(cookie_same_site(settings.cookie_same_site))
         .with_http_only(true)
         .with_expiry(Expiry::OnInactivity(Duration::seconds(
             i64::try_from(settings.idle_timeout_secs).unwrap_or(i64::MAX),
@@ -159,6 +160,110 @@ where
     } else {
         layer.with_domain(cookie_domain.to_string())
     }
+}
+
+fn cookie_same_site(setting: SameSiteSetting) -> SameSite {
+    match setting {
+        SameSiteSetting::Strict => SameSite::Strict,
+        SameSiteSetting::Lax => SameSite::Lax,
+        SameSiteSetting::None => SameSite::None,
+    }
+}
+
+#[derive(Clone)]
+struct DuplicateSessionCookieCleanup<S> {
+    store: S,
+    cookie_name: String,
+    host_only_removal: HeaderValue,
+}
+
+/// Apply the session cookie layer, including cleanup for older host-only cookies.
+///
+/// Browsers do not include the `Domain` attribute in request cookies, and a cookie jar
+/// collapses same-name cookies by name. After switching a hostname to a shared parent-domain
+/// cookie, an older host-only cookie can therefore survive a logout response that only expires
+/// the configured domain. Every response that sets or removes the session cookie also expires
+/// the host-only scope, and a removal revokes every candidate session ID sent by the request.
+pub fn with_session_management<S>(
+    router: Router,
+    session_store: S,
+    settings: &SessionSettings,
+) -> Router
+where
+    S: SessionStore + Clone,
+{
+    let cleanup = (!settings.cookie_domain.trim().is_empty()).then(|| {
+        let mut host_only = Cookie::build((settings.cookie_name.clone(), ""))
+            .path("/")
+            .http_only(true)
+            .secure(settings.cookie_secure)
+            .same_site(cookie_same_site(settings.cookie_same_site))
+            .build();
+        host_only.make_removal();
+        DuplicateSessionCookieCleanup {
+            store: session_store.clone(),
+            cookie_name: settings.cookie_name.clone(),
+            host_only_removal: HeaderValue::from_str(&host_only.to_string())
+                .expect("configured session cookie name builds a valid Set-Cookie header"),
+        }
+    });
+    let app = router.layer(session_manager_layer(session_store, settings));
+    match cleanup {
+        Some(cleanup) => app.layer(middleware::from_fn_with_state(
+            cleanup,
+            clean_up_duplicate_session_cookies,
+        )),
+        None => app,
+    }
+}
+
+fn session_cookie_ids(headers: &HeaderMap, cookie_name: &str) -> Vec<Id> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| Cookie::split_parse_encoded(value.to_owned()).flatten())
+        .filter(|cookie| cookie.name() == cookie_name)
+        .filter_map(|cookie| cookie.value().parse::<Id>().ok())
+        .collect()
+}
+
+fn response_session_cookies(response: &Response, cookie_name: &str) -> Vec<Cookie<'static>> {
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .filter_map(|value| Cookie::parse_encoded(value.to_owned()).ok())
+        .filter(|cookie| cookie.name() == cookie_name)
+        .collect()
+}
+
+async fn clean_up_duplicate_session_cookies<S: SessionStore>(
+    State(cleanup): State<DuplicateSessionCookieCleanup<S>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let candidate_ids = session_cookie_ids(request.headers(), &cleanup.cookie_name);
+    let mut response = next.run(request).await;
+    let response_cookies = response_session_cookies(&response, &cleanup.cookie_name);
+    if response_cookies.is_empty() {
+        return response;
+    }
+    if response_cookies
+        .iter()
+        .any(|cookie| cookie.max_age() == Some(Duration::ZERO))
+    {
+        for session_id in &candidate_ids {
+            if let Err(error) = cleanup.store.delete(session_id).await {
+                tracing::warn!(%error, "failed to revoke a duplicate session");
+            }
+        }
+    }
+    response
+        .headers_mut()
+        .append(header::SET_COOKIE, cleanup.host_only_removal.clone());
+    response
 }
 
 #[cfg(test)]
@@ -175,6 +280,7 @@ mod tests {
     use chrono::Utc;
     use serde_json::{Value, json};
     use tower::ServiceExt;
+    use tower_sessions::cookie::Cookie;
     use tower_sessions::{MemoryStore, Session};
 
     use insight_application::alerts::{HostLiveQueryService, HostLiveRepository};
@@ -1296,7 +1402,8 @@ mod tests {
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
             .route("/__test/session/admin", axum::routing::get(login_as_admin));
-        let session_layer = session_manager_layer(
+        let app = with_session_management(
+            router(state).merge(session_routes),
             MemoryStore::default(),
             &SessionSettings {
                 cookie_secure: false,
@@ -1305,7 +1412,7 @@ mod tests {
             },
         );
         (
-            router(state).merge(session_routes).layer(session_layer),
+            app,
             TestHandles {
                 monitoring: monitoring_store,
                 hub: danmaku_hub,
@@ -1355,6 +1462,38 @@ mod tests {
         builder
             .body(body.map_or_else(Body::empty, |value| Body::from(value.to_string())))
             .expect("valid request")
+    }
+
+    fn session_cookies(response: &Response) -> Vec<Cookie<'static>> {
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .filter_map(|value| Cookie::parse_encoded(value.to_owned()).ok())
+            .filter(|cookie| cookie.name() == "insight_session")
+            .collect()
+    }
+
+    fn assert_clears_shared_and_host_only_session_cookies(response: &Response) {
+        let cookies = session_cookies(response);
+        assert_eq!(
+            cookies.len(),
+            2,
+            "both the shared parent-domain and legacy host-only cookies must be expired"
+        );
+        let parent = cookies
+            .iter()
+            .find(|cookie| cookie.domain() == Some("insight.test"))
+            .expect("the shared parent-domain cookie is expired");
+        let host_only = cookies
+            .iter()
+            .find(|cookie| cookie.domain().is_none())
+            .expect("the host-only cookie is expired");
+        for cookie in [parent, host_only] {
+            assert_eq!(cookie.path(), Some("/"));
+            assert_eq!(cookie.max_age(), Some(Duration::ZERO));
+        }
     }
 
     async fn response_json(response: Response) -> Value {
@@ -1560,6 +1699,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logout_clears_host_only_and_parent_domain_session_cookies() {
+        let app = test_app();
+        let first = login_cookie(&app, "admin").await;
+        let second = login_cookie(&app, "admin").await;
+        let both = format!("{first}; {second}");
+
+        let logout = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("{API_PREFIX}/auth/logout"))
+                .header(header::COOKIE, both)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(logout.status(), StatusCode::OK);
+        assert_clears_shared_and_host_only_session_cookies(&logout);
+        let rooms_uri = format!("{API_PREFIX}/rooms");
+        for cookie in [first, second] {
+            let rejected = send(&app, room_request(Method::GET, &rooms_uri, &cookie, None)).await;
+            assert_eq!(
+                rejected.status(),
+                StatusCode::UNAUTHORIZED,
+                "every duplicate session must be revoked, not only the selected cookie"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn host_only_session_configuration_keeps_one_session_cookie() {
+        let settings = SessionSettings {
+            cookie_secure: false,
+            ..SessionSettings::default()
+        };
+        let app = with_session_management(
+            Router::new().route("/__test/session/admin", axum::routing::get(login_as_admin)),
+            MemoryStore::default(),
+            &settings,
+        );
+
+        let response = send(
+            &app,
+            Request::builder()
+                .uri("/__test/session/admin")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let cookies = session_cookies(&response);
+        assert_eq!(cookies.len(), 1);
+        assert!(cookies[0].domain().is_none());
+        assert_ne!(cookies[0].max_age(), Some(Duration::ZERO));
+    }
+
+    #[tokio::test]
     async fn auth_me_returns_identity_when_brainid_confirms_the_access_token() {
         use wiremock::matchers::{body_string_contains, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -1621,30 +1819,29 @@ mod tests {
             &format!("{}/oauth2/introspect", server.uri()),
             &format!("{}/oauth2/token", server.uri()),
         )));
+        let old_cookie = login_cookie(&app, "admin").await;
         let cookie = login_cookie(&app, "admin").await;
+        let both = format!("{old_cookie}; {cookie}");
 
         let me = send(
             &app,
             Request::builder()
                 .uri(format!("{API_PREFIX}/auth/me"))
-                .header(header::COOKIE, &cookie)
+                .header(header::COOKIE, both)
                 .body(Body::empty())
                 .unwrap(),
         )
         .await;
 
         assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+        assert_clears_shared_and_host_only_session_cookies(&me);
         assert_eq!(response_json(me).await["code"], "AUTHENTICATION_REQUIRED");
-        let after_logout = send(
-            &app,
-            Request::builder()
-                .uri(format!("{API_PREFIX}/auth/me"))
-                .header(header::COOKIE, &cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+        let rooms_uri = format!("{API_PREFIX}/rooms");
+        for cookie in [old_cookie, cookie] {
+            let after_logout =
+                send(&app, room_request(Method::GET, &rooms_uri, &cookie, None)).await;
+            assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+        }
         server.verify().await;
     }
 
@@ -1828,6 +2025,13 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(cookie.to_ascii_lowercase().contains("domain=insight.test"));
+        let cookies = session_cookies(&login);
+        assert_eq!(cookies.len(), 2);
+        assert!(cookies.iter().any(|cookie| {
+            cookie.domain().is_none()
+                && cookie.path() == Some("/")
+                && cookie.max_age() == Some(Duration::ZERO)
+        }));
         let cookie = cookie.split(';').next().unwrap().to_string();
 
         let callback = send(
