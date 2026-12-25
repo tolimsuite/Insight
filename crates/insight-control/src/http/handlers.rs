@@ -1049,9 +1049,13 @@ pub async fn current_user(
 pub async fn logout(
     State(state): State<AppState>,
     Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
     session: Session,
 ) -> Response {
-    match state.auth.logout(&session).await {
+    let request_host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|value| value.to_str().ok());
+    match state.auth.logout(&session, request_host).await {
         Ok(logout_url) => Json(LogoutResponse { logout_url }).into_response(),
         Err(error) => context.reject(ApiError::from(error)),
     }

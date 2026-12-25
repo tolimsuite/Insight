@@ -607,25 +607,59 @@ impl AuthState {
     }
 
     /// Revoke the server-side session and return the BrainID end-session URL.
-    pub async fn logout(&self, session: &Session) -> Result<String, AuthFlowError> {
+    pub async fn logout(
+        &self,
+        session: &Session,
+        request_host: Option<&str>,
+    ) -> Result<String, AuthFlowError> {
         let _validation_guard = self.session_validation_lock.lock().await;
         let id_token_hint = session
             .get::<String>(SESSION_ID_TOKEN_KEY)
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?
             .ok_or(AuthFlowError::MissingLogoutToken)?;
-        let post_logout_redirect_uri = session
+        let stored_post_logout_redirect_uri = session
             .get::<String>(SESSION_POST_LOGOUT_REDIRECT_URI_KEY)
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        let identity = session
+            .get::<SessionIdentity>(SESSION_IDENTITY_KEY)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        let configured_redirects = [
+            &self.user_post_logout_redirect_uri,
+            &self.admin_post_logout_redirect_uri,
+        ];
+        // Settings can change while a session is still alive; accept only URIs from the
+        // current configuration, preferring the one for this frontend's host.
+        let post_logout_redirect_uri = stored_post_logout_redirect_uri
+            .as_deref()
+            .filter(|uri| {
+                configured_redirects
+                    .iter()
+                    .any(|configured| configured.as_str() == *uri)
+            })
+            .or_else(|| {
+                request_host.and_then(|host| {
+                    configured_redirects
+                        .iter()
+                        .find(|uri| request_host_matches_redirect_uri(host, uri))
+                        .map(|uri| uri.as_str())
+                })
+            })
+            .unwrap_or_else(|| {
+                if identity.and_then(|identity| identity.user_type) == Some(UserType::Admin) {
+                    self.admin_post_logout_redirect_uri.as_str()
+                } else {
+                    self.user_post_logout_redirect_uri.as_str()
+                }
+            });
         let mut logout_url = self.end_session_endpoint.url().clone();
         {
             let mut query = logout_url.query_pairs_mut();
             query.append_pair("id_token_hint", &id_token_hint);
             query.append_pair("client_id", &self.client_id);
-            if let Some(uri) = post_logout_redirect_uri.as_deref() {
-                query.append_pair("post_logout_redirect_uri", uri);
-            }
+            query.append_pair("post_logout_redirect_uri", post_logout_redirect_uri);
         }
         session
             .flush()
@@ -640,6 +674,16 @@ impl AuthState {
             Audience::Admin => &self.admin_post_logout_redirect_uri,
         }
     }
+}
+
+fn request_host_matches_redirect_uri(host: &str, uri: &PostLogoutRedirectUrl) -> bool {
+    let url = uri.url();
+    let Ok(request_url) = openidconnect::url::Url::parse(&format!("{}://{host}", url.scheme()))
+    else {
+        return false;
+    };
+    request_url.host_str() == url.host_str()
+        && request_url.port_or_known_default() == url.port_or_known_default()
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
@@ -1035,5 +1079,99 @@ mod tests {
                 .is_some()
         );
         server.verify().await;
+    }
+
+    fn logout_redirect_uri(logout_url: &str) -> Option<String> {
+        openidconnect::url::Url::parse(logout_url)
+            .expect("logout URL is valid")
+            .query_pairs()
+            .find(|(name, _)| name == "post_logout_redirect_uri")
+            .map(|(_, value)| value.into_owned())
+    }
+
+    fn auth_with_distinct_post_logout_uris() -> AuthState {
+        let mut auth = AuthState::test_state();
+        auth.user_post_logout_redirect_uri =
+            AuthState::parse_post_logout_redirect_uri("https://visual.insight.test/")
+                .expect("user post-logout URI is valid");
+        auth.admin_post_logout_redirect_uri =
+            AuthState::parse_post_logout_redirect_uri("https://mgt.insight.test/")
+                .expect("admin post-logout URI is valid");
+        auth
+    }
+
+    #[tokio::test]
+    async fn logout_replaces_a_stored_redirect_uri_that_no_longer_matches_settings() {
+        let auth = auth_with_distinct_post_logout_uris();
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        insert_test_session(&session, "access-token", Some("refresh-token")).await;
+        session
+            .insert(
+                SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
+                "http://mgt.localhost:18080/",
+            )
+            .await
+            .expect("stale redirect URI is stored");
+        session.save().await.expect("test session is saved");
+
+        let logout_url = auth
+            .logout(&session, None)
+            .await
+            .expect("logout URL is built");
+
+        assert_eq!(
+            logout_redirect_uri(&logout_url).as_deref(),
+            Some("https://mgt.insight.test/")
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_uses_the_request_host_to_choose_the_current_redirect_uri() {
+        let auth = auth_with_distinct_post_logout_uris();
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        insert_test_session(&session, "access-token", Some("refresh-token")).await;
+        session
+            .insert(
+                SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
+                "http://visual.localhost:18080/",
+            )
+            .await
+            .expect("stale redirect URI is stored");
+        session.save().await.expect("test session is saved");
+
+        let logout_url = auth
+            .logout(&session, Some("visual.insight.test"))
+            .await
+            .expect("logout URL is built");
+
+        assert_eq!(
+            logout_redirect_uri(&logout_url).as_deref(),
+            Some("https://visual.insight.test/")
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_keeps_a_stored_redirect_uri_that_still_matches_settings() {
+        let auth = auth_with_distinct_post_logout_uris();
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        insert_test_session(&session, "access-token", Some("refresh-token")).await;
+        session
+            .insert(
+                SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
+                "https://visual.insight.test/",
+            )
+            .await
+            .expect("current redirect URI is stored");
+        session.save().await.expect("test session is saved");
+
+        let logout_url = auth
+            .logout(&session, None)
+            .await
+            .expect("logout URL is built");
+
+        assert_eq!(
+            logout_redirect_uri(&logout_url).as_deref(),
+            Some("https://visual.insight.test/")
+        );
     }
 }
