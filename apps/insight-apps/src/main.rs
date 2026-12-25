@@ -39,6 +39,7 @@ use insight_communal::persistence::{
 };
 use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
 use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorageFactory};
+use insight_communal::startup::{STARTUP_ATTEMPTS, retry_until_ready};
 use insight_control::auth::AuthState;
 use insight_control::http::router::{router, session_manager_layer};
 use insight_control::http::state::AppState;
@@ -63,11 +64,19 @@ async fn main() -> anyhow::Result<()> {
     telemetry::init().map_err(|error| anyhow::anyhow!("initialize telemetry: {error}"))?;
     let redis_lease_enabled = !settings.redis.url.trim().is_empty();
 
-    let pool = PgPoolOptions::new()
-        .max_connections(settings.database.max_connections)
-        .connect(&settings.database.url)
-        .await
-        .context("connect to PostgreSQL")?;
+    let database_max_connections = settings.database.max_connections;
+    let database_url = settings.database.url.clone();
+    let pool = retry_until_ready("PostgreSQL", STARTUP_ATTEMPTS, || {
+        let database_url = database_url.clone();
+        async move {
+            PgPoolOptions::new()
+                .max_connections(database_max_connections)
+                .connect(&database_url)
+                .await
+        }
+    })
+    .await
+    .context("connect to PostgreSQL")?;
 
     let room_repository: Arc<dyn RoomRepository> =
         Arc::new(PostgresRoomRepository::new(pool.clone()));
@@ -83,9 +92,12 @@ async fn main() -> anyhow::Result<()> {
     ));
 
     let auth = Arc::new(
-        AuthState::from_settings(&settings.oidc)
-            .await
-            .context("initialize BrainID OIDC")?,
+        retry_until_ready("BrainID OIDC discovery", STARTUP_ATTEMPTS, || {
+            let oidc = settings.oidc.clone();
+            async move { AuthState::from_settings(&oidc).await }
+        })
+        .await
+        .context("initialize BrainID OIDC")?,
     );
 
     let douyin_base_url =
@@ -268,22 +280,23 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let outbox_store = Arc::new(PostgresOutboxRepository::new(pool.clone()));
-    let dead_letter_operations: Option<Arc<dyn DeadLetterOperations>> = if settings
-        .messaging
-        .url
+    let rabbitmq_url = settings.messaging.url.clone();
+    let dead_letter_operations: Option<Arc<dyn DeadLetterOperations>> = if rabbitmq_url
         .trim()
         .is_empty()
     {
         None
     } else {
-        match RabbitMqBroker::connect(&settings.messaging.url).await {
-            Ok(broker) => match broker.into_event_operations().await {
-                Ok(operations) => Some(Arc::new(operations)),
-                Err(error) => {
-                    tracing::warn!(%error, "RabbitMQ unavailable; dead-letter operations are disabled");
-                    None
-                }
-            },
+        match retry_until_ready("RabbitMQ dead-letter operations", STARTUP_ATTEMPTS, || {
+            let rabbitmq_url = rabbitmq_url.clone();
+            async move {
+                let broker = RabbitMqBroker::connect(&rabbitmq_url).await?;
+                broker.into_event_operations().await
+            }
+        })
+        .await
+        {
+            Ok(operations) => Some(Arc::new(operations)),
             Err(error) => {
                 tracing::warn!(%error, "RabbitMQ unavailable; dead-letter operations are disabled");
                 None

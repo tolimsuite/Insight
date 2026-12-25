@@ -10,3 +10,4 @@ pub mod notify;
 pub mod persistence;
 pub mod platform;
 pub mod recording;
+pub mod startup;

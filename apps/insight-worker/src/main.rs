@@ -25,6 +25,7 @@ use insight_communal::persistence::{
     PostgresRoomRepository, PostgresStorageSettingsRepository,
 };
 use insight_communal::recording::OpenDalRecordingStorageFactory;
+use insight_communal::startup::{STARTUP_ATTEMPTS, retry_until_ready};
 use insight_domain::ports::{AnalysisRepository, HostFaceRepository, RecordingReadRepository};
 use insight_scheduler::outbox::{OutboxRelay, OutboxRelayOptions};
 use insight_shared::config::{Settings, WorkerSettings};
@@ -43,11 +44,19 @@ async fn main() -> anyhow::Result<()> {
         anyhow::bail!("messaging.url must be configured to run insight-worker");
     }
 
-    let pool = PgPoolOptions::new()
-        .max_connections(settings.database.max_connections)
-        .connect(&settings.database.url)
-        .await
-        .context("connect to PostgreSQL")?;
+    let database_max_connections = settings.database.max_connections;
+    let database_url = settings.database.url.clone();
+    let pool = retry_until_ready("PostgreSQL", STARTUP_ATTEMPTS, || {
+        let database_url = database_url.clone();
+        async move {
+            PgPoolOptions::new()
+                .max_connections(database_max_connections)
+                .connect(&database_url)
+                .await
+        }
+    })
+    .await
+    .context("connect to PostgreSQL")?;
     let outbox_store = Arc::new(PostgresOutboxRepository::new(pool.clone()));
     let outbox_repository: Arc<dyn OutboxRepository> = outbox_store.clone();
     let inbox_repository: Arc<dyn InboxRepository> = outbox_store;
@@ -58,9 +67,12 @@ async fn main() -> anyhow::Result<()> {
         ANALYTICS_CONSUMER_NAME,
         settings.worker.inbox_claim_ttl_secs,
     );
-    let broker = RabbitMqBroker::connect(&settings.messaging.url)
-        .await
-        .context("connect to RabbitMQ and declare analytics topology")?;
+    let broker = retry_until_ready("RabbitMQ analytics topology", STARTUP_ATTEMPTS, || {
+        let url = settings.messaging.url.clone();
+        async move { RabbitMqBroker::connect(&url).await }
+    })
+    .await
+    .context("connect to RabbitMQ and declare analytics topology")?;
     let publisher = broker.publisher();
     let mut consumer = broker
         .analytics_consumer(settings.worker.consumer_prefetch)
