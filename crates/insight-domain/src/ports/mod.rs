@@ -334,3 +334,26 @@ pub trait HostFaceRepository: Send + Sync {
     /// Remove the enrolled reference face for a room. Returns whether one existed.
     async fn delete(&self, room_id: Uuid) -> Result<bool, RepositoryError>;
 }
+
+/// Persistence port linking Insight sessions to their BrainID central session.
+#[async_trait]
+pub trait BrainIdSessionLinkRepository: Send + Sync {
+    /// Record the BrainID session hash (`sid` claim) that authorized an Insight session.
+    async fn link_session(
+        &self,
+        insight_session_id: &str,
+        brainid_sid: &str,
+        subject: &str,
+    ) -> Result<(), RepositoryError>;
+
+    /// Revoke every Insight session linked to a BrainID session hash.
+    ///
+    /// The notification identifier makes duplicate deliveries idempotent. Returns the
+    /// number of Insight sessions removed.
+    async fn revoke_sessions(
+        &self,
+        brainid_sid: &str,
+        notification_id: &str,
+        subject: &str,
+    ) -> Result<u64, RepositoryError>;
+}

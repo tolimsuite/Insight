@@ -1,6 +1,10 @@
 //! BrainID OpenID Connect login and server-side session identity.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use openidconnect::core::{
     CoreAuthDisplay, CoreAuthPrompt, CoreClaimName, CoreClaimType, CoreClientAuthMethod,
@@ -13,14 +17,16 @@ use openidconnect::{
     AccessToken, AccessTokenHash, AdditionalClaims, AdditionalProviderMetadata, AuthorizationCode,
     Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields, EndSessionUrl,
     EndpointMaybeSet, EndpointNotSet, EndpointSet, IdTokenClaims, IdTokenFields, IntrospectionUrl,
-    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier,
-    PostLogoutRedirectUrl, ProviderMetadata, RedirectUrl, RefreshToken, RequestTokenError, Scope,
-    StandardErrorResponse, StandardTokenResponse, TokenIntrospectionResponse, TokenResponse,
+    IssuerUrl, JsonWebKey, JsonWebKeySet, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
+    PkceCodeVerifier, PostLogoutRedirectUrl, ProviderMetadata, RedirectUrl, RefreshToken,
+    RequestTokenError, Scope, StandardErrorResponse, StandardTokenResponse,
+    TokenIntrospectionResponse, TokenResponse,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tower_sessions::Session;
 
+use insight_domain::ports::BrainIdSessionLinkRepository;
 use insight_shared::config::OidcSettings;
 
 pub(crate) const SESSION_IDENTITY_KEY: &str = "insight.identity";
@@ -28,6 +34,9 @@ const PENDING_AUTHORIZATION_KEY: &str = "insight.pending_authorization";
 pub(crate) const SESSION_ID_TOKEN_KEY: &str = "insight.id_token_hint";
 pub(crate) const SESSION_POST_LOGOUT_REDIRECT_URI_KEY: &str = "insight.post_logout_redirect_uri";
 pub(crate) const SESSION_TOKENS_KEY: &str = "insight.tokens";
+const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+const LOGOUT_NOTIFICATION_MAX_AGE_SECS: i64 = 300;
+const LOGOUT_NOTIFICATION_FUTURE_SKEW_SECS: i64 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionTokens {
@@ -133,6 +142,9 @@ pub struct InsightClaims {
     /// The BrainID role claim: `user` or `admin`.
     #[serde(default)]
     pub user_type: Option<String>,
+    /// BrainID hashed central session identifier (OIDC `sid` claim).
+    #[serde(default)]
+    pub sid: Option<String>,
 }
 
 impl AdditionalClaims for InsightClaims {}
@@ -196,9 +208,12 @@ pub struct AuthState {
     scopes: Vec<Scope>,
     end_session_endpoint: EndSessionUrl,
     client_id: String,
+    issuer: String,
+    logout_notification_jwks_uri: Option<String>,
     user_post_logout_redirect_uri: PostLogoutRedirectUrl,
     admin_post_logout_redirect_uri: PostLogoutRedirectUrl,
     session_validation_lock: Arc<tokio::sync::Mutex<()>>,
+    logout_session_links: Option<Arc<dyn BrainIdSessionLinkRepository>>,
 }
 
 /// Errors returned while initializing the OIDC integration.
@@ -269,6 +284,12 @@ pub enum AuthFlowError {
     /// Server-side session access failed.
     #[error("server-side session storage failed: {0}")]
     Session(String),
+    /// The BrainID logout notification JWT is invalid.
+    #[error("invalid logout notification: {0}")]
+    InvalidLogoutNotification(String),
+    /// BrainID logout notification signing keys could not be fetched or parsed.
+    #[error("BrainID logout notification keys failed: {0}")]
+    LogoutNotificationKeys(String),
 }
 
 impl AuthState {
@@ -279,6 +300,9 @@ impl AuthState {
             .build()
             .map_err(|error| AuthInitError::HttpClient(error.to_string()))?;
         let metadata = Self::discover_metadata(&settings.issuer_url, &http_client).await?;
+        let issuer = metadata.issuer().as_str().to_owned();
+        let logout_notification_jwks_uri =
+            derive_logout_notification_jwks_uri(&settings.issuer_url);
         let end_session_endpoint = metadata
             .additional_metadata()
             .end_session_endpoint
@@ -298,10 +322,22 @@ impl AuthState {
             scopes: settings.scopes.iter().cloned().map(Scope::new).collect(),
             end_session_endpoint,
             client_id: settings.client_id.clone(),
+            issuer,
+            logout_notification_jwks_uri,
             user_post_logout_redirect_uri,
             admin_post_logout_redirect_uri,
             session_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            logout_session_links: None,
         })
+    }
+
+    /// Attach the repository that links Insight sessions to BrainID sessions.
+    pub fn with_logout_session_links(
+        mut self,
+        links: Arc<dyn BrainIdSessionLinkRepository>,
+    ) -> Self {
+        self.logout_session_links = Some(links);
+        self
     }
 
     async fn discover_metadata(
@@ -446,6 +482,7 @@ impl AuthState {
             .user_type
             .as_deref()
             .and_then(UserType::from_claim);
+        let brainid_sid = claims.additional_claims().sid.clone();
         let identity = SessionIdentity {
             subject: claims.subject().as_str().to_owned(),
             username: claims
@@ -482,8 +519,34 @@ impl AuthState {
             .cycle_id()
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        self.link_logout_session(session, brainid_sid.as_deref(), &identity.subject)
+            .await?;
 
         Ok(identity)
+    }
+
+    async fn link_logout_session(
+        &self,
+        session: &Session,
+        brainid_sid: Option<&str>,
+        subject: &str,
+    ) -> Result<(), AuthFlowError> {
+        let (Some(links), Some(brainid_sid)) = (&self.logout_session_links, brainid_sid) else {
+            return Ok(());
+        };
+        session
+            .save()
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
+        let Some(session_id) = session.id() else {
+            return Err(AuthFlowError::Session(
+                "the rotated session has no identifier".to_string(),
+            ));
+        };
+        links
+            .link_session(&session_id.to_string(), brainid_sid, subject)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))
     }
 
     /// Read the identity stored in the server-side session.
@@ -674,6 +737,176 @@ impl AuthState {
             Audience::Admin => &self.admin_post_logout_redirect_uri,
         }
     }
+
+    /// Verify a BrainID logout notification JWT against the discovered signing keys.
+    pub async fn verify_logout_notification(
+        &self,
+        token: &str,
+    ) -> Result<LogoutNotification, AuthFlowError> {
+        let invalid = |message: &str| AuthFlowError::InvalidLogoutNotification(message.to_string());
+        let mut parts = token.split('.');
+        let (Some(header_part), Some(payload_part), Some(signature_part), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(invalid("the logout notification is not a JWS"));
+        };
+        let header_bytes = URL_SAFE_NO_PAD
+            .decode(header_part.as_bytes())
+            .map_err(|_| invalid("the logout notification header is not base64url"))?;
+        let header: LogoutNotificationHeader = serde_json::from_slice(&header_bytes)
+            .map_err(|_| invalid("the logout notification header is invalid"))?;
+        if header.alg != CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256 {
+            return Err(invalid("the logout notification must be signed with RS256"));
+        }
+        if header.typ.as_deref() != Some("logout+jwt") {
+            return Err(invalid("the logout notification type is not logout+jwt"));
+        }
+        let payload_bytes = URL_SAFE_NO_PAD
+            .decode(payload_part.as_bytes())
+            .map_err(|_| invalid("the logout notification payload is not base64url"))?;
+        let claims: LogoutNotificationClaims = serde_json::from_slice(&payload_bytes)
+            .map_err(|_| invalid("the logout notification claims are invalid"))?;
+        let signature = URL_SAFE_NO_PAD
+            .decode(signature_part.as_bytes())
+            .map_err(|_| invalid("the logout notification signature is not base64url"))?;
+
+        let jwks = self.fetch_jwks().await?;
+        let signing_input = format!("{header_part}.{payload_part}");
+        let verified = jwks.keys().iter().any(|key| {
+            if let Some(kid) = header.kid.as_deref()
+                && key.key_id().map(|id| id.as_str()) != Some(kid)
+            {
+                return false;
+            }
+            key.verify_signature(&header.alg, signing_input.as_bytes(), &signature)
+                .is_ok()
+        });
+        if !verified {
+            return Err(invalid("the logout notification signature is invalid"));
+        }
+        if claims.iss != self.issuer {
+            return Err(invalid("the logout notification issuer is not trusted"));
+        }
+        if !claims.aud.contains(&self.client_id) {
+            return Err(invalid("the logout notification audience is not Insight"));
+        }
+        if claims.event != "logout" {
+            return Err(invalid("the logout notification event is not logout"));
+        }
+        if !claims.events.contains_key(BACKCHANNEL_LOGOUT_EVENT) {
+            return Err(invalid(
+                "the logout notification has no back-channel logout event",
+            ));
+        }
+        if claims.jti.trim().is_empty()
+            || claims.sid.trim().is_empty()
+            || claims.sub.trim().is_empty()
+        {
+            return Err(invalid("the logout notification has an empty identifier"));
+        }
+        let now = chrono::Utc::now().timestamp();
+        if claims.iat > now + LOGOUT_NOTIFICATION_FUTURE_SKEW_SECS
+            || claims.iat < now - LOGOUT_NOTIFICATION_MAX_AGE_SECS
+        {
+            return Err(invalid(
+                "the logout notification is outside its validity window",
+            ));
+        }
+        Ok(LogoutNotification {
+            jti: claims.jti,
+            sid: claims.sid,
+            subject: claims.sub,
+        })
+    }
+
+    /// Verify a BrainID logout notification and revoke the linked Insight sessions.
+    pub async fn accept_logout_notification(&self, token: &str) -> Result<u64, AuthFlowError> {
+        let notification = self.verify_logout_notification(token).await?;
+        let Some(links) = &self.logout_session_links else {
+            return Err(AuthFlowError::Session(
+                "logout session links are not configured".to_string(),
+            ));
+        };
+        links
+            .revoke_sessions(&notification.sid, &notification.jti, &notification.subject)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))
+    }
+
+    async fn fetch_jwks(&self) -> Result<JsonWebKeySet<CoreJsonWebKey>, AuthFlowError> {
+        let Some(jwks_uri) = self.logout_notification_jwks_uri.as_deref() else {
+            return Err(AuthFlowError::LogoutNotificationKeys(
+                "the issuer is not a BrainID /connect application issuer".to_string(),
+            ));
+        };
+        let response = self
+            .http_client
+            .get(jwks_uri)
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|error| AuthFlowError::LogoutNotificationKeys(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(AuthFlowError::LogoutNotificationKeys(format!(
+                "BrainID JWKS returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| AuthFlowError::LogoutNotificationKeys(error.to_string()))?;
+        serde_json::from_slice::<JsonWebKeySet<CoreJsonWebKey>>(&bytes)
+            .map_err(|error| AuthFlowError::LogoutNotificationKeys(error.to_string()))
+    }
+}
+
+/// Verified claims from a BrainID logout notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogoutNotification {
+    /// Unique notification identifier used for idempotent delivery.
+    pub jti: String,
+    /// BrainID hashed central session identifier.
+    pub sid: String,
+    /// BrainID user identifier.
+    pub subject: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LogoutNotificationHeader {
+    alg: CoreJwsSigningAlgorithm,
+    #[serde(default)]
+    typ: Option<String>,
+    #[serde(default)]
+    kid: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LogoutNotificationClaims {
+    iss: String,
+    aud: LogoutNotificationAudience,
+    iat: i64,
+    jti: String,
+    event: String,
+    sub: String,
+    sid: String,
+    events: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum LogoutNotificationAudience {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl LogoutNotificationAudience {
+    fn contains(&self, audience: &str) -> bool {
+        match self {
+            Self::One(value) => value == audience,
+            Self::Many(values) => values.iter().any(|value| value == audience),
+        }
+    }
 }
 
 fn request_host_matches_redirect_uri(host: &str, uri: &PostLogoutRedirectUrl) -> bool {
@@ -684,6 +917,11 @@ fn request_host_matches_redirect_uri(host: &str, uri: &PostLogoutRedirectUrl) ->
     };
     request_url.host_str() == url.host_str()
         && request_url.port_or_known_default() == url.port_or_known_default()
+}
+
+fn derive_logout_notification_jwks_uri(issuer_url: &str) -> Option<String> {
+    let prefix = issuer_url.trim_end_matches('/').rsplit_once("/connect/")?.0;
+    Some(format!("{prefix}/connect/jwks"))
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
@@ -712,12 +950,24 @@ impl AuthState {
         introspection_endpoint: &str,
         token_endpoint: &str,
     ) -> Self {
+        Self::test_state_with_jwks(
+            introspection_endpoint,
+            token_endpoint,
+            "https://brainid.test/oauth2/jwks",
+        )
+    }
+
+    pub(crate) fn test_state_with_jwks(
+        introspection_endpoint: &str,
+        token_endpoint: &str,
+        jwks_uri: &str,
+    ) -> Self {
         let metadata: ProviderMetadataWithIntrospection =
             serde_json::from_value(serde_json::json!({
                 "issuer": "https://brainid.test",
                 "authorization_endpoint": "https://brainid.test/oauth2/authorize",
                 "token_endpoint": token_endpoint,
-                "jwks_uri": "https://brainid.test/oauth2/jwks",
+                "jwks_uri": jwks_uri,
                 "end_session_endpoint": "https://brainid.test/oauth2/logout",
                 "introspection_endpoint": introspection_endpoint,
                 "response_types_supported": ["code"],
@@ -750,6 +1000,8 @@ impl AuthState {
                 .clone()
                 .expect("test metadata has an end-session endpoint"),
             client_id: settings.client_id,
+            issuer: "https://brainid.test".to_string(),
+            logout_notification_jwks_uri: Some(jwks_uri.to_string()),
             user_post_logout_redirect_uri: Self::parse_post_logout_redirect_uri(
                 &settings.user_post_logout_redirect_uri,
             )
@@ -759,13 +1011,69 @@ impl AuthState {
             )
             .expect("test admin post-logout URI is valid"),
             session_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
+            logout_session_links: None,
         }
     }
 }
 #[cfg(test)]
+pub(crate) mod test_support {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use openidconnect::PrivateSigningKey;
+    use openidconnect::core::{CoreJwsSigningAlgorithm, CoreRsaPrivateSigningKey};
+    use openidconnect::{JsonWebKeyId, JsonWebKeySet};
+
+    const TEST_RSA_PRIVATE_KEY_PEM: &str = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA3dU8pByOXzS25v0rjx23o4EQtV3aeDYW741azrPNMi93pS4k\n04RD3uj3AoNxWwaWdyLIUif98hyNl5KfiPYoq9Oa9usMAvGTP5DZKpMlC462frP9\nqv1oQv/AlQClDfznAB1eDSntTLDErGwtY0iGFyrBsJ6xE804ZsZIPSqxEEeJg2fe\np3QVa1XpgLgbTyIGFzmugGb/IzgyjahyFo2p6JXMi4716lKWiXwa9+6Pea8nAEAN\nfB4zcMiXd/mu2AsOJQ/paagBUQeVZlzdms7T2MVWFmTcnkZ9KcZ92HOe9O2b5LNc\nolzEPhPBp1jR0+lonWQp3kuz6pCfE4LGMCrkBwIDAQABAoIBAG5GaZ3fgDr91oqf\ngj7j8/041NiELm2h3eb56xFkOnZfOGgJt07aqm6uetRqCTjJ3pSc2t5UeR4ZaZ3W\nyq3oSLGaQKfMkq0H8D4iQIK0oS7MpBX6XfjZfjIIN3Ea3/JDLYZWEwISPJ/qI+re\n3/VCAT6VB7JIQRjp5MbafODDT0Aakq7tOcTy1Zayz/CbXKzMKNjwwp4FqmhBfr6c\nO93CmO/C+g6WXoqjitIqLbAd4Ud99qTuchU+C3oJFCsJQHgQ3KddTklbU2GjzbTx\n4tPTguGytaIBFpKNolmotbd6oJBREZTc36G45LEHPIJGXZX/1zO9nTLlkdIn16VA\nPRNbI6kCgYEA+OizaYkINnTzXwwnGBmbDkF7q2otOUPsDTMnbGRXVXxowV0psyAJ\nUV1cEnNi+3dmxDciNuddCQrYi7ONUXcIxINuhijBt2NCjA+tBsWvj0AJ1AcXnuFs\nVLiY1YxJZNao4N7sfmFO6OG/xaPZrmrQPWp1SFueUCZSs+vv7CHL670CgYEA5CcR\n5bJNBFR+ssE7nIueayvX7j3hww9NOPE3mlWyzNE6bU4nTQtpQ347RQdNg5NF/Pj+\nWg+ELOd6NV2duUAG7Qp2QkTe7ZV8T0JuvyzEAGulwUc4XcLam0wu6WXpjosKEp0/\nnY5U6XNKCD6Ij5oesvY7nvFdSg7Uujsl/KhFyRMCgYEAxFF1QGXOTnVLhsnlA8Me\nYs4PJpHl/WavBXI1Q+6YW1p2nRxHyXoZH02NUxgjF8eDDHuXxsoQvRMK3JTPf1Nt\nXOF1COeYcnYdhK7Qf6jn4QpXNh4p6SxO7ztxf+zX7mrIZCQvTzacsF1tjgq/pCum\n9unCe0GXyguP60zJvOqjFdkCgYAGYnmDvgudtWeeRP4QEXAre5ydVCn/NWxpzYZK\n0V8hkDFcYbWD2G/nrZ6m/d9TcUmiHK2xg4GlaAzpdWc2ie4nsAVDMX4zk91Ysnk6\n7FvHzztiP0X6ibtoYSdm7K0uigGMJ85h8Fu79Lf7pxRXQG7ffziH6CU+L1AQrhsQ\nCP169QKBgBdc+qV4f4V147lZFpVWz/xiw3H14ptigaulhbKI+fQ5oPJ21mPAfKzT\nQwQRPUxTb+zKe6KSjn4g6ma5cqm8UkV9u4lXR49jxuGVJihGWRhFBdIxguWAWEI+\nBGVkcu/1bvH72Ki+CY7pAwgnFu0XfpcQKEZ7c0mjYJ3AT320mUrS\n-----END RSA PRIVATE KEY-----\n";
+
+    pub(crate) const TEST_KID: &str = "brainid-logout-test-key";
+
+    pub(crate) fn signing_key() -> CoreRsaPrivateSigningKey {
+        CoreRsaPrivateSigningKey::from_pem(
+            TEST_RSA_PRIVATE_KEY_PEM,
+            Some(JsonWebKeyId::new(TEST_KID.to_string())),
+        )
+        .expect("test RSA signing key is valid")
+    }
+
+    pub(crate) fn jwks_json(key: &CoreRsaPrivateSigningKey) -> serde_json::Value {
+        serde_json::to_value(JsonWebKeySet::new(vec![key.as_verification_key()]))
+            .expect("test JWKS serializes")
+    }
+
+    pub(crate) fn sign_logout_token(
+        key: &CoreRsaPrivateSigningKey,
+        claims: &serde_json::Value,
+    ) -> String {
+        let header = serde_json::json!({"alg": "RS256", "typ": "logout+jwt", "kid": TEST_KID});
+        sign_jwt(key, &header, claims)
+    }
+
+    pub(crate) fn sign_jwt(
+        key: &CoreRsaPrivateSigningKey,
+        header: &serde_json::Value,
+        claims: &serde_json::Value,
+    ) -> String {
+        let header_part =
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).expect("header encodes"));
+        let payload_part =
+            URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).expect("claims encode"));
+        let signing_input = format!("{header_part}.{payload_part}");
+        let signature = key
+            .sign(
+                &CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256,
+                signing_input.as_bytes(),
+            )
+            .expect("test signing succeeds");
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
     use std::time::Duration;
 
+    use insight_domain::ports::RepositoryError;
     use serde_json::json;
     use tower_sessions::MemoryStore;
     use wiremock::matchers::{body_string_contains, method, path};
@@ -1173,5 +1481,229 @@ mod tests {
             logout_redirect_uri(&logout_url).as_deref(),
             Some("https://visual.insight.test/")
         );
+    }
+
+    fn logout_notification_claims(iat: i64) -> serde_json::Value {
+        json!({
+            "iss": "https://brainid.test",
+            "aud": ["brainid-app-1", "insight"],
+            "iat": iat,
+            "jti": "notification-1",
+            "event": "logout",
+            "sub": "subject-1",
+            "sid": "brainid-session-hash",
+            "events": { BACKCHANNEL_LOGOUT_EVENT: {} }
+        })
+    }
+
+    async fn auth_with_logout_jwks(server: &MockServer) -> AuthState {
+        Mock::given(method("GET"))
+            .and(path("/oauth2/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(test_support::jwks_json(&test_support::signing_key())),
+            )
+            .mount(server)
+            .await;
+        AuthState::test_state_with_jwks(
+            &format!("{}/oauth2/introspect", server.uri()),
+            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/oauth2/jwks", server.uri()),
+        )
+    }
+
+    #[derive(Default)]
+    struct RecordingLogoutRepository {
+        links: Mutex<Vec<(String, String, String)>>,
+        revocations: Mutex<Vec<(String, String, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl BrainIdSessionLinkRepository for RecordingLogoutRepository {
+        async fn link_session(
+            &self,
+            insight_session_id: &str,
+            brainid_sid: &str,
+            subject: &str,
+        ) -> Result<(), RepositoryError> {
+            let mut links = self.links.lock().unwrap();
+            links.push((
+                insight_session_id.to_string(),
+                brainid_sid.to_string(),
+                subject.to_string(),
+            ));
+            Ok(())
+        }
+
+        async fn revoke_sessions(
+            &self,
+            brainid_sid: &str,
+            notification_id: &str,
+            subject: &str,
+        ) -> Result<u64, RepositoryError> {
+            let mut revocations = self.revocations.lock().unwrap();
+            revocations.push((
+                brainid_sid.to_string(),
+                notification_id.to_string(),
+                subject.to_string(),
+            ));
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn logout_notification_jwks_comes_from_the_brainid_connect_namespace() {
+        assert_eq!(
+            derive_logout_notification_jwks_uri("http://sso.localhost:8080/connect/insight-admin")
+                .as_deref(),
+            Some("http://sso.localhost:8080/connect/jwks")
+        );
+        assert_eq!(
+            derive_logout_notification_jwks_uri(
+                "https://brainid.example.com/apis/brainid.tolim.cn/v1/authorize/insight/oidc"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn insight_claims_capture_the_brainid_session_identifier() {
+        let claims: InsightClaims =
+            serde_json::from_value(json!({"user_type": "admin", "sid": "sid-1"}))
+                .expect("claims deserialize");
+        assert_eq!(claims.sid.as_deref(), Some("sid-1"));
+    }
+
+    #[tokio::test]
+    async fn logout_notification_verifies_a_signed_token() {
+        let server = MockServer::start().await;
+        let auth = auth_with_logout_jwks(&server).await;
+        let token = test_support::sign_logout_token(
+            &test_support::signing_key(),
+            &logout_notification_claims(chrono::Utc::now().timestamp()),
+        );
+
+        let notification = auth
+            .verify_logout_notification(&token)
+            .await
+            .expect("signed notification is accepted");
+
+        assert_eq!(notification.jti, "notification-1");
+        assert_eq!(notification.sid, "brainid-session-hash");
+        assert_eq!(notification.subject, "subject-1");
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn logout_notification_rejects_tampered_or_untrusted_tokens() {
+        let server = MockServer::start().await;
+        let auth = auth_with_logout_jwks(&server).await;
+        let key = test_support::signing_key();
+        let now = chrono::Utc::now().timestamp();
+
+        let token = test_support::sign_logout_token(&key, &logout_notification_claims(now));
+        let mut parts: Vec<&str> = token.split('.').collect();
+        let payload = URL_SAFE_NO_PAD
+            .decode(parts[1].as_bytes())
+            .expect("payload decodes");
+        let tampered_payload = String::from_utf8(payload)
+            .expect("payload is text")
+            .replace("brainid-session-hash", "another-session-hash");
+        parts[1] = Box::leak(URL_SAFE_NO_PAD.encode(tampered_payload).into_boxed_str());
+        let tampered = parts.join(".");
+        assert!(matches!(
+            auth.verify_logout_notification(&tampered).await,
+            Err(AuthFlowError::InvalidLogoutNotification(_))
+        ));
+
+        let mut wrong_issuer = logout_notification_claims(now);
+        wrong_issuer["iss"] = json!("https://attacker.test");
+        assert!(matches!(
+            auth.verify_logout_notification(&test_support::sign_logout_token(&key, &wrong_issuer))
+                .await,
+            Err(AuthFlowError::InvalidLogoutNotification(_))
+        ));
+
+        let mut wrong_audience = logout_notification_claims(now);
+        wrong_audience["aud"] = json!(["another-client"]);
+        assert!(matches!(
+            auth.verify_logout_notification(&test_support::sign_logout_token(
+                &key,
+                &wrong_audience
+            ))
+            .await,
+            Err(AuthFlowError::InvalidLogoutNotification(_))
+        ));
+
+        let mut missing_event = logout_notification_claims(now);
+        missing_event
+            .as_object_mut()
+            .expect("claims are an object")
+            .remove("events");
+        assert!(matches!(
+            auth.verify_logout_notification(&test_support::sign_logout_token(&key, &missing_event))
+                .await,
+            Err(AuthFlowError::InvalidLogoutNotification(_))
+        ));
+
+        let stale = logout_notification_claims(now - LOGOUT_NOTIFICATION_MAX_AGE_SECS - 1);
+        assert!(matches!(
+            auth.verify_logout_notification(&test_support::sign_logout_token(&key, &stale))
+                .await,
+            Err(AuthFlowError::InvalidLogoutNotification(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn logout_notification_revokes_sessions_for_the_verified_brainid_session() {
+        let server = MockServer::start().await;
+        let repository = Arc::new(RecordingLogoutRepository::default());
+        let auth = auth_with_logout_jwks(&server)
+            .await
+            .with_logout_session_links(repository.clone());
+        let token = test_support::sign_logout_token(
+            &test_support::signing_key(),
+            &logout_notification_claims(chrono::Utc::now().timestamp()),
+        );
+
+        let revoked = auth
+            .accept_logout_notification(&token)
+            .await
+            .expect("notification is accepted");
+
+        assert_eq!(revoked, 1);
+        assert_eq!(
+            *repository.revocations.lock().unwrap(),
+            vec![(
+                "brainid-session-hash".to_string(),
+                "notification-1".to_string(),
+                "subject-1".to_string(),
+            )]
+        );
+        assert!(repository.links.lock().unwrap().is_empty());
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn login_links_the_rotated_insight_session_to_the_brainid_session() {
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        session.insert("pending", 1).await.expect("value stored");
+        session.save().await.expect("session saved");
+        session.cycle_id().await.expect("session id rotated");
+        let repository = Arc::new(RecordingLogoutRepository::default());
+        let auth = AuthState::test_state().with_logout_session_links(repository.clone());
+
+        auth.link_logout_session(&session, Some("brainid-session-hash"), "subject-1")
+            .await
+            .expect("link succeeds");
+
+        let links = repository.links.lock().unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(
+            links[0].0,
+            session.id().expect("rotated session id").to_string()
+        );
+        assert_eq!(links[0].1, "brainid-session-hash");
+        assert_eq!(links[0].2, "subject-1");
     }
 }

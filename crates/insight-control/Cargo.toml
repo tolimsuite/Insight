@@ -13,6 +13,7 @@ insight-application.workspace = true
 insight-domain.workspace = true
 insight-shared.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 openidconnect.workspace = true
 serde.workspace = true

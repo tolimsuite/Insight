@@ -254,10 +254,17 @@ impl From<AuthFlowError> for ApiError {
                 api.source = Some(Box::new(error));
                 api
             }
+            AuthFlowError::InvalidLogoutNotification(_) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_LOGOUT_NOTIFICATION",
+                "Invalid logout notification",
+                Some("The BrainID logout notification is invalid or expired.".to_string()),
+            ),
             AuthFlowError::Session(_)
             | AuthFlowError::MissingLogoutToken
             | AuthFlowError::TokenIntrospection(_)
-            | AuthFlowError::TokenRefresh(_) => Self::internal(error),
+            | AuthFlowError::TokenRefresh(_)
+            | AuthFlowError::LogoutNotificationKeys(_) => Self::internal(error),
         }
     }
 }

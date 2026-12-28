@@ -33,9 +33,9 @@ use insight_communal::cache::RedisLeaderLease;
 use insight_communal::messaging::RabbitMqBroker;
 use insight_communal::notify::WebhookNotifier;
 use insight_communal::persistence::{
-    PostgresAnalyticsRepository, PostgresDanmakuRepository, PostgresMonitoringRepository,
-    PostgresOutboxRepository, PostgresRecordingRepository, PostgresRoomRepository,
-    PostgresStorageSettingsRepository,
+    PostgresAnalyticsRepository, PostgresBrainIdSessionLinkRepository, PostgresDanmakuRepository,
+    PostgresMonitoringRepository, PostgresOutboxRepository, PostgresRecordingRepository,
+    PostgresRoomRepository, PostgresStorageSettingsRepository,
 };
 use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
 use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorageFactory};
@@ -44,9 +44,9 @@ use insight_control::auth::AuthState;
 use insight_control::http::router::{router, with_session_management};
 use insight_control::http::state::AppState;
 use insight_domain::ports::{
-    AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
-    LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
-    RecordingReadRepository, RecordingRepository, RoomRepository,
+    AnalysisRepository, BrainIdSessionLinkRepository, DanmakuReadRepository, DanmakuRepository,
+    HostFaceRepository, LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository,
+    MonitoringRepository, RecordingReadRepository, RecordingRepository, RoomRepository,
 };
 use insight_scheduler::lease::run_leader_elected;
 use insight_scheduler::retention::run_retention_cleanup;
@@ -91,13 +91,16 @@ async fn main() -> anyhow::Result<()> {
         monitoring_repository,
     ));
 
+    let logout_session_links: Arc<dyn BrainIdSessionLinkRepository> =
+        Arc::new(PostgresBrainIdSessionLinkRepository::new(pool.clone()));
     let auth = Arc::new(
         retry_until_ready("BrainID OIDC discovery", STARTUP_ATTEMPTS, || {
             let oidc = settings.oidc.clone();
             async move { AuthState::from_settings(&oidc).await }
         })
         .await
-        .context("initialize BrainID OIDC")?,
+        .context("initialize BrainID OIDC")?
+        .with_logout_session_links(logout_session_links),
     );
 
     let douyin_base_url =

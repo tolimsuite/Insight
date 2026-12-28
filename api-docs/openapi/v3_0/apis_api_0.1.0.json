@@ -190,6 +190,60 @@
         ]
       }
     },
+    "/apis/insight.tolim.cn/v1/auth/logout-notification": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Accept a signed BrainID logout notification and revoke linked Insight sessions.",
+        "operationId": "receive_logout_notification",
+        "requestBody": {
+          "content": {
+            "application/jwt": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Logout notification processed"
+          },
+          "400": {
+            "description": "Invalid logout notification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The logout notification must be sent as application/jwt",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/apis/insight.tolim.cn/v1/auth/me": {
       "get": {
         "tags": [

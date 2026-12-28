@@ -30,18 +30,18 @@ use crate::http::handlers::{
     __path_list_dead_letters, __path_list_host_live_alerts, __path_list_recording_run_segments,
     __path_list_room_danmaku_messages, __path_list_room_live_sessions,
     __path_list_room_recording_runs, __path_list_room_snapshots, __path_list_rooms, __path_logout,
-    __path_replay_dead_letters, __path_retry_recording_segment, __path_start_login,
-    __path_test_object_storage_connection, __path_update_object_storage_settings,
-    __path_update_room, analyze_recording_segment, backfill_room_analysis, complete_login,
-    create_room, current_user, delete_host_face, delete_room, enroll_host_face, get_analysis_run,
-    get_analysis_summary, get_current_room_status, get_host_face_profile, get_host_live_status,
-    get_inbox_operations, get_object_storage_settings, get_outbox_operations,
-    get_recording_segment_content, get_room, get_room_live_stream, get_room_viewer_heat, health,
-    list_analysis_runs, list_dead_letters, list_host_live_alerts, list_recording_run_segments,
-    list_room_danmaku_messages, list_room_live_sessions, list_room_recording_runs,
-    list_room_snapshots, list_rooms, logout, replay_dead_letters, retry_recording_segment,
-    route_not_found, start_login, test_object_storage_connection, update_object_storage_settings,
-    update_room,
+    __path_receive_logout_notification, __path_replay_dead_letters, __path_retry_recording_segment,
+    __path_start_login, __path_test_object_storage_connection,
+    __path_update_object_storage_settings, __path_update_room, analyze_recording_segment,
+    backfill_room_analysis, complete_login, create_room, current_user, delete_host_face,
+    delete_room, enroll_host_face, get_analysis_run, get_analysis_summary, get_current_room_status,
+    get_host_face_profile, get_host_live_status, get_inbox_operations, get_object_storage_settings,
+    get_outbox_operations, get_recording_segment_content, get_room, get_room_live_stream,
+    get_room_viewer_heat, health, list_analysis_runs, list_dead_letters, list_host_live_alerts,
+    list_recording_run_segments, list_room_danmaku_messages, list_room_live_sessions,
+    list_room_recording_runs, list_room_snapshots, list_rooms, logout, receive_logout_notification,
+    replay_dead_letters, retry_recording_segment, route_not_found, start_login,
+    test_object_storage_connection, update_object_storage_settings, update_room,
 };
 use crate::http::middleware::{require_admin, require_user};
 use crate::http::state::AppState;
@@ -97,7 +97,8 @@ fn configured_routes() -> OpenApiRouter<AppState> {
     let public = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(start_login))
-        .routes(routes!(complete_login));
+        .routes(routes!(complete_login))
+        .routes(routes!(receive_logout_notification));
     let authenticated = OpenApiRouter::new()
         .routes(routes!(current_user))
         .routes(routes!(logout))
@@ -1842,6 +1843,127 @@ mod tests {
                 send(&app, room_request(Method::GET, &rooms_uri, &cookie, None)).await;
             assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
         }
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn logout_notification_route_verifies_brainid_jwt_and_revokes_sessions() {
+        use crate::auth::test_support;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        #[derive(Default)]
+        struct RecordingLogoutSessions {
+            revoked: Mutex<Vec<(String, String, String)>>,
+        }
+
+        #[async_trait]
+        impl insight_domain::ports::BrainIdSessionLinkRepository for RecordingLogoutSessions {
+            async fn link_session(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Result<(), insight_domain::ports::RepositoryError> {
+                Ok(())
+            }
+
+            async fn revoke_sessions(
+                &self,
+                brainid_sid: &str,
+                notification_id: &str,
+                subject: &str,
+            ) -> Result<u64, insight_domain::ports::RepositoryError> {
+                self.revoked.lock().unwrap().push((
+                    brainid_sid.to_string(),
+                    notification_id.to_string(),
+                    subject.to_string(),
+                ));
+                Ok(1)
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/oauth2/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(test_support::jwks_json(&test_support::signing_key())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let sessions = Arc::new(RecordingLogoutSessions::default());
+        let auth = AuthState::test_state_with_jwks(
+            &format!("{}/oauth2/introspect", server.uri()),
+            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/oauth2/jwks", server.uri()),
+        )
+        .with_logout_session_links(sessions.clone());
+        let app = test_app_with_auth(Arc::new(auth));
+        let uri = format!("{API_PREFIX}/auth/logout-notification");
+        let claims = json!({
+            "iss": "https://brainid.test",
+            "aud": ["brainid-app-1", "insight"],
+            "iat": chrono::Utc::now().timestamp(),
+            "jti": "notification-1",
+            "event": "logout",
+            "sub": "subject-1",
+            "sid": "brainid-session-hash",
+            "events": { "http://schemas.openid.net/event/backchannel-logout": {} }
+        });
+        let token = test_support::sign_logout_token(&test_support::signing_key(), &claims);
+
+        let wrong_content_type = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(token.clone()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            wrong_content_type.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+
+        let invalid = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/jwt")
+                .body(Body::from("not-a-jwt"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid).await["code"],
+            "INVALID_LOGOUT_NOTIFICATION"
+        );
+
+        let accepted = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/jwt")
+                .body(Body::from(token))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            *sessions.revoked.lock().unwrap(),
+            vec![(
+                "brainid-session-hash".to_string(),
+                "notification-1".to_string(),
+                "subject-1".to_string(),
+            )]
+        );
         server.verify().await;
     }
 

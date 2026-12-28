@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.10.0-brainid-logout-notifications" author="Insight">
+        <createTable tableName="insight_brainid_session">
+            <column name="session_id" type="TEXT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_brainid_session"/>
+            </column>
+            <column name="brainid_sid" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="subject" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="linked_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_brainid_session" baseColumnNames="session_id"
+                                 constraintName="fk_insight_brainid_session_session_id"
+                                 referencedTableName="insight_session" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <createIndex tableName="insight_brainid_session" indexName="idx_insight_brainid_session_brainid_sid">
+            <column name="brainid_sid"/>
+        </createIndex>
+        <createTable tableName="insight_logout_notification">
+            <column name="jti" type="TEXT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_logout_notification"/>
+            </column>
+            <column name="brainid_sid" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="subject" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="received_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="revoked_sessions" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="insight_logout_notification" indexName="idx_insight_logout_notification_received_at">
+            <column name="received_at"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

@@ -1061,6 +1061,47 @@ pub async fn logout(
     }
 }
 
+/// Accept a signed BrainID logout notification and revoke linked Insight sessions.
+#[utoipa::path(
+    post,
+    path = "/auth/logout-notification",
+    tag = "auth",
+    request_body(content = String, content_type = "application/jwt"),
+    responses(
+        (status = 204, description = "Logout notification processed"),
+        (status = 400, description = "Invalid logout notification", body = ProblemDetails),
+        (status = 415, description = "The logout notification must be sent as application/jwt", body = ProblemDetails),
+        (status = 500, description = "Internal server error", body = ProblemDetails)
+    )
+)]
+pub async fn receive_logout_notification(
+    State(state): State<AppState>,
+    Extension(context): Extension<RequestContext>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let supported = headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.split(';').next().unwrap_or("").trim())
+        .is_some_and(|value| value.eq_ignore_ascii_case("application/jwt"));
+    if !supported {
+        return context.reject(ApiError::unsupported_media_type(
+            "Send the BrainID logout notification as application/jwt.",
+        ));
+    }
+    let Ok(token) = std::str::from_utf8(&body) else {
+        return context.reject(ApiError::bad_request(
+            "INVALID_LOGOUT_NOTIFICATION",
+            "The logout notification is not valid UTF-8.",
+        ));
+    };
+    match state.auth.accept_logout_notification(token).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => context.reject(ApiError::from(error)),
+    }
+}
+
 /// Fallback handler for unknown API routes.
 pub async fn route_not_found(Extension(context): Extension<RequestContext>) -> Response {
     context.reject(ApiError::route_not_found())
