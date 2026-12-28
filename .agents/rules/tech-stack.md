@@ -347,7 +347,7 @@ code depends on a new or replacement choice. Versions were checked against crate
   client is used for OIDC discovery and token requests; the Douyin adapter uses reqwest
   0.13.5.
 - Register one BrainID OIDC application/client for Insight. `INSIGHT_OIDC__ISSUER_URL` is its
-  app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuer; the single
+  app-scoped `/connect/<app-code>` issuer; the single
   `INSIGHT_OIDC__CLIENT_ID`, `INSIGHT_OIDC__CLIENT_SECRET`, and issuer are shared by both
   audience flows. Register the two explicit callback URLs and both post-logout redirect URIs
   in that same application and set the corresponding
@@ -358,8 +358,13 @@ code depends on a new or replacement choice. Versions were checked against crate
   with BrainID and refreshes it under a server-side lock when inactive; a refresh rejected
   with `invalid_grant` flushes the Insight session, so logout at BrainID also ends Insight on
   the next session check. A transient provider failure keeps the session for retry.
-  `/auth/logout` clears the session and returns the BrainID end-session URL with the matching
-  post-logout redirect URI. The default additional OIDC scopes
+  BrainID's configured `logout_notification_url` points at the public Insight API base plus
+  `/auth/logout-notification`. That public endpoint accepts a BrainID `logout+jwt` POST as
+  `application/jwt`, verifies its RS256 signature against the global `/connect/jwks` derived
+  from the `/connect/<app-code>` issuer, checks issuer, audience, back-channel `events` claim and
+  iat, then deletes all Insight sessions linked to
+  the BrainID `sid` idempotently by `jti`. `/auth/logout` clears the session and returns the
+  BrainID end-session URL with the matching post-logout redirect URI. The default additional OIDC scopes
   are empty because BrainID's `profile` claims contain an `updated_at` string that
   openidconnect's Timestamp type rejects; `user_type` is still sent.
 - Server-side session: tower-sessions 0.15.0 with tower-sessions-sqlx-store 0.16.0

@@ -93,8 +93,10 @@ These instructions apply to the entire repository.
   focus/visibility rechecks and an `isAdmin` convenience. It relies on the `insight_session`
   cookie and implements no local password login.
 - Insight registers one BrainID OIDC application. Set `INSIGHT_OIDC__ISSUER_URL` to its
-  app-scoped `/apis/brainid.tolim.cn/v1/authorize/<app-code>/oidc` issuer together with one
-  `INSIGHT_OIDC__CLIENT_ID` and `INSIGHT_OIDC__CLIENT_SECRET`. The same application registers
+  app-scoped `/connect/<app-code>` issuer together with one
+  `INSIGHT_OIDC__CLIENT_ID` and `INSIGHT_OIDC__CLIENT_SECRET`. BrainID's application
+  configuration also requires `logout_notification_url` to be the public Insight API base plus
+  `/apis/insight.tolim.cn/v1/auth/logout-notification`. The same application registers
   both frontend callbacks through `INSIGHT_OIDC__USER_REDIRECT_URI` and
   `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; startup discovers that issuer once and builds both
   audience flows from the shared client. The `audience` path segment selects only the
@@ -105,8 +107,11 @@ These instructions apply to the entire repository.
   refresh tokens in the server-side session. `/auth/me` introspects the access token with
   BrainID and rotates tokens through its refresh grant; BrainID's `invalid_grant` flushes the
   Insight session, so logging out in BrainID also ends Insight on the next session check.
-  `POST /auth/logout` clears the session and returns BrainID's end-session URL, which the
-  frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
+  BrainID's logout notification is a signed `logout+jwt` POSTed as `application/jwt` to
+  `POST /auth/logout-notification`: it is verified against BrainID's global `/connect/jwks`
+  public keys derived from the `/connect/<app-code>` issuer (issuer, audience, events claim
+  and iat), then every linked Insight session for the `sid` is deleted idempotently by `jti`. `POST /auth/logout` clears the session and returns BrainID's
+  end-session URL, which the frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
   a dotted shared parent of the `visual` and `mgt` hostnames so both use one session cookie;
   for local use `insight.localhost` with `visual.insight.localhost` and
   `mgt.insight.localhost` because browsers reject `Domain=localhost`.

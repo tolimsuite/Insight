@@ -43,6 +43,13 @@ flows.
   the rotated pair. A BrainID `invalid_grant` response to that refresh means the authorization
   ended, so flush the session and return 401; a transient provider failure must keep the
   session and be retried on the next check. This also ends Insight after logout at BrainID.
+- BrainID's configured `logout_notification_url` points to the public
+  `POST /auth/logout-notification` endpoint. It accepts a BrainID `logout+jwt` as
+  `application/jwt`, verifies RS256 against the global `/connect/jwks` derived from the
+  `/connect/<app-code>` issuer, validates issuer, audience, the back-channel `events` claim
+  and iat, then deletes every Insight session linked to the BrainID `sid` idempotently by
+  `jti`. Logging in records that link using the ID token `sid`. Do not share the browser
+  session cookie with BrainID or another application to propagate logout.
 - There is no local password login, registration, password reset, or fallback role mechanism.
 - Logout revokes the shared server-side session and navigates the browser to BrainID's
   discovered end-session endpoint with the server-held ID token hint and registered
