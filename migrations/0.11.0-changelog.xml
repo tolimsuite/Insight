@@ -1,0 +1,254 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.11.0-endpoint-management" author="Insight">
+        <createTable tableName="insight_employee">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_employee"/>
+            </column>
+            <column name="employee_number" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="department" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_employee" columnNames="employee_number"
+                             constraintName="uq_insight_employee_employee_number"/>
+
+        <createTable tableName="insight_endpoint_device">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_endpoint_device"/>
+            </column>
+            <column name="device_uid" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="device_code" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="device_number" type="TEXT"/>
+            <column name="name" type="TEXT"/>
+            <column name="hostname" type="TEXT" defaultValueComputed="''">
+                <constraints nullable="false"/>
+            </column>
+            <column name="os" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="os_version" type="TEXT" defaultValueComputed="''">
+                <constraints nullable="false"/>
+            </column>
+            <column name="arch" type="TEXT" defaultValueComputed="''">
+                <constraints nullable="false"/>
+            </column>
+            <column name="agent_version" type="TEXT" defaultValueComputed="''">
+                <constraints nullable="false"/>
+            </column>
+            <column name="token_hash" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="enabled" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="TEXT" defaultValue="unknown">
+                <constraints nullable="false"/>
+            </column>
+            <column name="local_ip" type="TEXT"/>
+            <column name="current_app" type="TEXT"/>
+            <column name="current_window" type="TEXT"/>
+            <column name="current_url" type="TEXT"/>
+            <column name="capture_enabled" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="screen_recording" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="spool_pending" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="permissions" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="policy" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="policy_revision" type="BIGINT" defaultValueNumeric="1">
+                <constraints nullable="false"/>
+            </column>
+            <column name="bound_employee_id" type="UUID"/>
+            <column name="bound_room_id" type="UUID"/>
+            <column name="enrolled_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_seen_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_endpoint_device" columnNames="device_uid"
+                             constraintName="uq_insight_endpoint_device_device_uid"/>
+        <addUniqueConstraint tableName="insight_endpoint_device" columnNames="device_code"
+                             constraintName="uq_insight_endpoint_device_device_code"/>
+        <addUniqueConstraint tableName="insight_endpoint_device" columnNames="device_number"
+                             constraintName="uq_insight_endpoint_device_device_number"/>
+        <addUniqueConstraint tableName="insight_endpoint_device" columnNames="token_hash"
+                             constraintName="uq_insight_endpoint_device_token_hash"/>
+        <addUniqueConstraint tableName="insight_endpoint_device" columnNames="bound_employee_id"
+                             constraintName="uq_insight_endpoint_device_bound_employee"/>
+        <addUniqueConstraint tableName="insight_endpoint_device" columnNames="bound_room_id"
+                             constraintName="uq_insight_endpoint_device_bound_room"/>
+        <addForeignKeyConstraint baseTableName="insight_endpoint_device" baseColumnNames="bound_employee_id"
+                                 constraintName="fk_insight_endpoint_device_bound_employee"
+                                 referencedTableName="insight_employee" referencedColumnNames="id"
+                                 onDelete="SET NULL"/>
+        <addForeignKeyConstraint baseTableName="insight_endpoint_device" baseColumnNames="bound_room_id"
+                                 constraintName="fk_insight_endpoint_device_bound_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id"
+                                 onDelete="SET NULL"/>
+        <sql>ALTER TABLE insight_endpoint_device ADD CONSTRAINT ck_insight_endpoint_device_binding CHECK (bound_employee_id IS NULL OR bound_room_id IS NULL);</sql>
+
+        <createTable tableName="insight_endpoint_event">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_endpoint_event"/>
+            </column>
+            <column name="device_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="event_id" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="kind" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="occurred_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="received_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="app_name" type="TEXT"/>
+            <column name="window_title" type="TEXT"/>
+            <column name="url" type="TEXT"/>
+            <column name="domain" type="TEXT"/>
+            <column name="pid" type="BIGINT"/>
+            <column name="process_name" type="TEXT"/>
+            <column name="file_path" type="TEXT"/>
+            <column name="severity" type="TEXT"/>
+            <column name="summary" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="details" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_endpoint_event" baseColumnNames="device_id"
+                                 constraintName="fk_insight_endpoint_event_device"
+                                 referencedTableName="insight_endpoint_device" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addUniqueConstraint tableName="insight_endpoint_event" columnNames="device_id, event_id"
+                             constraintName="uq_insight_endpoint_event_device_event"/>
+        <sql>CREATE INDEX idx_insight_endpoint_event_device_occurred ON insight_endpoint_event (device_id, occurred_at DESC);</sql>
+        <sql>CREATE INDEX idx_insight_endpoint_event_device_kind_occurred ON insight_endpoint_event (device_id, kind, occurred_at DESC);</sql>
+
+        <createTable tableName="insight_endpoint_screenshot">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_endpoint_screenshot"/>
+            </column>
+            <column name="device_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="frame_id" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="kind" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="recording_id" type="TEXT"/>
+            <column name="captured_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="received_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="monitor" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="width" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="height" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="mime_type" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="visual_hash" type="TEXT" defaultValueComputed="''">
+                <constraints nullable="false"/>
+            </column>
+            <column name="byte_size" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="image_data" type="BYTEA">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_endpoint_screenshot" baseColumnNames="device_id"
+                                 constraintName="fk_insight_endpoint_screenshot_device"
+                                 referencedTableName="insight_endpoint_device" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addUniqueConstraint tableName="insight_endpoint_screenshot" columnNames="device_id, frame_id"
+                             constraintName="uq_insight_endpoint_screenshot_device_frame"/>
+        <sql>CREATE INDEX idx_insight_endpoint_screenshot_device_captured ON insight_endpoint_screenshot (device_id, captured_at DESC);</sql>
+        <sql>CREATE INDEX idx_insight_endpoint_screenshot_device_kind_captured ON insight_endpoint_screenshot (device_id, kind, captured_at DESC);</sql>
+        <createIndex tableName="insight_endpoint_screenshot" indexName="idx_insight_endpoint_screenshot_device_recording_captured">
+            <column name="device_id"/>
+            <column name="recording_id"/>
+            <column name="captured_at"/>
+        </createIndex>
+
+        <createTable tableName="insight_endpoint_command">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_endpoint_command"/>
+            </column>
+            <column name="device_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="command_type" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="payload" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="TEXT" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="delivered_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="result" type="JSONB"/>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_endpoint_command" baseColumnNames="device_id"
+                                 constraintName="fk_insight_endpoint_command_device"
+                                 referencedTableName="insight_endpoint_device" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <createIndex tableName="insight_endpoint_command" indexName="idx_insight_endpoint_command_device_status_created">
+            <column name="device_id"/>
+            <column name="status"/>
+            <column name="created_at"/>
+        </createIndex>
+        <sql>CREATE INDEX idx_insight_endpoint_command_device_created ON insight_endpoint_command (device_id, created_at DESC);</sql>
+    </changeSet>
+</databaseChangeLog>

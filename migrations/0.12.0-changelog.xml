@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.12.0-employee-brainid-directory" author="Insight">
+        <addColumn tableName="insight_employee">
+            <column name="brainid_user_id" type="TEXT"/>
+            <column name="email" type="TEXT"/>
+            <column name="phone" type="TEXT"/>
+            <column name="status" type="TEXT"/>
+        </addColumn>
+        <addUniqueConstraint tableName="insight_employee" columnNames="brainid_user_id"
+                             constraintName="uq_insight_employee_brainid_user_id"/>
+    </changeSet>
+</databaseChangeLog>
