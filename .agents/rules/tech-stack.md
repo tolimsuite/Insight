@@ -96,7 +96,24 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Do not expose an unprefixed business alias. Health checks, metrics and API docs may stay
   outside the prefix with an explicit allowlist.
 - The prefix is independent of the workspace package version.
-
+- Employee and endpoint management routes are `/employees` and `/endpoint-devices` under the
+  prefix and require the admin session. `GET /employees` is read-only and proxies the BrainID
+  Open API directory (`POST {origin}/apis/brainid.tolim.cn/v1/auth/access_token` then
+  `GET {origin}/apis/brainid.tolim.cn/v1/user/list` with `x-brainid-access-token`), upserting
+  returned users into `insight_employee` by `brainid_user_id`; local employee CRUD routes are
+  removed. Missing configuration returns `503 BRAINID_DIRECTORY_NOT_CONFIGURED` and provider
+  failures return `502 BRAINID_DIRECTORY_UNAVAILABLE`. Agent ingestion routes are
+  `/agent/register` (public, enrollment-token protected) and the device-authenticated
+  `/agent/heartbeat`, `/agent/control`, `/agent/commands/{id}/result`, `/agent/events`, and
+  `/agent/screenshots` using `Authorization: Bearer <deviceToken>`. Device tokens are 64
+  lowercase hex characters generated from two UUIDv4 values; only the SHA-256 hex hash is
+  stored. Device auth is enforced centrally in `insight-control` middleware and documented
+  with the `deviceToken` HTTP bearer security scheme, separate from the admin `sessionCookie`
+  scheme. Admin-created commands allow `message`, `start_recording`, and `stop_recording`;
+  `capture_snapshot` creation returns 400 `INVALID_COMMAND`, while legacy stored rows still
+  parse. Agent screenshot uploads require `kind = recording_frame` and a non-empty
+  `recordingId` (400 `INVALID_AGENT_SCREENSHOT` otherwise); legacy `snapshot` rows remain
+  readable and filterable.
 ## OpenAPI contract
 
 - Generation: utoipa 6.0.0 and utoipa-axum 0.3.0 from Rust DTOs, route metadata and handlers.
@@ -259,7 +276,7 @@ code depends on a new or replacement choice. Versions were checked against crate
   required RFC 3339 `from`/`to` and optional `bucketSecs` (default 3600, at most 1000 buckets),
   groups the latest run per ready segment by clipped start time, and reports counts plus
   `hostPresentSegments`/`hostPresentSeconds` only for completed runs with host-face matches.
-- Real-time host-live detection (`realtime.enabled`) is face-box-only. It uses the
+- Real-time host-live detection is mandatory (always enabled, no `realtime.enabled` opt-out) and face-box-only. Startup fails if the bundled detector cannot initialize. It uses the
   `opencv` 0.102.0 Rust binding (feature `objdetect`) and the official OpenCV Zoo YuNet
   2023mar model `face_detection_yunet_2023mar.onnx` (MIT) bundled at
   `crates/insight-communal/assets/` with a pinned SHA-256 test. It requires no user-supplied
@@ -312,8 +329,24 @@ code depends on a new or replacement choice. Versions were checked against crate
     timestamps/attempts). Migration 0.8.0 adds `insight_host_live_state.last_face_boxes`;
     migration 0.9.0 adds `insight_storage_profiles` (immutable encrypted storage profiles and
     creation time), the `insight_storage_settings` singleton selecting `active_profile_id`,
-    and `insight_recording_segment.storage_profile_id` with its foreign-key index.
-
+    and `insight_recording_segment.storage_profile_id` with its foreign-key index. Migration
+    0.11.0 adds `insight_employee`, `insight_endpoint_device` (unique device UID/code/number
+    and token hash, one-to-one nullable employee/room binding with a check constraint,
+    permissions/policy JSONB and policy revision), `insight_endpoint_event` (unique
+    `(device_id, event_id)`), `insight_endpoint_screenshot` (unique `(device_id, frame_id)`,
+    image bytes in `bytea`), and `insight_endpoint_command` with its query indexes. Migration
+    0.12.0 adds nullable `brainid_user_id`, `email`, `phone`, and `status` to
+    `insight_employee` with unique constraint `uq_insight_employee_brainid_user_id`; legacy
+    local employee rows keep null `brainid_user_id`. Endpoint settings live under `endpoint`
+    (`INSIGHT_ENDPOINT__ENROLLMENT_TOKEN`, `MAX_SCREENSHOT_BYTES`, `OFFLINE_AFTER_SECS`); an
+    empty enrollment token disables agent registration. BrainID directory settings live under
+    top-level `brainid` (`INSIGHT_BRAINID__OPENAPI_BASE_URL`, `CLIENT_ID`, `CLIENT_SECRET`,
+    `TIMEOUT_SECS`, `INCLUDE_ADMINISTRATORS`); the Open API origin falls back to the OIDC
+    issuer origin and client credentials fall back to `oidc.*`, and the BrainID app requires
+    Open API scope `directory:read`. Capture policy domain fields are `domainPolicyEnabled`,
+    `blockedDomains`, and `allowedDomains` with server-side rule normalization, deduplication,
+    and validation (max 256 rules, each 1..=253 chars). Token SHA-256 hashing and
+    constant-time comparison helpers live in `insight-shared::crypto`.
 ## Supporting infrastructure
 
 - Redis: `redis` 1.8.5 with Tokio support (`tokio-comp`, `connection-manager`, `script`) for
@@ -346,6 +379,11 @@ code depends on a new or replacement choice. Versions were checked against crate
   `openidconnect` 4.1.0 crate and Authorization Code flow with PKCE. Its bundled reqwest 0.12
   client is used for OIDC discovery and token requests; the Douyin adapter uses reqwest
   0.13.5.
+- The employee directory adapter (`insight-communal::directory::BrainIdDirectoryClient`) uses
+  reqwest with JSON, no redirects, and configured timeouts against the BrainID Open API
+  origin (`POST /apis/brainid.tolim.cn/v1/auth/access_token`,
+  `GET /apis/brainid.tolim.cn/v1/user/list`); it caches the app access token until expiry and
+  refreshes once on HTTP 401 or business code `10005`, never logging credentials or tokens.
 - Register one BrainID OIDC application/client for Insight. `INSIGHT_OIDC__ISSUER_URL` is its
   app-scoped `/connect/<app-code>` issuer; the single
   `INSIGHT_OIDC__CLIENT_ID`, `INSIGHT_OIDC__CLIENT_SECRET`, and issuer are shared by both

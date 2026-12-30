@@ -305,7 +305,7 @@ These instructions apply to the entire repository.
   Offline model files are local configured artifacts pinned by SHA-256; analytics is
   disabled by default. Do not add a Python sidecar. The approved OpenCV Rust binding is used
   for the realtime YuNet face-box path only.
-- Real-time host-live detection is opt-in through `realtime.enabled` and is face-box-only. It
+- Real-time host-live detection is mandatory and always enabled (no `realtime.enabled` opt-out) and is face-box-only; startup fails if the bundled OpenCV YuNet detector cannot initialize. It
   uses the `opencv` Rust binding with the official OpenCV Zoo YuNet `2023mar` model bundled in
   `insight-communal/assets` (MIT license, pinned SHA-256 test); it needs no user-supplied
   model path/hash, `analytics.enabled`, person/embedding models, or host-face enrollment. The scheduler leader starts one sampling task per live
@@ -321,10 +321,10 @@ These instructions apply to the entire repository.
   `lastMatchedFaces`/`matchedFaces` and leaves person counts empty or zero. A generic JSON
   webhook (`realtime.webhook_url`) receives transition alerts with bounded attempts and
   timeout; alerts remain stored if no URL is configured. Never log the webhook URL. When the
-  host-live endpoints answer `HOST_LIVE_DISABLED` (the default when realtime is off), the
-  visual live console and mgt room detail remember that state and stop re-requesting them on
-  later polls; the visual sidebar and mgt dashboard share the same disabled guard in
-  `@insight/site-utils`. Migration 0.8.0 stores the latest normalized face boxes in
+  host-live endpoints defensively answer `HOST_LIVE_DISABLED` (only reachable in partial test
+  wiring, never in production where the service is mandatory), the visual live console and mgt
+  room detail remember that state and stop re-requesting them on later polls; the visual sidebar
+  and mgt dashboard share the same guard in `@insight/site-utils`. Migration 0.8.0 stores the latest normalized face boxes in
   `insight_host_live_state.last_face_boxes` (JSONB); `GET /rooms/{id}/host-live` returns
   the largest YuNet face box as the primary host face in `faceBoxes`. The visual live
   console polls host-live every 500 ms while the room is live and draws the box over the video
@@ -354,6 +354,36 @@ These instructions apply to the entire repository.
   The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external
   `1panel-network`, pulls the registry image, publishes `${INSIGHT_HTTP_PORT:-18080}:8080`,
   and uses `deploy/.env.1panel.example` for its DB/broker/OIDC variable names.
+- Endpoint/employee device management and agent ingestion live in migration 0.11.0 tables
+  `insight_employee`, `insight_endpoint_device`, `insight_endpoint_event`,
+  `insight_endpoint_screenshot`, and `insight_endpoint_command`; migration 0.12.0 adds
+  nullable `brainid_user_id`, `email`, `phone`, and `status` to `insight_employee` with unique
+  `uq_insight_employee_brainid_user_id`. Agents call `/agent/register` (enrollment token
+  `endpoint.enrollment_token`, `INSIGHT_ENDPOINT__ENROLLMENT_TOKEN`; empty disables
+  registration with `ENDPOINT_ENROLLMENT_DISABLED`) and device-authenticated
+  `/agent/heartbeat`, `/agent/control`, `/agent/commands/{id}/result`, `/agent/events`, and
+  `/agent/screenshots` with `Authorization: Bearer <deviceToken>` (64 lowercase hex; only the
+  SHA-256 hex hash is stored, rotated on re-registration). Device auth is applied centrally by
+  the `require_device` middleware; admin routes under `/employees` and `/endpoint-devices`
+  require the admin session. `GET /employees` is read-only: it lists live BrainID directory
+  users through the BrainID Open API using top-level `brainid.*` settings
+  (`INSIGHT_BRAINID__*`; `openapi_base_url` is an origin falling back to the OIDC issuer
+  origin, client credentials fall back to `oidc.*`, timeout 1..=60 seconds; the BrainID app
+  needs Open API scope `directory:read`) and upserts them into `insight_employee` by
+  `brainid_user_id` preserving local ids for binding. Local employee create/update/delete
+  routes are removed; missing configuration returns 503 `BRAINID_DIRECTORY_NOT_CONFIGURED`
+  and provider failures return 502 `BRAINID_DIRECTORY_UNAVAILABLE`. Each device has
+  one-to-one employee or room binding (or unbound), a versioned capture policy (`policy`
+  JSONB, `policy_revision` incremented per patch; domain rules are normalized/deduplicated:
+  `domain_policy_enabled`, `blocked_domains`, `allowed_domains`), and `online` is computed
+  from `last_seen_at` within `endpoint.offline_after_secs`. Commands created by admins are
+  `message`, `start_recording`, and `stop_recording`; `capture_snapshot` creation is rejected
+  while legacy stored rows still parse. Screenshot uploads store decoded JPEG/PNG bytes in
+  `insight_endpoint_screenshot.bytea` and must be `recording_frame` with non-empty
+  `recording_id` (legacy `snapshot` rows remain readable/listable), with idempotent
+  `(device_id, frame_id)` uploads, size limit `endpoint.max_screenshot_bytes`, and admin
+  content reads send `Cache-Control: private, no-store`. Events deduplicate by
+  `(device_id, event_id)` and commands move `pending -> delivered -> succeeded/failed`.
 - `docs/` and `.cw_skill/` are git-ignored scratch paths; they do not authorize creating documentation.
 
 ## Build and Verification

@@ -13,6 +13,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
       - "sso.localhost:host-gateway"
+      - "openapi.localhost:host-gateway"
       - "visual.insight.localhost:127.0.0.1"
       - "mgt.insight.localhost:127.0.0.1"
     env_file:
