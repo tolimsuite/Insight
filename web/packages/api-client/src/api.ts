@@ -14,9 +14,12 @@
 
 
 
+export * from './api/agent-api';
 export * from './api/analytics-api';
 export * from './api/auth-api';
 export * from './api/danmaku-api';
+export * from './api/employees-api';
+export * from './api/endpoints-api';
 export * from './api/host-live-api';
 export * from './api/monitoring-api';
 export * from './api/operations-api';

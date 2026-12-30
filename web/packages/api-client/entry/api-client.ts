@@ -3,9 +3,12 @@ import axios, { type AxiosInstance } from "axios";
 import QueryString from "qs";
 
 import {
+  AgentApi,
   AnalyticsApi,
   AuthApi,
   DanmakuApi,
+  EmployeesApi,
+  EndpointsApi,
   HostLiveApi,
   MonitoringApi,
   OperationsApi,
@@ -36,9 +39,12 @@ const defaultAxiosInstance = createInsightAxiosInstance();
 export function createApiClient(axiosInstance: AxiosInstance = defaultAxiosInstance) {
   const baseURL = axiosInstance.defaults.baseURL ?? "";
   return {
+    agent: new AgentApi(undefined, baseURL, axiosInstance),
     analytics: new AnalyticsApi(undefined, baseURL, axiosInstance),
     auth: new AuthApi(undefined, baseURL, axiosInstance),
     danmaku: new DanmakuApi(undefined, baseURL, axiosInstance),
+    employees: new EmployeesApi(undefined, baseURL, axiosInstance),
+    endpoints: new EndpointsApi(undefined, baseURL, axiosInstance),
     hostLive: new HostLiveApi(undefined, baseURL, axiosInstance),
     monitoring: new MonitoringApi(undefined, baseURL, axiosInstance),
     operations: new OperationsApi(undefined, baseURL, axiosInstance),

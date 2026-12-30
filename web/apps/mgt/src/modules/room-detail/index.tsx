@@ -272,7 +272,7 @@ export default function RoomDetailPage(): ReactElement {
                           type="info"
                           showIcon
                           title="主播在线检测未启用"
-                          description="开启 realtime 后，OpenCV 会在检测到人脸框时显示主播在席。"
+                          description="人脸框检测由服务端强制开启：检测到人脸框时显示主播在席。"
                         />
                       ) : hostLive ? (
                         <>

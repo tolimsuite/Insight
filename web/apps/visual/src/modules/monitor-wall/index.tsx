@@ -951,7 +951,7 @@ export default function MonitorWallPage(): ReactElement {
                       <Flex align="center" gap={8} wrap>
                         <Typography.Text type="secondary">主播在线检测</Typography.Text>
                         {detail.hostLiveDisabled ? (
-                          <Tooltip title="开启 realtime 后，OpenCV 会在检测到人脸框时显示主播在席。">
+                          <Tooltip title="人脸框检测由服务端强制开启：检测到人脸框时显示主播在席。">
                             <Typography.Text type="secondary">未启用</Typography.Text>
                           </Tooltip>
                         ) : currentHostLive ? (

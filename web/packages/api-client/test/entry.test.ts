@@ -11,9 +11,12 @@ describe('api-client entry', () => {
   it('exposes one client for each generated API group', () => {
     const client = createApiClient();
     expect(Object.keys(client).sort()).toEqual([
+      'agent',
       'analytics',
       'auth',
       'danmaku',
+      'employees',
+      'endpoints',
       'hostLive',
       'monitoring',
       'operations',
