@@ -1,7 +1,7 @@
 //! HTTP route definitions.
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Extension, Request, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware;
 use axum::middleware::Next;
@@ -13,11 +13,24 @@ use tower_sessions::cookie::SameSite;
 use tower_sessions::cookie::time::Duration;
 use tower_sessions::session::Id;
 use tower_sessions::{Expiry, SessionManagerLayer, SessionStore};
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityScheme};
 use utoipa::openapi::{Components, Info, OpenApi, Server};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::http::endpoint_handlers::{
+    __path_agent_control, __path_agent_heartbeat, __path_agent_report_command_result,
+    __path_agent_upload_events, __path_agent_upload_screenshot, __path_bind_endpoint_device,
+    __path_create_endpoint_command, __path_get_endpoint_device,
+    __path_get_endpoint_screenshot_content, __path_get_endpoint_summary, __path_list_employees,
+    __path_list_endpoint_commands, __path_list_endpoint_devices, __path_list_endpoint_events,
+    __path_list_endpoint_screenshots, __path_register_agent_device, __path_update_endpoint_device,
+    __path_update_endpoint_policy, agent_control, agent_heartbeat, agent_report_command_result,
+    agent_upload_events, agent_upload_screenshot, bind_endpoint_device, create_endpoint_command,
+    get_endpoint_device, get_endpoint_screenshot_content, get_endpoint_summary, list_employees,
+    list_endpoint_commands, list_endpoint_devices, list_endpoint_events, list_endpoint_screenshots,
+    register_agent_device, update_endpoint_device, update_endpoint_policy,
+};
 use crate::http::error::attach_request_context;
 use crate::http::handlers::{
     __path_analyze_recording_segment, __path_backfill_room_analysis, __path_complete_login,
@@ -43,19 +56,23 @@ use crate::http::handlers::{
     replay_dead_letters, retry_recording_segment, route_not_found, start_login,
     test_object_storage_connection, update_object_storage_settings, update_room,
 };
-use crate::http::middleware::{require_admin, require_user};
+use crate::http::middleware::{require_admin, require_device, require_user};
 use crate::http::state::AppState;
 use crate::http::ws::{__path_stream_danmaku, stream_danmaku};
 
 /// Every business route lives below this prefix.
 pub const API_PREFIX: &str = "/apis/insight.tolim.cn/v1";
 
+const AGENT_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+
 /// Build the HTTP application router.
 pub fn router(state: AppState) -> Router {
     let (router, _) = configured_routes().split_for_parts();
+    let endpoint = state.endpoint.clone();
     let default_on_failure = DefaultOnFailure::default();
     router
         .with_state(state)
+        .layer(Extension(endpoint))
         .fallback(route_not_found)
         .layer(TraceLayer::new_for_http().on_failure(
             move |classification: tower_http::classify::ServerErrorsFailureClass,
@@ -90,6 +107,10 @@ pub fn openapi() -> OpenApi {
         )))
         .into(),
     );
+    components.security_schemes.insert(
+        "deviceToken".to_string(),
+        SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)).into(),
+    );
     api
 }
 
@@ -98,7 +119,8 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(health))
         .routes(routes!(start_login))
         .routes(routes!(complete_login))
-        .routes(routes!(receive_logout_notification));
+        .routes(routes!(receive_logout_notification))
+        .routes(routes!(register_agent_device));
     let authenticated = OpenApiRouter::new()
         .routes(routes!(current_user))
         .routes(routes!(logout))
@@ -137,9 +159,32 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_object_storage_settings))
         .routes(routes!(update_object_storage_settings))
         .routes(routes!(test_object_storage_connection))
+        .routes(routes!(list_employees))
+        .routes(routes!(get_endpoint_summary))
+        .routes(routes!(list_endpoint_devices))
+        .routes(routes!(get_endpoint_device))
+        .routes(routes!(update_endpoint_device))
+        .routes(routes!(bind_endpoint_device))
+        .routes(routes!(update_endpoint_policy))
+        .routes(routes!(list_endpoint_events))
+        .routes(routes!(list_endpoint_screenshots))
+        .routes(routes!(get_endpoint_screenshot_content))
+        .routes(routes!(create_endpoint_command))
+        .routes(routes!(list_endpoint_commands))
         .route_layer(middleware::from_fn(require_admin));
+    let agent_device = OpenApiRouter::new()
+        .routes(routes!(agent_heartbeat))
+        .routes(routes!(agent_control))
+        .routes(routes!(agent_report_command_result))
+        .routes(routes!(agent_upload_events))
+        .routes(routes!(agent_upload_screenshot))
+        .route_layer(middleware::from_fn(require_device))
+        .layer(DefaultBodyLimit::max(AGENT_BODY_LIMIT_BYTES));
 
-    OpenApiRouter::new().nest(API_PREFIX, public.merge(authenticated).merge(admin))
+    OpenApiRouter::new().nest(
+        API_PREFIX,
+        public.merge(authenticated).merge(admin).merge(agent_device),
+    )
 }
 
 /// Apply the configured cookie settings to any tower-sessions store.
@@ -291,6 +336,7 @@ mod tests {
         VideoAnalysisService, VisionEngine, VisionModels,
     };
     use insight_application::danmaku::DanmakuHub;
+    use insight_application::endpoint::EndpointService;
     use insight_application::live_stream::LiveStreamService;
     use insight_application::operations::{
         DeadLetterOperations, DeadLetterView, EventOperationsError, EventOperationsRepository,
@@ -313,6 +359,13 @@ mod tests {
         VideoAnalysis,
     };
     use insight_domain::danmaku::DanmakuMessage;
+    use insight_domain::endpoint::{
+        CommandCompletion, CommandStatus, DirectoryError, DirectoryUser, DirectoryUserPage,
+        DirectoryUserQuery, Employee, EmployeeDirectory, EndpointCommand, EndpointControl,
+        EndpointDevice, EndpointDeviceFilter, EndpointEvent, EndpointEventFilter,
+        EndpointRepository, EndpointRepositoryError, EndpointSummary, RoomSummary,
+        ScreenshotContent, ScreenshotFilter, ScreenshotMetadata, ScreenshotRecord,
+    };
     use insight_domain::ports::{
         AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
         LiveStatusProbeError, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
@@ -327,7 +380,7 @@ mod tests {
     use insight_domain::snapshot::{
         RoomSnapshot, ViewerCountBucket, ViewerHeat, host_presence_intervals,
     };
-    use insight_shared::config::{SessionSettings, StorageSettings};
+    use insight_shared::config::{EndpointSettings, SessionSettings, StorageSettings};
     use uuid::Uuid;
 
     use super::*;
@@ -1289,6 +1342,211 @@ mod tests {
         StatusCode::NO_CONTENT
     }
 
+    #[derive(Default)]
+    struct FakeEndpointRepository;
+
+    #[derive(Default)]
+    struct FakeEmployeeDirectory;
+
+    #[async_trait]
+    impl EmployeeDirectory for FakeEmployeeDirectory {
+        async fn list_users(
+            &self,
+            _: &DirectoryUserQuery,
+        ) -> Result<DirectoryUserPage, DirectoryError> {
+            Ok(DirectoryUserPage {
+                items: Vec::new(),
+                total: 0,
+            })
+        }
+    }
+
+    fn endpoint_unavailable() -> EndpointRepositoryError {
+        EndpointRepositoryError::Unavailable(Box::new(std::io::Error::other(
+            "endpoint repository is not wired in this test",
+        )))
+    }
+
+    #[async_trait]
+    impl EndpointRepository for FakeEndpointRepository {
+        async fn upsert_directory_users(
+            &self,
+            _: &[DirectoryUser],
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<Vec<Employee>, EndpointRepositoryError> {
+            Ok(Vec::new())
+        }
+        async fn find_employee(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<Employee>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn find_room_summary(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<RoomSummary>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn find_device_by_id(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<EndpointDevice>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn find_device_by_uid(
+            &self,
+            _: &str,
+        ) -> Result<Option<EndpointDevice>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn find_device_by_token_hash(
+            &self,
+            _: &str,
+        ) -> Result<Option<EndpointDevice>, EndpointRepositoryError> {
+            Ok(None)
+        }
+        async fn insert_device(&self, _: &EndpointDevice) -> Result<(), EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn update_device_registration(
+            &self,
+            _: &EndpointDevice,
+        ) -> Result<bool, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn update_device_heartbeat(
+            &self,
+            _: &EndpointDevice,
+        ) -> Result<bool, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn update_device_profile(
+            &self,
+            _: Uuid,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<bool, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn update_device_binding(
+            &self,
+            _: Uuid,
+            _: Option<Uuid>,
+            _: Option<Uuid>,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<bool, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn update_device_policy(
+            &self,
+            _: &EndpointDevice,
+        ) -> Result<bool, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn list_devices(
+            &self,
+            _: &EndpointDeviceFilter,
+            _: u32,
+            _: u64,
+        ) -> Result<Vec<EndpointDevice>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn count_devices(
+            &self,
+            _: &EndpointDeviceFilter,
+        ) -> Result<u64, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn device_summary(
+            &self,
+            _: chrono::DateTime<chrono::Utc>,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<EndpointSummary, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn insert_events(&self, _: &[EndpointEvent]) -> Result<u64, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn list_events(
+            &self,
+            _: Uuid,
+            _: &EndpointEventFilter,
+            _: u32,
+            _: u64,
+        ) -> Result<Vec<EndpointEvent>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn count_events(
+            &self,
+            _: Uuid,
+            _: &EndpointEventFilter,
+        ) -> Result<u64, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn insert_screenshot_if_absent(
+            &self,
+            _: &ScreenshotRecord,
+        ) -> Result<(ScreenshotMetadata, bool), EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn list_screenshots(
+            &self,
+            _: Uuid,
+            _: &ScreenshotFilter,
+            _: u32,
+            _: u64,
+        ) -> Result<Vec<ScreenshotMetadata>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn count_screenshots(
+            &self,
+            _: Uuid,
+            _: &ScreenshotFilter,
+        ) -> Result<u64, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn find_screenshot_content(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<Option<ScreenshotContent>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn insert_command(&self, _: &EndpointCommand) -> Result<(), EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn list_commands(
+            &self,
+            _: Uuid,
+            _: u32,
+            _: u64,
+        ) -> Result<Vec<EndpointCommand>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn count_commands(&self, _: Uuid) -> Result<u64, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn complete_command(
+            &self,
+            _: Uuid,
+            _: Uuid,
+            _: CommandStatus,
+            _: Option<&Value>,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<CommandCompletion, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+        async fn poll_control(
+            &self,
+            _: Uuid,
+            _: chrono::DateTime<chrono::Utc>,
+        ) -> Result<Option<EndpointControl>, EndpointRepositoryError> {
+            Err(endpoint_unavailable())
+        }
+    }
+
     fn test_app() -> Router {
         test_app_with_services().0
     }
@@ -1387,6 +1645,11 @@ mod tests {
             rooms.clone(),
             live_stream_provider.clone(),
         ));
+        let endpoint = Arc::new(EndpointService::new(
+            Arc::new(FakeEndpointRepository),
+            Arc::new(FakeEmployeeDirectory),
+            EndpointSettings::default(),
+        ));
         let state = AppState {
             rooms,
             monitoring,
@@ -1399,6 +1662,7 @@ mod tests {
             host_live,
             operations,
             storage_settings,
+            endpoint,
         };
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
@@ -3999,5 +4263,87 @@ mod tests {
             response_json(bad_provider).await["code"],
             "INVALID_STORAGE_SETTINGS"
         );
+    }
+
+    #[tokio::test]
+    async fn agent_device_routes_require_device_token_and_register_is_public() {
+        let app = test_app();
+        let anonymous = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("{API_PREFIX}/agent/heartbeat"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response_json(anonymous).await["code"],
+            "INVALID_DEVICE_TOKEN"
+        );
+
+        let wrong_token = send(
+            &app,
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("{API_PREFIX}/agent/control"))
+                .header(header::AUTHORIZATION, format!("Bearer {}", "a".repeat(64)))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(wrong_token.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response_json(wrong_token).await["code"],
+            "INVALID_DEVICE_TOKEN"
+        );
+
+        let register = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!("{API_PREFIX}/agent/register"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "enrollmentToken": "test-token",
+                        "deviceUid": "device-uid-0001",
+                        "hostname": "host-1",
+                        "os": "macos",
+                        "osVersion": "15.2",
+                        "arch": "aarch64",
+                        "agentVersion": "0.1.0"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(register.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response_json(register).await["code"],
+            "ENDPOINT_ENROLLMENT_DISABLED"
+        );
+    }
+
+    #[tokio::test]
+    async fn employee_routes_require_admin_and_list_empty_page() {
+        let app = test_app();
+        let path = format!("{API_PREFIX}/employees");
+        let anonymous = send(&app, room_request(Method::GET, &path, "", None)).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let user_cookie = login_cookie(&app, "user").await;
+        let forbidden = send(&app, room_request(Method::GET, &path, &user_cookie, None)).await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+        let admin_cookie = login_cookie(&app, "admin").await;
+        let response = send(&app, room_request(Method::GET, &path, &admin_cookie, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_json(response).await;
+        assert_eq!(body["items"], json!([]));
+        assert_eq!(body["total"], 0);
+        assert_eq!(body["page"], 1);
+        assert_eq!(body["size"], 20);
     }
 }

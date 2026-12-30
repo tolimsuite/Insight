@@ -14,6 +14,7 @@ use insight_application::analytics::{
 };
 use insight_application::coordination::LeaderLease;
 use insight_application::danmaku::{DanmakuHub, DanmakuService};
+use insight_application::endpoint::EndpointService;
 use insight_application::live_stream::LiveStreamService;
 use insight_application::monitoring::MonitoringService;
 use insight_application::operations::{DeadLetterOperations, EventOperationsService};
@@ -30,12 +31,13 @@ use insight_communal::analytics::{
     FfmpegFrameExtractor, FfmpegLiveFrameSampler, OpenCvFaceDetector, OrtVisionEngine,
 };
 use insight_communal::cache::RedisLeaderLease;
+use insight_communal::directory::BrainIdDirectoryClient;
 use insight_communal::messaging::RabbitMqBroker;
 use insight_communal::notify::WebhookNotifier;
 use insight_communal::persistence::{
     PostgresAnalyticsRepository, PostgresBrainIdSessionLinkRepository, PostgresDanmakuRepository,
-    PostgresMonitoringRepository, PostgresOutboxRepository, PostgresRecordingRepository,
-    PostgresRoomRepository, PostgresStorageSettingsRepository,
+    PostgresEndpointRepository, PostgresMonitoringRepository, PostgresOutboxRepository,
+    PostgresRecordingRepository, PostgresRoomRepository, PostgresStorageSettingsRepository,
 };
 use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
 use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorageFactory};
@@ -43,6 +45,7 @@ use insight_communal::startup::{STARTUP_ATTEMPTS, retry_until_ready};
 use insight_control::auth::AuthState;
 use insight_control::http::router::{router, with_session_management};
 use insight_control::http::state::AppState;
+use insight_domain::endpoint::{EmployeeDirectory, EndpointRepository};
 use insight_domain::ports::{
     AnalysisRepository, BrainIdSessionLinkRepository, DanmakuReadRepository, DanmakuRepository,
     HostFaceRepository, LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository,
@@ -220,51 +223,42 @@ async fn main() -> anyhow::Result<()> {
     } else {
         None
     };
-    let host_live_queries = if settings.realtime.enabled {
-        let repository: Arc<dyn HostLiveRepository> = analytics_store.clone();
-        Some(Arc::new(HostLiveQueryService::new(
-            rooms.clone(),
-            repository,
-        )))
-    } else {
-        None
-    };
-    let host_live = if settings.realtime.enabled {
-        let repository: Arc<dyn HostLiveRepository> = analytics_store.clone();
-        let detector = Arc::new(OpenCvFaceDetector::new().map_err(|error| {
-            anyhow::anyhow!("initialize realtime OpenCV face-box detector: {error}")
-        })?);
-        let notifier: Option<Arc<dyn AlertNotifier>> =
-            if settings.realtime.webhook_url.trim().is_empty() {
-                None
-            } else {
-                Some(Arc::new(
-                    WebhookNotifier::new(
-                        settings.realtime.webhook_url.clone(),
-                        Duration::from_secs(settings.realtime.webhook_timeout_secs),
-                    )
-                    .context("initialize host-live webhook notifier")?,
-                ))
-            };
-        let frames: Arc<dyn LiveFrameSourceFactory> = Arc::new(FfmpegLiveFrameSampler::new());
-        let rules = HostLiveRules {
-            sample_interval_secs: settings.realtime.sample_interval_secs,
-            present_confirmations: settings.realtime.present_confirmations,
-            absent_confirmations: settings.realtime.absent_confirmations,
-            notification_max_attempts: settings.realtime.notification_max_attempts,
+    let host_live_repository: Arc<dyn HostLiveRepository> = analytics_store.clone();
+    let host_live_queries = Arc::new(HostLiveQueryService::new(
+        rooms.clone(),
+        host_live_repository.clone(),
+    ));
+    let detector = Arc::new(OpenCvFaceDetector::new().map_err(|error| {
+        anyhow::anyhow!("initialize mandatory realtime OpenCV face-box detector: {error}")
+    })?);
+    let notifier: Option<Arc<dyn AlertNotifier>> =
+        if settings.realtime.webhook_url.trim().is_empty() {
+            None
+        } else {
+            Some(Arc::new(
+                WebhookNotifier::new(
+                    settings.realtime.webhook_url.clone(),
+                    Duration::from_secs(settings.realtime.webhook_timeout_secs),
+                )
+                .context("initialize host-live webhook notifier")?,
+            ))
         };
-        tracing::info!("real-time face-box presence detection is enabled");
-        Some(Arc::new(HostLiveService::new(
-            stream_provider.clone(),
-            frames,
-            detector,
-            repository,
-            notifier,
-            rules,
-        )))
-    } else {
-        None
+    let frames: Arc<dyn LiveFrameSourceFactory> = Arc::new(FfmpegLiveFrameSampler::new());
+    let rules = HostLiveRules {
+        sample_interval_secs: settings.realtime.sample_interval_secs,
+        present_confirmations: settings.realtime.present_confirmations,
+        absent_confirmations: settings.realtime.absent_confirmations,
+        notification_max_attempts: settings.realtime.notification_max_attempts,
     };
+    tracing::info!("mandatory real-time face-box presence detection is enabled");
+    let host_live = Arc::new(HostLiveService::new(
+        stream_provider.clone(),
+        frames,
+        detector,
+        host_live_repository,
+        notifier,
+        rules,
+    ));
     let recording = if settings.recording.enabled {
         let recorder = FfmpegLiveRecorder::new(spool_dir);
         Some(Arc::new(RecordingService::new(
@@ -310,6 +304,17 @@ async fn main() -> anyhow::Result<()> {
         outbox_store,
         dead_letter_operations,
     ));
+    let endpoint_repository: Arc<dyn EndpointRepository> =
+        Arc::new(PostgresEndpointRepository::new(pool.clone()));
+    let employee_directory: Arc<dyn EmployeeDirectory> = Arc::new(
+        BrainIdDirectoryClient::new(&settings.brainid, &settings.oidc)
+            .context("initialize BrainID employee directory client")?,
+    );
+    let endpoint = Arc::new(EndpointService::new(
+        endpoint_repository,
+        employee_directory,
+        settings.endpoint.clone(),
+    ));
 
     let session_store = PostgresStore::new(pool.clone())
         .with_schema_name("public")
@@ -326,9 +331,10 @@ async fn main() -> anyhow::Result<()> {
         auth,
         danmaku_hub,
         analytics,
-        host_live: host_live_queries,
+        host_live: Some(host_live_queries),
         operations: Some(operations),
         storage_settings,
+        endpoint,
     };
     let app = with_session_management(router(state), session_store, &settings.session);
 
@@ -344,12 +350,10 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!("live recording is enabled");
     }
     scheduler = scheduler.with_danmaku(danmaku.clone());
-    if let Some(host_live) = &host_live {
-        scheduler = scheduler.with_host_live(
-            host_live.clone(),
-            Duration::from_secs(settings.realtime.notification_scan_interval_secs),
-        );
-    }
+    scheduler = scheduler.with_host_live(
+        host_live.clone(),
+        Duration::from_secs(settings.realtime.notification_scan_interval_secs),
+    );
     let cancellation = CancellationToken::new();
     let mut retention_handle: Option<tokio::task::JoinHandle<()>> = None;
     let scheduler_handle = if !redis_lease_enabled {

@@ -1,8 +1,13 @@
 //! Transport request and response types.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use insight_application::analytics::{
     AnalysisBackfillReport, AnalysisSummary, VideoAnalysisDetail,
+};
+use insight_application::endpoint::{
+    BindingUpdateInput, EndpointDeviceView, EndpointPage, RegisteredAgent, ScreenshotUploadResult,
 };
 use insight_application::operations::{
     DeadLetterView, InboxRecord, InboxStats, OperationsPage, OutboxRecord, OutboxStats,
@@ -18,6 +23,11 @@ use insight_domain::analytics::{
     AnalysisDetection, HostFaceProfileMetadata, NormalizedBox, VideoAnalysis,
 };
 use insight_domain::danmaku::DanmakuMessage;
+use insight_domain::endpoint::{
+    AgentHeartbeat, AgentRegistration, Employee, EndpointBinding, EndpointCommand, EndpointEvent,
+    EndpointPolicy, EndpointPolicyPatch, EndpointSummary, NewEndpointEvent, ScreenshotMetadata,
+    ScreenshotUpload,
+};
 use insight_domain::error::DomainError;
 use insight_domain::platform::Platform;
 use insight_domain::recording::{RecordingRun, RecordingSegment};
@@ -1581,5 +1591,1202 @@ impl From<StorageSettingsView> for ObjectStorageSettingsResponse {
             updated_at: view.updated_at,
             credential_key_configured: view.credential_key_configured,
         }
+    }
+}
+
+/// Employee representation synced from the BrainID directory.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeResponse {
+    /// Local employee identifier used for device binding.
+    pub id: Uuid,
+    /// BrainID user identifier.
+    pub brainid_user_id: String,
+    /// Unique employee number (BrainID username).
+    pub employee_number: String,
+    /// Display name.
+    pub name: String,
+    /// Optional department (BrainID organization display path).
+    pub department: Option<String>,
+    /// Optional email address.
+    pub email: Option<String>,
+    /// Optional phone number.
+    pub phone: Option<String>,
+    /// Optional BrainID account status.
+    pub status: Option<String>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<Employee> for EmployeeResponse {
+    fn from(employee: Employee) -> Self {
+        Self {
+            id: employee.id,
+            brainid_user_id: employee.brainid_user_id,
+            employee_number: employee.employee_number,
+            name: employee.name,
+            department: employee.department,
+            email: employee.email,
+            phone: employee.phone,
+            status: employee.status,
+            created_at: employee.created_at,
+            updated_at: employee.updated_at,
+        }
+    }
+}
+
+/// One page of employees.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeListResponse {
+    /// Employees on this page.
+    pub items: Vec<EmployeeResponse>,
+    /// Total matching employees.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<EndpointPage<Employee>> for EmployeeListResponse {
+    fn from(page: EndpointPage<Employee>) -> Self {
+        Self {
+            items: page.items.into_iter().map(EmployeeResponse::from).collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// Query parameters for listing employees.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeListQuery {
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+    /// Case-insensitive keyword search in the BrainID directory.
+    pub search: Option<String>,
+}
+
+/// Shared capture policy returned in responses.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointPolicyResponse {
+    /// Whether endpoint capture is enabled.
+    pub capture_enabled: bool,
+    /// Whether activity tracking is enabled.
+    pub activity_enabled: bool,
+    /// Activity sampling interval in seconds.
+    pub activity_interval_secs: u64,
+    /// Whether process tracking is enabled.
+    pub process_tracking_enabled: bool,
+    /// Whether communication tracking is enabled.
+    pub communication_tracking_enabled: bool,
+    /// Whether internet tracking is enabled.
+    pub internet_tracking_enabled: bool,
+    /// Whether domain access policy is enabled.
+    pub domain_policy_enabled: bool,
+    /// Normalized blocked domain rules.
+    pub blocked_domains: Vec<String>,
+    /// Normalized allowed domain rules; non-empty enables allowlist mode.
+    pub allowed_domains: Vec<String>,
+    /// Whether screen recording is enabled.
+    pub screen_recording_enabled: bool,
+    /// Recording frame interval in seconds.
+    pub recording_frame_interval_secs: u64,
+    /// Whether DLP is enabled.
+    pub dlp_enabled: bool,
+    /// Whether clipboard DLP is enabled.
+    pub clipboard_dlp_enabled: bool,
+    /// Whether sensitive clipboard content is blocked.
+    pub block_sensitive_clipboard: bool,
+    /// File extensions considered sensitive.
+    pub sensitive_extensions: Vec<String>,
+    /// Keywords considered sensitive.
+    pub sensitive_keywords: Vec<String>,
+    /// Watched directories; empty uses platform defaults.
+    pub watched_directories: Vec<String>,
+    /// Whether remote assistance is enabled.
+    pub remote_assistance_enabled: bool,
+}
+
+impl From<&EndpointPolicy> for EndpointPolicyResponse {
+    fn from(policy: &EndpointPolicy) -> Self {
+        Self {
+            capture_enabled: policy.capture_enabled,
+            activity_enabled: policy.activity_enabled,
+            activity_interval_secs: policy.activity_interval_secs,
+            process_tracking_enabled: policy.process_tracking_enabled,
+            communication_tracking_enabled: policy.communication_tracking_enabled,
+            internet_tracking_enabled: policy.internet_tracking_enabled,
+            domain_policy_enabled: policy.domain_policy_enabled,
+            blocked_domains: policy.blocked_domains.clone(),
+            allowed_domains: policy.allowed_domains.clone(),
+            screen_recording_enabled: policy.screen_recording_enabled,
+            recording_frame_interval_secs: policy.recording_frame_interval_secs,
+            dlp_enabled: policy.dlp_enabled,
+            clipboard_dlp_enabled: policy.clipboard_dlp_enabled,
+            block_sensitive_clipboard: policy.block_sensitive_clipboard,
+            sensitive_extensions: policy.sensitive_extensions.clone(),
+            sensitive_keywords: policy.sensitive_keywords.clone(),
+            watched_directories: policy.watched_directories.clone(),
+            remote_assistance_enabled: policy.remote_assistance_enabled,
+        }
+    }
+}
+
+/// Partial capture policy patch; omitted fields keep their current values.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UpdateEndpointPolicyRequest {
+    /// Whether endpoint capture is enabled.
+    pub capture_enabled: Option<bool>,
+    /// Whether activity tracking is enabled.
+    pub activity_enabled: Option<bool>,
+    /// Activity sampling interval in seconds.
+    pub activity_interval_secs: Option<u64>,
+    /// Whether process tracking is enabled.
+    pub process_tracking_enabled: Option<bool>,
+    /// Whether communication tracking is enabled.
+    pub communication_tracking_enabled: Option<bool>,
+    /// Whether internet tracking is enabled.
+    pub internet_tracking_enabled: Option<bool>,
+    /// Whether domain access policy is enabled.
+    pub domain_policy_enabled: Option<bool>,
+    /// Blocked domain rules; normalized and deduplicated by the server.
+    pub blocked_domains: Option<Vec<String>>,
+    /// Allowed domain rules; normalized and deduplicated by the server.
+    pub allowed_domains: Option<Vec<String>>,
+    /// Whether screen recording is enabled.
+    pub screen_recording_enabled: Option<bool>,
+    /// Recording frame interval in seconds.
+    pub recording_frame_interval_secs: Option<u64>,
+    /// Whether DLP is enabled.
+    pub dlp_enabled: Option<bool>,
+    /// Whether clipboard DLP is enabled.
+    pub clipboard_dlp_enabled: Option<bool>,
+    /// Whether sensitive clipboard content is blocked.
+    pub block_sensitive_clipboard: Option<bool>,
+    /// File extensions considered sensitive.
+    pub sensitive_extensions: Option<Vec<String>>,
+    /// Keywords considered sensitive.
+    pub sensitive_keywords: Option<Vec<String>>,
+    /// Watched directories; empty uses platform defaults.
+    pub watched_directories: Option<Vec<String>>,
+    /// Whether remote assistance is enabled.
+    pub remote_assistance_enabled: Option<bool>,
+}
+
+impl From<UpdateEndpointPolicyRequest> for EndpointPolicyPatch {
+    fn from(request: UpdateEndpointPolicyRequest) -> Self {
+        Self {
+            capture_enabled: request.capture_enabled,
+            activity_enabled: request.activity_enabled,
+            activity_interval_secs: request.activity_interval_secs,
+            process_tracking_enabled: request.process_tracking_enabled,
+            communication_tracking_enabled: request.communication_tracking_enabled,
+            internet_tracking_enabled: request.internet_tracking_enabled,
+            domain_policy_enabled: request.domain_policy_enabled,
+            blocked_domains: request.blocked_domains,
+            allowed_domains: request.allowed_domains,
+            screen_recording_enabled: request.screen_recording_enabled,
+            recording_frame_interval_secs: request.recording_frame_interval_secs,
+            dlp_enabled: request.dlp_enabled,
+            clipboard_dlp_enabled: request.clipboard_dlp_enabled,
+            block_sensitive_clipboard: request.block_sensitive_clipboard,
+            sensitive_extensions: request.sensitive_extensions,
+            sensitive_keywords: request.sensitive_keywords,
+            watched_directories: request.watched_directories,
+            remote_assistance_enabled: request.remote_assistance_enabled,
+        }
+    }
+}
+
+/// Compact employee summary embedded in a binding.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EmployeeBindingResponse {
+    /// Employee identifier.
+    pub id: Uuid,
+    /// BrainID user identifier.
+    pub brainid_user_id: String,
+    /// Unique employee number.
+    pub employee_number: String,
+    /// Display name.
+    pub name: String,
+    /// Optional department.
+    pub department: Option<String>,
+    /// Optional email address.
+    pub email: Option<String>,
+    /// Optional phone number.
+    pub phone: Option<String>,
+    /// Optional BrainID account status.
+    pub status: Option<String>,
+}
+
+/// Compact room summary embedded in a binding.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomBindingResponse {
+    /// Room identifier.
+    pub id: Uuid,
+    /// Platform identifier.
+    pub platform: String,
+    /// Platform room identifier.
+    pub platform_room_id: String,
+    /// Optional display name.
+    pub display_name: Option<String>,
+}
+
+/// Device binding representation.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingResponse {
+    /// Binding kind: `unbound`, `employee`, or `room`.
+    pub kind: String,
+    /// Bound employee summary, when bound to an employee.
+    pub employee: Option<EmployeeBindingResponse>,
+    /// Bound room summary, when bound to a room.
+    pub room: Option<RoomBindingResponse>,
+}
+
+impl From<EndpointBinding> for BindingResponse {
+    fn from(binding: EndpointBinding) -> Self {
+        Self {
+            kind: binding.kind.as_str().to_string(),
+            employee: binding.employee.map(|employee| EmployeeBindingResponse {
+                id: employee.id,
+                brainid_user_id: employee.brainid_user_id,
+                employee_number: employee.employee_number,
+                name: employee.name,
+                department: employee.department,
+                email: employee.email,
+                phone: employee.phone,
+                status: employee.status,
+            }),
+            room: binding.room.map(|room| RoomBindingResponse {
+                id: room.id,
+                platform: room.platform,
+                platform_room_id: room.platform_room_id,
+                display_name: room.display_name,
+            }),
+        }
+    }
+}
+
+/// Request body for updating a device binding.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BindingRequest {
+    /// Binding kind: `unbound`, `employee`, or `room`.
+    #[serde(default)]
+    pub kind: String,
+    /// Target employee identifier.
+    pub employee_id: Option<Uuid>,
+    /// Target room identifier.
+    pub room_id: Option<Uuid>,
+}
+
+impl BindingRequest {
+    /// Convert into application input.
+    pub fn into_input(self) -> BindingUpdateInput {
+        BindingUpdateInput {
+            kind: self.kind,
+            employee_id: self.employee_id,
+            room_id: self.room_id,
+        }
+    }
+}
+
+/// Endpoint device representation.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointDeviceResponse {
+    /// Device identifier.
+    pub id: Uuid,
+    /// Stable agent device UID.
+    pub device_uid: String,
+    /// Short device code.
+    pub device_code: String,
+    /// Optional unique device number.
+    pub device_number: Option<String>,
+    /// Optional display name.
+    pub name: Option<String>,
+    /// Hostname.
+    pub hostname: String,
+    /// Operating system name.
+    pub os: String,
+    /// Operating system version.
+    pub os_version: String,
+    /// CPU architecture.
+    pub arch: String,
+    /// Agent version.
+    pub agent_version: String,
+    /// Whether the device heartbeated within the offline threshold.
+    pub online: bool,
+    /// Whether the device is enabled.
+    pub enabled: bool,
+    /// Device status value.
+    pub status: String,
+    /// Local IP address.
+    pub local_ip: Option<String>,
+    /// Foreground application.
+    pub current_app: Option<String>,
+    /// Foreground window title.
+    pub current_window: Option<String>,
+    /// Foreground URL.
+    pub current_url: Option<String>,
+    /// Whether capture is enabled.
+    pub capture_enabled: bool,
+    /// Whether screen recording is active.
+    pub screen_recording: bool,
+    /// Pending spool item count.
+    pub spool_pending: u32,
+    /// Agent permission flags.
+    pub permissions: BTreeMap<String, String>,
+    /// Current capture policy.
+    pub policy: EndpointPolicyResponse,
+    /// Policy revision.
+    pub policy_revision: i64,
+    /// Current binding.
+    pub binding: BindingResponse,
+    /// Enrollment timestamp.
+    pub enrolled_at: DateTime<Utc>,
+    /// Last heartbeat timestamp.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<EndpointDeviceView> for EndpointDeviceResponse {
+    fn from(view: EndpointDeviceView) -> Self {
+        let device = view.device;
+        let binding = BindingResponse::from(device.binding());
+        let policy = EndpointPolicyResponse::from(&device.policy);
+        Self {
+            id: device.id,
+            device_uid: device.device_uid,
+            device_code: device.device_code,
+            device_number: device.device_number,
+            name: device.name,
+            hostname: device.hostname,
+            os: device.os,
+            os_version: device.os_version,
+            arch: device.arch,
+            agent_version: device.agent_version,
+            online: view.online,
+            enabled: device.enabled,
+            status: device.status.as_str().to_string(),
+            local_ip: device.local_ip,
+            current_app: device.current_app,
+            current_window: device.current_window,
+            current_url: device.current_url,
+            capture_enabled: device.capture_enabled,
+            screen_recording: device.screen_recording,
+            spool_pending: device.spool_pending,
+            permissions: device.permissions,
+            policy,
+            policy_revision: device.policy_revision,
+            binding,
+            enrolled_at: device.enrolled_at,
+            last_seen_at: device.last_seen_at,
+            created_at: device.created_at,
+            updated_at: device.updated_at,
+        }
+    }
+}
+
+/// One page of endpoint devices.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointDeviceListResponse {
+    /// Devices on this page.
+    pub items: Vec<EndpointDeviceResponse>,
+    /// Total matching devices.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<EndpointPage<EndpointDeviceView>> for EndpointDeviceListResponse {
+    fn from(page: EndpointPage<EndpointDeviceView>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(EndpointDeviceResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// Aggregate endpoint summary counts.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointSummaryResponse {
+    /// Total enrolled devices.
+    pub total: u64,
+    /// Devices seen within the offline threshold.
+    pub online: u64,
+    /// Devices not seen within the offline threshold.
+    pub offline: u64,
+    /// DLP alerts in the last 24 hours.
+    pub dlp_alerts_last_24h: u64,
+    /// Pending queued commands.
+    pub pending_commands: u64,
+}
+
+impl From<EndpointSummary> for EndpointSummaryResponse {
+    fn from(summary: EndpointSummary) -> Self {
+        Self {
+            total: summary.total,
+            online: summary.online,
+            offline: summary.offline,
+            dlp_alerts_last_24h: summary.dlp_alerts_last_24h,
+            pending_commands: summary.pending_commands,
+        }
+    }
+}
+
+/// Query parameters for listing endpoint devices.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointDeviceListQuery {
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+    /// Exact device status filter.
+    pub status: Option<String>,
+    /// Binding kind filter: `unbound`, `employee`, or `room`.
+    pub binding_kind: Option<String>,
+    /// Case-insensitive search over device, employee, and room fields.
+    pub search: Option<String>,
+}
+
+/// Partial device profile update; omitted fields keep their value, null or empty clears.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateEndpointDeviceRequest {
+    /// Optional display name patch.
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[schema(value_type = Option<String>)]
+    pub name: Option<Option<String>>,
+    /// Optional device number patch.
+    #[serde(default, deserialize_with = "deserialize_optional_nullable_string")]
+    #[schema(value_type = Option<String>)]
+    pub device_number: Option<Option<String>>,
+}
+
+fn deserialize_optional_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<String>::deserialize(deserializer)?))
+}
+
+/// One endpoint event.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointEventResponse {
+    /// Local event identifier.
+    pub id: Uuid,
+    /// Owning device identifier.
+    pub device_id: Uuid,
+    /// Agent-generated event id.
+    pub event_id: String,
+    /// Event kind value.
+    pub kind: String,
+    /// When the event occurred on the device.
+    pub occurred_at: DateTime<Utc>,
+    /// When the server received the event.
+    pub received_at: DateTime<Utc>,
+    /// Foreground application.
+    pub app_name: Option<String>,
+    /// Foreground window title.
+    pub window_title: Option<String>,
+    /// Foreground URL.
+    pub url: Option<String>,
+    /// Network domain.
+    pub domain: Option<String>,
+    /// Process id.
+    pub pid: Option<i64>,
+    /// Process name.
+    pub process_name: Option<String>,
+    /// File path.
+    pub file_path: Option<String>,
+    /// Severity value.
+    pub severity: Option<String>,
+    /// Short summary.
+    pub summary: String,
+    /// Structured details object.
+    #[schema(value_type = Object)]
+    pub details: serde_json::Value,
+}
+
+impl From<EndpointEvent> for EndpointEventResponse {
+    fn from(event: EndpointEvent) -> Self {
+        Self {
+            id: event.id,
+            device_id: event.device_id,
+            event_id: event.event_id,
+            kind: event.kind.as_str().to_string(),
+            occurred_at: event.occurred_at,
+            received_at: event.received_at,
+            app_name: event.app_name,
+            window_title: event.window_title,
+            url: event.url,
+            domain: event.domain,
+            pid: event.pid,
+            process_name: event.process_name,
+            file_path: event.file_path,
+            severity: event.severity.map(|value| value.as_str().to_string()),
+            summary: event.summary,
+            details: event.details,
+        }
+    }
+}
+
+/// One page of endpoint events.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointEventListResponse {
+    /// Events on this page, newest first.
+    pub items: Vec<EndpointEventResponse>,
+    /// Total matching events.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<EndpointPage<EndpointEvent>> for EndpointEventListResponse {
+    fn from(page: EndpointPage<EndpointEvent>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(EndpointEventResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// Query parameters for listing endpoint events.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointEventListQuery {
+    /// Event kind filter.
+    pub kind: Option<String>,
+    /// Inclusive lower occurrence bound (RFC 3339).
+    pub from: Option<DateTime<Utc>>,
+    /// Exclusive upper occurrence bound (RFC 3339).
+    pub to: Option<DateTime<Utc>>,
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 200.
+    pub size: Option<u32>,
+}
+
+/// Screenshot metadata without image bytes.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotResponse {
+    /// Screenshot identifier.
+    pub id: Uuid,
+    /// Owning device identifier.
+    pub device_id: Uuid,
+    /// Agent-generated frame id.
+    pub frame_id: String,
+    /// Screenshot kind value.
+    pub kind: String,
+    /// Recording identifier for recording frames.
+    pub recording_id: Option<String>,
+    /// Capture timestamp.
+    pub captured_at: DateTime<Utc>,
+    /// Monitor name.
+    pub monitor: String,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Stored MIME type.
+    pub mime_type: String,
+    /// Visual hash.
+    pub visual_hash: String,
+    /// Decoded byte size.
+    pub byte_size: u32,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<ScreenshotMetadata> for ScreenshotResponse {
+    fn from(screenshot: ScreenshotMetadata) -> Self {
+        Self {
+            id: screenshot.id,
+            device_id: screenshot.device_id,
+            frame_id: screenshot.frame_id,
+            kind: screenshot.kind.as_str().to_string(),
+            recording_id: screenshot.recording_id,
+            captured_at: screenshot.captured_at,
+            monitor: screenshot.monitor,
+            width: screenshot.width,
+            height: screenshot.height,
+            mime_type: screenshot.mime_type,
+            visual_hash: screenshot.visual_hash,
+            byte_size: screenshot.byte_size,
+            created_at: screenshot.received_at,
+        }
+    }
+}
+
+/// One page of screenshot metadata.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotListResponse {
+    /// Screenshots on this page, newest first.
+    pub items: Vec<ScreenshotResponse>,
+    /// Total matching screenshots.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<EndpointPage<ScreenshotMetadata>> for ScreenshotListResponse {
+    fn from(page: EndpointPage<ScreenshotMetadata>) -> Self {
+        Self {
+            items: page
+                .items
+                .into_iter()
+                .map(ScreenshotResponse::from)
+                .collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// Query parameters for listing screenshot metadata.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotListQuery {
+    /// Screenshot kind filter: `recording_frame`, or legacy `snapshot`.
+    pub kind: Option<String>,
+    /// Recording identifier filter.
+    pub recording_id: Option<String>,
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+}
+
+/// Request body for queueing a device command.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateEndpointCommandRequest {
+    /// Command type: `message`, `start_recording`, or `stop_recording`; `capture_snapshot` is rejected.
+    #[serde(default)]
+    pub command_type: String,
+    /// Optional command payload object.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub payload: Option<serde_json::Value>,
+}
+
+/// Persisted command representation.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandResponse {
+    /// Command identifier.
+    pub id: Uuid,
+    /// Owning device identifier.
+    pub device_id: Uuid,
+    /// Command type value.
+    pub command_type: String,
+    /// Validated payload object.
+    #[schema(value_type = Object)]
+    pub payload: serde_json::Value,
+    /// Lifecycle status value.
+    pub status: String,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Delivery timestamp.
+    pub delivered_at: Option<DateTime<Utc>>,
+    /// Completion timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Agent-provided result object.
+    #[schema(value_type = Option<Object>)]
+    pub result: Option<serde_json::Value>,
+}
+
+impl From<EndpointCommand> for CommandResponse {
+    fn from(command: EndpointCommand) -> Self {
+        Self {
+            id: command.id,
+            device_id: command.device_id,
+            command_type: command.command_type.as_str().to_string(),
+            payload: command.payload,
+            status: command.status.as_str().to_string(),
+            created_at: command.created_at,
+            delivered_at: command.delivered_at,
+            completed_at: command.completed_at,
+            result: command.result,
+        }
+    }
+}
+
+/// One page of device commands.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandListResponse {
+    /// Commands on this page, newest first.
+    pub items: Vec<CommandResponse>,
+    /// Total commands for the device.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+impl From<EndpointPage<EndpointCommand>> for CommandListResponse {
+    fn from(page: EndpointPage<EndpointCommand>) -> Self {
+        Self {
+            items: page.items.into_iter().map(CommandResponse::from).collect(),
+            total: page.total,
+            page: page.page,
+            size: page.size,
+        }
+    }
+}
+
+/// Query parameters for listing device commands.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandListQuery {
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+}
+
+/// Request body for agent device registration.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterAgentRequest {
+    /// Shared enrollment token.
+    #[serde(default)]
+    pub enrollment_token: String,
+    /// Stable agent device UID.
+    #[serde(default)]
+    pub device_uid: String,
+    /// Hostname.
+    #[serde(default)]
+    pub hostname: String,
+    /// Operating system name.
+    #[serde(default)]
+    pub os: String,
+    /// Operating system version.
+    #[serde(default)]
+    pub os_version: String,
+    /// CPU architecture.
+    #[serde(default)]
+    pub arch: String,
+    /// Agent version.
+    #[serde(default)]
+    pub agent_version: String,
+}
+
+impl RegisterAgentRequest {
+    /// Convert into domain registration input.
+    pub fn into_input(self) -> insight_application::endpoint::RegisterAgentInput {
+        insight_application::endpoint::RegisterAgentInput {
+            enrollment_token: self.enrollment_token,
+            registration: AgentRegistration {
+                device_uid: self.device_uid,
+                hostname: self.hostname,
+                os: self.os,
+                os_version: self.os_version,
+                arch: self.arch,
+                agent_version: self.agent_version,
+            },
+        }
+    }
+}
+
+/// Successful agent registration response with the one-time device token.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRegistrationResponse {
+    /// Device identifier.
+    pub device_id: Uuid,
+    /// Short device code.
+    pub device_code: String,
+    /// Optional device number.
+    pub device_number: Option<String>,
+    /// Plaintext device token returned once.
+    pub device_token: String,
+    /// Current binding.
+    pub binding: BindingResponse,
+    /// Full capture policy.
+    pub policy: EndpointPolicyResponse,
+    /// Policy revision.
+    pub policy_revision: i64,
+    /// Server time at registration.
+    pub server_time: DateTime<Utc>,
+}
+
+impl From<RegisteredAgent> for AgentRegistrationResponse {
+    fn from(registered: RegisteredAgent) -> Self {
+        let binding = BindingResponse::from(registered.device.binding());
+        let policy = EndpointPolicyResponse::from(&registered.device.policy);
+        Self {
+            device_id: registered.device.id,
+            device_code: registered.device.device_code,
+            device_number: registered.device.device_number,
+            device_token: registered.device_token,
+            binding,
+            policy,
+            policy_revision: registered.device.policy_revision,
+            server_time: registered.server_time,
+        }
+    }
+}
+
+/// Agent heartbeat request; all fields are optional.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentHeartbeatRequest {
+    /// Agent version.
+    pub agent_version: Option<String>,
+    /// Hostname.
+    pub hostname: Option<String>,
+    /// Operating system name.
+    pub os: Option<String>,
+    /// Operating system version.
+    pub os_version: Option<String>,
+    /// CPU architecture.
+    pub arch: Option<String>,
+    /// Status value: `active`, `idle`, `locked`, or `paused`.
+    pub status: Option<String>,
+    /// Local IP address.
+    pub local_ip: Option<String>,
+    /// Foreground application.
+    pub current_app: Option<String>,
+    /// Foreground window title.
+    pub current_window: Option<String>,
+    /// Foreground URL.
+    pub current_url: Option<String>,
+    /// Whether capture is enabled.
+    pub capture_enabled: Option<bool>,
+    /// Whether screen recording is active.
+    pub screen_recording: Option<bool>,
+    /// Pending spool item count.
+    pub spool_pending: Option<u32>,
+    /// Agent permission flags.
+    pub permissions: Option<BTreeMap<String, String>>,
+}
+
+impl From<AgentHeartbeatRequest> for AgentHeartbeat {
+    fn from(request: AgentHeartbeatRequest) -> Self {
+        Self {
+            agent_version: request.agent_version,
+            hostname: request.hostname,
+            os: request.os,
+            os_version: request.os_version,
+            arch: request.arch,
+            status: request.status,
+            local_ip: request.local_ip,
+            current_app: request.current_app,
+            current_window: request.current_window,
+            current_url: request.current_url,
+            capture_enabled: request.capture_enabled,
+            screen_recording: request.screen_recording,
+            spool_pending: request.spool_pending,
+            permissions: request.permissions,
+        }
+    }
+}
+
+/// Agent heartbeat response.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentHeartbeatResponse {
+    /// Whether the heartbeat was accepted.
+    pub ok: bool,
+    /// Server time.
+    pub server_time: DateTime<Utc>,
+}
+
+/// Compact device identity in an agent control response.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentControlDeviceResponse {
+    /// Device identifier.
+    pub id: Uuid,
+    /// Short device code.
+    pub device_code: String,
+    /// Optional device number.
+    pub device_number: Option<String>,
+    /// Optional display name.
+    pub name: Option<String>,
+}
+
+/// Command delivered by an agent control poll.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCommandResponse {
+    /// Command identifier.
+    pub id: Uuid,
+    /// Command type value (`message`, `start_recording`, or `stop_recording`; legacy `capture_snapshot` rows may still appear).
+    pub command_type: String,
+    /// Validated payload object.
+    #[schema(value_type = Object)]
+    pub payload: serde_json::Value,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Agent control poll response.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentControlResponse {
+    /// Current device identity.
+    pub device: AgentControlDeviceResponse,
+    /// Current binding.
+    pub binding: BindingResponse,
+    /// Full capture policy.
+    pub policy: EndpointPolicyResponse,
+    /// Policy revision.
+    pub policy_revision: i64,
+    /// Commands marked delivered by this poll.
+    pub commands: Vec<AgentCommandResponse>,
+}
+
+/// Agent command result submission.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentCommandResultRequest {
+    /// Terminal status: `succeeded` or `failed`.
+    #[serde(default)]
+    pub status: String,
+    /// Optional result object.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    pub result: Option<serde_json::Value>,
+}
+
+/// Simple success acknowledgement.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AgentOkResponse {
+    /// Whether the request succeeded.
+    pub ok: bool,
+}
+
+/// One raw event in an agent batch upload.
+#[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentEventRequest {
+    /// Agent-generated event id.
+    pub event_id: Option<String>,
+    /// Event kind.
+    pub kind: Option<String>,
+    /// RFC 3339 occurrence timestamp.
+    pub occurred_at: Option<String>,
+    /// Foreground application.
+    pub app_name: Option<String>,
+    /// Foreground window title.
+    pub window_title: Option<String>,
+    /// Foreground URL.
+    pub url: Option<String>,
+    /// Network domain.
+    pub domain: Option<String>,
+    /// Process id.
+    pub pid: Option<i64>,
+    /// Process name.
+    pub process_name: Option<String>,
+    /// File path.
+    pub file_path: Option<String>,
+    /// Severity value.
+    pub severity: Option<String>,
+    /// Short summary.
+    pub summary: Option<String>,
+    /// Structured details object.
+    #[schema(value_type = Option<Object>)]
+    pub details: Option<serde_json::Value>,
+}
+
+impl From<AgentEventRequest> for NewEndpointEvent {
+    fn from(event: AgentEventRequest) -> Self {
+        Self {
+            event_id: event.event_id.unwrap_or_default(),
+            kind: event.kind.unwrap_or_default(),
+            occurred_at: event.occurred_at.unwrap_or_default(),
+            app_name: event.app_name,
+            window_title: event.window_title,
+            url: event.url,
+            domain: event.domain,
+            pid: event.pid,
+            process_name: event.process_name,
+            file_path: event.file_path,
+            severity: event.severity,
+            summary: event.summary.unwrap_or_default(),
+            details: event.details.unwrap_or_else(|| serde_json::json!({})),
+        }
+    }
+}
+
+/// Agent event batch request.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentEventsRequest {
+    /// Events to ingest.
+    pub events: Vec<AgentEventRequest>,
+}
+
+/// Agent event batch ingestion counts.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentEventsResponse {
+    /// Newly inserted events.
+    pub accepted: u64,
+    /// Events skipped as duplicates.
+    pub duplicates: u64,
+}
+
+/// Raw screenshot upload request.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AgentScreenshotRequest {
+    /// Agent-generated frame id.
+    pub frame_id: Option<String>,
+    /// RFC 3339 capture timestamp.
+    pub captured_at: Option<String>,
+    /// Screenshot kind: must be `recording_frame` (`snapshot` uploads are rejected).
+    pub kind: Option<String>,
+    /// Recording identifier; required for `recording_frame` uploads.
+    pub recording_id: Option<String>,
+    /// Monitor name.
+    pub monitor: Option<String>,
+    /// Image width in pixels.
+    pub width: Option<i64>,
+    /// Image height in pixels.
+    pub height: Option<i64>,
+    /// MIME type: `image/jpeg` or `image/png`.
+    pub mime_type: Option<String>,
+    /// Optional visual hash.
+    pub visual_hash: Option<String>,
+    /// Base64-encoded image bytes.
+    pub data_base64: Option<String>,
+}
+
+impl From<AgentScreenshotRequest> for ScreenshotUpload {
+    fn from(request: AgentScreenshotRequest) -> Self {
+        Self {
+            frame_id: request.frame_id.unwrap_or_default(),
+            captured_at: request.captured_at.unwrap_or_default(),
+            kind: request.kind.unwrap_or_default(),
+            recording_id: request.recording_id,
+            monitor: request.monitor.unwrap_or_default(),
+            width: request.width.unwrap_or(0),
+            height: request.height.unwrap_or(0),
+            mime_type: request.mime_type.unwrap_or_default(),
+            visual_hash: request.visual_hash,
+            data_base64: request.data_base64.unwrap_or_default(),
+        }
+    }
+}
+
+/// Screenshot upload acknowledgement.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentScreenshotResponse {
+    /// Screenshot identifier.
+    pub id: Uuid,
+    /// Agent-generated frame id.
+    pub frame_id: String,
+    /// Capture timestamp.
+    pub captured_at: DateTime<Utc>,
+}
+
+impl From<ScreenshotUploadResult> for AgentScreenshotResponse {
+    fn from(result: ScreenshotUploadResult) -> Self {
+        Self {
+            id: result.metadata.id,
+            frame_id: result.metadata.frame_id,
+            captured_at: result.metadata.captured_at,
+        }
+    }
+}
+
+impl UpdateEndpointDeviceRequest {
+    /// Convert into application input.
+    pub fn into_input(self) -> insight_application::endpoint::UpdateDeviceProfileInput {
+        insight_application::endpoint::UpdateDeviceProfileInput {
+            name: self.name,
+            device_number: self.device_number,
+        }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_dto_tests {
+    use super::*;
+
+    #[test]
+    fn device_profile_patch_distinguishes_omitted_null_and_value() {
+        let omitted: UpdateEndpointDeviceRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(omitted.name, None);
+        assert_eq!(omitted.device_number, None);
+
+        let cleared: UpdateEndpointDeviceRequest =
+            serde_json::from_str(r#"{"name":null,"deviceNumber":null}"#).unwrap();
+        assert_eq!(cleared.name, Some(None));
+        assert_eq!(cleared.device_number, Some(None));
+
+        let set: UpdateEndpointDeviceRequest =
+            serde_json::from_str(r#"{"name":"Desk","deviceNumber":""}"#).unwrap();
+        assert_eq!(set.name, Some(Some("Desk".to_string())));
+        assert_eq!(set.device_number, Some(Some(String::new())));
+    }
+
+    #[test]
+    fn agent_event_request_maps_missing_fields_to_validation_defaults() {
+        let request: AgentEventsRequest =
+            serde_json::from_str(r#"{"events":[{"kind":"file"}]}"#).unwrap();
+        assert_eq!(request.events.len(), 1);
+        let event = NewEndpointEvent::from(request.events.into_iter().next().unwrap());
+        assert_eq!(event.event_id, "");
+        assert_eq!(event.kind, "file");
+        assert_eq!(event.occurred_at, "");
+        assert_eq!(event.summary, "");
+        assert_eq!(event.details, serde_json::json!({}));
     }
 }

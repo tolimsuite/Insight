@@ -7,6 +7,7 @@ pub mod alerts;
 pub mod analytics;
 pub mod coordination;
 pub mod danmaku;
+pub mod endpoint;
 pub mod events;
 pub mod live_stream;
 pub mod monitoring;

@@ -117,6 +117,8 @@ fn convert_nullable_schemas_to_30(value: &mut Value) {
                     object.insert("nullable".to_string(), Value::Bool(true));
                 }
             }
+            convert_nullable_ref_one_of(object);
+            object.remove("propertyNames");
             for child in object.values_mut() {
                 convert_nullable_schemas_to_30(child);
             }
@@ -127,6 +129,53 @@ fn convert_nullable_schemas_to_30(value: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+fn convert_nullable_ref_one_of(object: &mut serde_json::Map<String, Value>) {
+    let Some(Value::Array(items)) = object.get("oneOf") else {
+        return;
+    };
+    if items.len() != 2 {
+        return;
+    }
+    let mut reference = None;
+    let mut has_null = false;
+    for item in items {
+        let Some(item_object) = item.as_object() else {
+            return;
+        };
+        if item_object.get("type").and_then(Value::as_str) == Some("null") && item_object.len() == 1
+        {
+            has_null = true;
+        } else if item_object.get("$ref").is_some() {
+            reference = Some(item_object.clone());
+        } else {
+            return;
+        }
+    }
+    let (Some(mut reference), true) = (reference, has_null) else {
+        return;
+    };
+    let Some(reference_uri) = reference.remove("$ref") else {
+        return;
+    };
+    let description = reference.remove("description");
+    object.remove("oneOf");
+    object.insert("nullable".to_string(), Value::Bool(true));
+    object.insert(
+        "allOf".to_string(),
+        Value::Array(vec![Value::Object(
+            [("$ref".to_string(), reference_uri)].into_iter().collect(),
+        )]),
+    );
+    for (key, value) in reference {
+        object.entry(key).or_insert(value);
+    }
+    if let Some(description) = description {
+        object
+            .entry("description".to_string())
+            .or_insert(description);
     }
 }
 

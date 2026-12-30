@@ -10,6 +10,459 @@
     }
   ],
   "paths": {
+    "/apis/insight.tolim.cn/v1/agent/commands/{id}/result": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Report the result of a delivered command.",
+        "operationId": "agent_report_command_result",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Command identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentCommandResultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Command result recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentOkResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid command result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid device token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Command not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Command already completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/agent/control": {
+      "get": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Fetch device state, binding, policy, and newly delivered commands.",
+        "operationId": "agent_control",
+        "responses": {
+          "200": {
+            "description": "Current control state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentControlResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid device token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/agent/events": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Ingest a batch of endpoint events.",
+        "operationId": "agent_upload_events",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentEventsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Events ingested",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentEventsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event batch",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid device token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/agent/heartbeat": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Update a device's heartbeat and last-seen state.",
+        "operationId": "agent_heartbeat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentHeartbeatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Heartbeat accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentHeartbeatResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid heartbeat",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid device token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/agent/register": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Register a device or rotate its token using the configured enrollment token.",
+        "operationId": "register_agent_device",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterAgentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Device registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid registration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid enrollment token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Enrollment is disabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/apis/insight.tolim.cn/v1/agent/screenshots": {
+      "post": {
+        "tags": [
+          "agent"
+        ],
+        "summary": "Upload one screenshot frame.",
+        "operationId": "agent_upload_screenshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentScreenshotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Existing screenshot frame returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentScreenshotResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Screenshot stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentScreenshotResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid screenshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid device token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Screenshot too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "deviceToken": []
+          }
+        ]
+      }
+    },
     "/apis/insight.tolim.cn/v1/auth/callback/{audience}": {
       "get": {
         "tags": [
@@ -264,6 +717,1272 @@
           },
           "401": {
             "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/employees": {
+      "get": {
+        "tags": [
+          "employees"
+        ],
+        "summary": "List employees with one-based pagination and search.",
+        "operationId": "list_employees",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Case-insensitive keyword search in the BrainID directory.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of employees",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmployeeListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "BrainID directory unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "BrainID directory not configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "List endpoint devices with filters, search, and pagination.",
+        "operationId": "list_endpoint_devices",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Exact device status filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "bindingKind",
+            "in": "query",
+            "description": "Binding kind filter: `unbound`, `employee`, or `room`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Case-insensitive search over device, employee, and room fields.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of endpoint devices",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointDeviceListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/summary": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Return aggregate endpoint counts.",
+        "operationId": "get_endpoint_summary",
+        "responses": {
+          "200": {
+            "description": "Endpoint summary counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointSummaryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Read one endpoint device.",
+        "operationId": "get_endpoint_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An endpoint device",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointDeviceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "patch": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Patch a device's display name or device number.",
+        "operationId": "update_endpoint_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEndpointDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Endpoint device updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointDeviceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid device input",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Device number already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}/binding": {
+      "put": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Bind a device to an employee or room, or clear its binding.",
+        "operationId": "bind_endpoint_device",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Device binding updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointDeviceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid binding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Device, employee, or room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Employee or room already bound",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}/commands": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "List commands queued for a device.",
+        "operationId": "list_endpoint_commands",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of device commands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Queue a command for a device.",
+        "operationId": "create_endpoint_command",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEndpointCommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Command queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}/events": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "List endpoint events with kind, time, and pagination filters.",
+        "operationId": "list_endpoint_events",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Event kind filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive lower occurrence bound (RFC 3339).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive upper occurrence bound (RFC 3339).",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 200.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of endpoint events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointEventListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}/policy": {
+      "patch": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Merge a partial policy patch into a device policy.",
+        "operationId": "update_endpoint_policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEndpointPolicyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Endpoint policy updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndpointDeviceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid policy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}/screenshots": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "List screenshot metadata for a device.",
+        "operationId": "list_endpoint_screenshots",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Screenshot kind filter: `recording_frame`, or legacy `snapshot`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "recordingId",
+            "in": "query",
+            "description": "Recording identifier filter.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "One-based page number.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "Page size, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of screenshot metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreenshotListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Endpoint device not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/apis/insight.tolim.cn/v1/endpoint-devices/{id}/screenshots/{screenshotId}/content": {
+      "get": {
+        "tags": [
+          "endpoints"
+        ],
+        "summary": "Read one stored screenshot image.",
+        "operationId": "get_endpoint_screenshot_content",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Endpoint device identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "screenshotId",
+            "in": "path",
+            "description": "Screenshot identifier",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stored screenshot image bytes"
+          },
+          "400": {
+            "description": "Invalid request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Administrator access required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Screenshot not found",
             "content": {
               "application/json": {
                 "schema": {
@@ -3614,6 +5333,508 @@
   },
   "components": {
     "schemas": {
+      "AgentCommandResponse": {
+        "type": "object",
+        "description": "Command delivered by an agent control poll.",
+        "required": [
+          "id",
+          "commandType",
+          "payload",
+          "createdAt"
+        ],
+        "properties": {
+          "commandType": {
+            "type": "string",
+            "description": "Command type value (`message`, `start_recording`, or `stop_recording`; legacy `capture_snapshot` rows may still appear)."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Command identifier."
+          },
+          "payload": {
+            "type": "object",
+            "description": "Validated payload object."
+          }
+        }
+      },
+      "AgentCommandResultRequest": {
+        "type": "object",
+        "description": "Agent command result submission.",
+        "properties": {
+          "result": {
+            "type": "object",
+            "description": "Optional result object.",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "Terminal status: `succeeded` or `failed`."
+          }
+        }
+      },
+      "AgentControlDeviceResponse": {
+        "type": "object",
+        "description": "Compact device identity in an agent control response.",
+        "required": [
+          "id",
+          "deviceCode"
+        ],
+        "properties": {
+          "deviceCode": {
+            "type": "string",
+            "description": "Short device code."
+          },
+          "deviceNumber": {
+            "type": "string",
+            "description": "Optional device number.",
+            "nullable": true
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Device identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional display name.",
+            "nullable": true
+          }
+        }
+      },
+      "AgentControlResponse": {
+        "type": "object",
+        "description": "Agent control poll response.",
+        "required": [
+          "device",
+          "binding",
+          "policy",
+          "policyRevision",
+          "commands"
+        ],
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/BindingResponse",
+            "description": "Current binding."
+          },
+          "commands": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentCommandResponse"
+            },
+            "description": "Commands marked delivered by this poll."
+          },
+          "device": {
+            "$ref": "#/components/schemas/AgentControlDeviceResponse",
+            "description": "Current device identity."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/EndpointPolicyResponse",
+            "description": "Full capture policy."
+          },
+          "policyRevision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Policy revision."
+          }
+        }
+      },
+      "AgentEventRequest": {
+        "type": "object",
+        "description": "One raw event in an agent batch upload.",
+        "properties": {
+          "appName": {
+            "type": "string",
+            "description": "Foreground application.",
+            "default": null,
+            "nullable": true
+          },
+          "details": {
+            "type": "object",
+            "description": "Structured details object.",
+            "nullable": true
+          },
+          "domain": {
+            "type": "string",
+            "description": "Network domain.",
+            "default": null,
+            "nullable": true
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Agent-generated event id.",
+            "default": null,
+            "nullable": true
+          },
+          "filePath": {
+            "type": "string",
+            "description": "File path.",
+            "default": null,
+            "nullable": true
+          },
+          "kind": {
+            "type": "string",
+            "description": "Event kind.",
+            "default": null,
+            "nullable": true
+          },
+          "occurredAt": {
+            "type": "string",
+            "description": "RFC 3339 occurrence timestamp.",
+            "default": null,
+            "nullable": true
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Process id.",
+            "default": null,
+            "nullable": true
+          },
+          "processName": {
+            "type": "string",
+            "description": "Process name.",
+            "default": null,
+            "nullable": true
+          },
+          "severity": {
+            "type": "string",
+            "description": "Severity value.",
+            "default": null,
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "description": "Short summary.",
+            "default": null,
+            "nullable": true
+          },
+          "url": {
+            "type": "string",
+            "description": "Foreground URL.",
+            "default": null,
+            "nullable": true
+          },
+          "windowTitle": {
+            "type": "string",
+            "description": "Foreground window title.",
+            "default": null,
+            "nullable": true
+          }
+        }
+      },
+      "AgentEventsRequest": {
+        "type": "object",
+        "description": "Agent event batch request.",
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentEventRequest"
+            },
+            "description": "Events to ingest.",
+            "default": []
+          }
+        }
+      },
+      "AgentEventsResponse": {
+        "type": "object",
+        "description": "Agent event batch ingestion counts.",
+        "required": [
+          "accepted",
+          "duplicates"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Newly inserted events.",
+            "minimum": 0
+          },
+          "duplicates": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Events skipped as duplicates.",
+            "minimum": 0
+          }
+        }
+      },
+      "AgentHeartbeatRequest": {
+        "type": "object",
+        "description": "Agent heartbeat request; all fields are optional.",
+        "properties": {
+          "agentVersion": {
+            "type": "string",
+            "description": "Agent version.",
+            "default": null,
+            "nullable": true
+          },
+          "arch": {
+            "type": "string",
+            "description": "CPU architecture.",
+            "default": null,
+            "nullable": true
+          },
+          "captureEnabled": {
+            "type": "boolean",
+            "description": "Whether capture is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "currentApp": {
+            "type": "string",
+            "description": "Foreground application.",
+            "default": null,
+            "nullable": true
+          },
+          "currentUrl": {
+            "type": "string",
+            "description": "Foreground URL.",
+            "default": null,
+            "nullable": true
+          },
+          "currentWindow": {
+            "type": "string",
+            "description": "Foreground window title.",
+            "default": null,
+            "nullable": true
+          },
+          "hostname": {
+            "type": "string",
+            "description": "Hostname.",
+            "default": null,
+            "nullable": true
+          },
+          "localIp": {
+            "type": "string",
+            "description": "Local IP address.",
+            "default": null,
+            "nullable": true
+          },
+          "os": {
+            "type": "string",
+            "description": "Operating system name.",
+            "default": null,
+            "nullable": true
+          },
+          "osVersion": {
+            "type": "string",
+            "description": "Operating system version.",
+            "default": null,
+            "nullable": true
+          },
+          "permissions": {
+            "type": "object",
+            "description": "Agent permission flags.",
+            "default": null,
+            "additionalProperties": {
+              "type": "string"
+            },
+            "nullable": true
+          },
+          "screenRecording": {
+            "type": "boolean",
+            "description": "Whether screen recording is active.",
+            "default": null,
+            "nullable": true
+          },
+          "spoolPending": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Pending spool item count.",
+            "default": null,
+            "minimum": 0,
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "Status value: `active`, `idle`, `locked`, or `paused`.",
+            "default": null,
+            "nullable": true
+          }
+        }
+      },
+      "AgentHeartbeatResponse": {
+        "type": "object",
+        "description": "Agent heartbeat response.",
+        "required": [
+          "ok",
+          "serverTime"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the heartbeat was accepted."
+          },
+          "serverTime": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Server time."
+          }
+        }
+      },
+      "AgentOkResponse": {
+        "type": "object",
+        "description": "Simple success acknowledgement.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "description": "Whether the request succeeded."
+          }
+        }
+      },
+      "AgentRegistrationResponse": {
+        "type": "object",
+        "description": "Successful agent registration response with the one-time device token.",
+        "required": [
+          "deviceId",
+          "deviceCode",
+          "deviceToken",
+          "binding",
+          "policy",
+          "policyRevision",
+          "serverTime"
+        ],
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/BindingResponse",
+            "description": "Current binding."
+          },
+          "deviceCode": {
+            "type": "string",
+            "description": "Short device code."
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Device identifier."
+          },
+          "deviceNumber": {
+            "type": "string",
+            "description": "Optional device number.",
+            "nullable": true
+          },
+          "deviceToken": {
+            "type": "string",
+            "description": "Plaintext device token returned once."
+          },
+          "policy": {
+            "$ref": "#/components/schemas/EndpointPolicyResponse",
+            "description": "Full capture policy."
+          },
+          "policyRevision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Policy revision."
+          },
+          "serverTime": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Server time at registration."
+          }
+        }
+      },
+      "AgentScreenshotRequest": {
+        "type": "object",
+        "description": "Raw screenshot upload request.",
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "description": "RFC 3339 capture timestamp.",
+            "default": null,
+            "nullable": true
+          },
+          "dataBase64": {
+            "type": "string",
+            "description": "Base64-encoded image bytes.",
+            "default": null,
+            "nullable": true
+          },
+          "frameId": {
+            "type": "string",
+            "description": "Agent-generated frame id.",
+            "default": null,
+            "nullable": true
+          },
+          "height": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Image height in pixels.",
+            "default": null,
+            "nullable": true
+          },
+          "kind": {
+            "type": "string",
+            "description": "Screenshot kind: must be `recording_frame` (`snapshot` uploads are rejected).",
+            "default": null,
+            "nullable": true
+          },
+          "mimeType": {
+            "type": "string",
+            "description": "MIME type: `image/jpeg` or `image/png`.",
+            "default": null,
+            "nullable": true
+          },
+          "monitor": {
+            "type": "string",
+            "description": "Monitor name.",
+            "default": null,
+            "nullable": true
+          },
+          "recordingId": {
+            "type": "string",
+            "description": "Recording identifier; required for `recording_frame` uploads.",
+            "default": null,
+            "nullable": true
+          },
+          "visualHash": {
+            "type": "string",
+            "description": "Optional visual hash.",
+            "default": null,
+            "nullable": true
+          },
+          "width": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Image width in pixels.",
+            "default": null,
+            "nullable": true
+          }
+        }
+      },
+      "AgentScreenshotResponse": {
+        "type": "object",
+        "description": "Screenshot upload acknowledgement.",
+        "required": [
+          "id",
+          "frameId",
+          "capturedAt"
+        ],
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Capture timestamp."
+          },
+          "frameId": {
+            "type": "string",
+            "description": "Agent-generated frame id."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Screenshot identifier."
+          }
+        }
+      },
       "AnalysisBackfillFailureResponse": {
         "type": "object",
         "description": "One segment that failed during a backfill call.",
@@ -4144,6 +6365,169 @@
           }
         }
       },
+      "BindingRequest": {
+        "type": "object",
+        "description": "Request body for updating a device binding.",
+        "properties": {
+          "employeeId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Target employee identifier.",
+            "nullable": true
+          },
+          "kind": {
+            "type": "string",
+            "description": "Binding kind: `unbound`, `employee`, or `room`."
+          },
+          "roomId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Target room identifier.",
+            "nullable": true
+          }
+        }
+      },
+      "BindingResponse": {
+        "type": "object",
+        "description": "Device binding representation.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "employee": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EmployeeBindingResponse"
+              }
+            ],
+            "description": "Bound employee summary, when bound to an employee."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Binding kind: `unbound`, `employee`, or `room`."
+          },
+          "room": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/RoomBindingResponse"
+              }
+            ],
+            "description": "Bound room summary, when bound to a room."
+          }
+        }
+      },
+      "CommandListResponse": {
+        "type": "object",
+        "description": "One page of device commands.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommandResponse"
+            },
+            "description": "Commands on this page, newest first."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total commands for the device.",
+            "minimum": 0
+          }
+        }
+      },
+      "CommandResponse": {
+        "type": "object",
+        "description": "Persisted command representation.",
+        "required": [
+          "id",
+          "deviceId",
+          "commandType",
+          "payload",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "commandType": {
+            "type": "string",
+            "description": "Command type value."
+          },
+          "completedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Completion timestamp.",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "deliveredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Delivery timestamp.",
+            "nullable": true
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Owning device identifier."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Command identifier."
+          },
+          "payload": {
+            "type": "object",
+            "description": "Validated payload object."
+          },
+          "result": {
+            "type": "object",
+            "description": "Agent-provided result object.",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "Lifecycle status value."
+          }
+        }
+      },
+      "CreateEndpointCommandRequest": {
+        "type": "object",
+        "description": "Request body for queueing a device command.",
+        "properties": {
+          "commandType": {
+            "type": "string",
+            "description": "Command type: `message`, `start_recording`, or `stop_recording`; `capture_snapshot` is rejected."
+          },
+          "payload": {
+            "type": "object",
+            "description": "Optional command payload object.",
+            "nullable": true
+          }
+        }
+      },
       "CreateRoomRequest": {
         "type": "object",
         "description": "Request body for creating a monitored room.",
@@ -4384,6 +6768,639 @@
             "type": "integer",
             "format": "int32",
             "description": "Retry counter carried by dead-letter headers.",
+            "minimum": 0
+          }
+        }
+      },
+      "EmployeeBindingResponse": {
+        "type": "object",
+        "description": "Compact employee summary embedded in a binding.",
+        "required": [
+          "id",
+          "brainidUserId",
+          "employeeNumber",
+          "name"
+        ],
+        "properties": {
+          "brainidUserId": {
+            "type": "string",
+            "description": "BrainID user identifier."
+          },
+          "department": {
+            "type": "string",
+            "description": "Optional department.",
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "description": "Optional email address.",
+            "nullable": true
+          },
+          "employeeNumber": {
+            "type": "string",
+            "description": "Unique employee number."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Employee identifier."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Optional phone number.",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "Optional BrainID account status.",
+            "nullable": true
+          }
+        }
+      },
+      "EmployeeListResponse": {
+        "type": "object",
+        "description": "One page of employees.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EmployeeResponse"
+            },
+            "description": "Employees on this page."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total matching employees.",
+            "minimum": 0
+          }
+        }
+      },
+      "EmployeeResponse": {
+        "type": "object",
+        "description": "Employee representation synced from the BrainID directory.",
+        "required": [
+          "id",
+          "brainidUserId",
+          "employeeNumber",
+          "name",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "brainidUserId": {
+            "type": "string",
+            "description": "BrainID user identifier."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "department": {
+            "type": "string",
+            "description": "Optional department (BrainID organization display path).",
+            "nullable": true
+          },
+          "email": {
+            "type": "string",
+            "description": "Optional email address.",
+            "nullable": true
+          },
+          "employeeNumber": {
+            "type": "string",
+            "description": "Unique employee number (BrainID username)."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Local employee identifier used for device binding."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "phone": {
+            "type": "string",
+            "description": "Optional phone number.",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "description": "Optional BrainID account status.",
+            "nullable": true
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last update timestamp."
+          }
+        }
+      },
+      "EndpointDeviceListResponse": {
+        "type": "object",
+        "description": "One page of endpoint devices.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointDeviceResponse"
+            },
+            "description": "Devices on this page."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total matching devices.",
+            "minimum": 0
+          }
+        }
+      },
+      "EndpointDeviceResponse": {
+        "type": "object",
+        "description": "Endpoint device representation.",
+        "required": [
+          "id",
+          "deviceUid",
+          "deviceCode",
+          "hostname",
+          "os",
+          "osVersion",
+          "arch",
+          "agentVersion",
+          "online",
+          "enabled",
+          "status",
+          "captureEnabled",
+          "screenRecording",
+          "spoolPending",
+          "permissions",
+          "policy",
+          "policyRevision",
+          "binding",
+          "enrolledAt",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "agentVersion": {
+            "type": "string",
+            "description": "Agent version."
+          },
+          "arch": {
+            "type": "string",
+            "description": "CPU architecture."
+          },
+          "binding": {
+            "$ref": "#/components/schemas/BindingResponse",
+            "description": "Current binding."
+          },
+          "captureEnabled": {
+            "type": "boolean",
+            "description": "Whether capture is enabled."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "currentApp": {
+            "type": "string",
+            "description": "Foreground application.",
+            "nullable": true
+          },
+          "currentUrl": {
+            "type": "string",
+            "description": "Foreground URL.",
+            "nullable": true
+          },
+          "currentWindow": {
+            "type": "string",
+            "description": "Foreground window title.",
+            "nullable": true
+          },
+          "deviceCode": {
+            "type": "string",
+            "description": "Short device code."
+          },
+          "deviceNumber": {
+            "type": "string",
+            "description": "Optional unique device number.",
+            "nullable": true
+          },
+          "deviceUid": {
+            "type": "string",
+            "description": "Stable agent device UID."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the device is enabled."
+          },
+          "enrolledAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Enrollment timestamp."
+          },
+          "hostname": {
+            "type": "string",
+            "description": "Hostname."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Device identifier."
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last heartbeat timestamp.",
+            "nullable": true
+          },
+          "localIp": {
+            "type": "string",
+            "description": "Local IP address.",
+            "nullable": true
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional display name.",
+            "nullable": true
+          },
+          "online": {
+            "type": "boolean",
+            "description": "Whether the device heartbeated within the offline threshold."
+          },
+          "os": {
+            "type": "string",
+            "description": "Operating system name."
+          },
+          "osVersion": {
+            "type": "string",
+            "description": "Operating system version."
+          },
+          "permissions": {
+            "type": "object",
+            "description": "Agent permission flags.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "policy": {
+            "$ref": "#/components/schemas/EndpointPolicyResponse",
+            "description": "Current capture policy."
+          },
+          "policyRevision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Policy revision."
+          },
+          "screenRecording": {
+            "type": "boolean",
+            "description": "Whether screen recording is active."
+          },
+          "spoolPending": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Pending spool item count.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "Device status value."
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last update timestamp."
+          }
+        }
+      },
+      "EndpointEventListResponse": {
+        "type": "object",
+        "description": "One page of endpoint events.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EndpointEventResponse"
+            },
+            "description": "Events on this page, newest first."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total matching events.",
+            "minimum": 0
+          }
+        }
+      },
+      "EndpointEventResponse": {
+        "type": "object",
+        "description": "One endpoint event.",
+        "required": [
+          "id",
+          "deviceId",
+          "eventId",
+          "kind",
+          "occurredAt",
+          "receivedAt",
+          "summary",
+          "details"
+        ],
+        "properties": {
+          "appName": {
+            "type": "string",
+            "description": "Foreground application.",
+            "nullable": true
+          },
+          "details": {
+            "type": "object",
+            "description": "Structured details object."
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Owning device identifier."
+          },
+          "domain": {
+            "type": "string",
+            "description": "Network domain.",
+            "nullable": true
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Agent-generated event id."
+          },
+          "filePath": {
+            "type": "string",
+            "description": "File path.",
+            "nullable": true
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Local event identifier."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Event kind value."
+          },
+          "occurredAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the event occurred on the device."
+          },
+          "pid": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Process id.",
+            "nullable": true
+          },
+          "processName": {
+            "type": "string",
+            "description": "Process name.",
+            "nullable": true
+          },
+          "receivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server received the event."
+          },
+          "severity": {
+            "type": "string",
+            "description": "Severity value.",
+            "nullable": true
+          },
+          "summary": {
+            "type": "string",
+            "description": "Short summary."
+          },
+          "url": {
+            "type": "string",
+            "description": "Foreground URL.",
+            "nullable": true
+          },
+          "windowTitle": {
+            "type": "string",
+            "description": "Foreground window title.",
+            "nullable": true
+          }
+        }
+      },
+      "EndpointPolicyResponse": {
+        "type": "object",
+        "description": "Shared capture policy returned in responses.",
+        "required": [
+          "captureEnabled",
+          "activityEnabled",
+          "activityIntervalSecs",
+          "processTrackingEnabled",
+          "communicationTrackingEnabled",
+          "internetTrackingEnabled",
+          "domainPolicyEnabled",
+          "blockedDomains",
+          "allowedDomains",
+          "screenRecordingEnabled",
+          "recordingFrameIntervalSecs",
+          "dlpEnabled",
+          "clipboardDlpEnabled",
+          "blockSensitiveClipboard",
+          "sensitiveExtensions",
+          "sensitiveKeywords",
+          "watchedDirectories",
+          "remoteAssistanceEnabled"
+        ],
+        "properties": {
+          "activityEnabled": {
+            "type": "boolean",
+            "description": "Whether activity tracking is enabled."
+          },
+          "activityIntervalSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Activity sampling interval in seconds.",
+            "minimum": 0
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Normalized allowed domain rules; non-empty enables allowlist mode."
+          },
+          "blockSensitiveClipboard": {
+            "type": "boolean",
+            "description": "Whether sensitive clipboard content is blocked."
+          },
+          "blockedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Normalized blocked domain rules."
+          },
+          "captureEnabled": {
+            "type": "boolean",
+            "description": "Whether endpoint capture is enabled."
+          },
+          "clipboardDlpEnabled": {
+            "type": "boolean",
+            "description": "Whether clipboard DLP is enabled."
+          },
+          "communicationTrackingEnabled": {
+            "type": "boolean",
+            "description": "Whether communication tracking is enabled."
+          },
+          "dlpEnabled": {
+            "type": "boolean",
+            "description": "Whether DLP is enabled."
+          },
+          "domainPolicyEnabled": {
+            "type": "boolean",
+            "description": "Whether domain access policy is enabled."
+          },
+          "internetTrackingEnabled": {
+            "type": "boolean",
+            "description": "Whether internet tracking is enabled."
+          },
+          "processTrackingEnabled": {
+            "type": "boolean",
+            "description": "Whether process tracking is enabled."
+          },
+          "recordingFrameIntervalSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recording frame interval in seconds.",
+            "minimum": 0
+          },
+          "remoteAssistanceEnabled": {
+            "type": "boolean",
+            "description": "Whether remote assistance is enabled."
+          },
+          "screenRecordingEnabled": {
+            "type": "boolean",
+            "description": "Whether screen recording is enabled."
+          },
+          "sensitiveExtensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "File extensions considered sensitive."
+          },
+          "sensitiveKeywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keywords considered sensitive."
+          },
+          "watchedDirectories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Watched directories; empty uses platform defaults."
+          }
+        }
+      },
+      "EndpointSummaryResponse": {
+        "type": "object",
+        "description": "Aggregate endpoint summary counts.",
+        "required": [
+          "total",
+          "online",
+          "offline",
+          "dlpAlertsLast24h",
+          "pendingCommands"
+        ],
+        "properties": {
+          "dlpAlertsLast24h": {
+            "type": "integer",
+            "format": "int64",
+            "description": "DLP alerts in the last 24 hours.",
+            "minimum": 0
+          },
+          "offline": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Devices not seen within the offline threshold.",
+            "minimum": 0
+          },
+          "online": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Devices seen within the offline threshold.",
+            "minimum": 0
+          },
+          "pendingCommands": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Pending queued commands.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total enrolled devices.",
             "minimum": 0
           }
         }
@@ -5372,6 +8389,40 @@
           }
         }
       },
+      "RegisterAgentRequest": {
+        "type": "object",
+        "description": "Request body for agent device registration.",
+        "properties": {
+          "agentVersion": {
+            "type": "string",
+            "description": "Agent version."
+          },
+          "arch": {
+            "type": "string",
+            "description": "CPU architecture."
+          },
+          "deviceUid": {
+            "type": "string",
+            "description": "Stable agent device UID."
+          },
+          "enrollmentToken": {
+            "type": "string",
+            "description": "Shared enrollment token."
+          },
+          "hostname": {
+            "type": "string",
+            "description": "Hostname."
+          },
+          "os": {
+            "type": "string",
+            "description": "Operating system name."
+          },
+          "osVersion": {
+            "type": "string",
+            "description": "Operating system version."
+          }
+        }
+      },
       "ReplayDeadLettersRequest": {
         "type": "object",
         "description": "Request body for bounded dead-letter replay.",
@@ -5405,6 +8456,35 @@
             "format": "int32",
             "description": "Invalid dead letters left in place.",
             "minimum": 0
+          }
+        }
+      },
+      "RoomBindingResponse": {
+        "type": "object",
+        "description": "Compact room summary embedded in a binding.",
+        "required": [
+          "id",
+          "platform",
+          "platformRoomId"
+        ],
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "description": "Optional display name.",
+            "nullable": true
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Room identifier."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform identifier."
+          },
+          "platformRoomId": {
+            "type": "string",
+            "description": "Platform room identifier."
           }
         }
       },
@@ -5547,6 +8627,126 @@
           }
         }
       },
+      "ScreenshotListResponse": {
+        "type": "object",
+        "description": "One page of screenshot metadata.",
+        "required": [
+          "items",
+          "total",
+          "page",
+          "size"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScreenshotResponse"
+            },
+            "description": "Screenshots on this page, newest first."
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One-based page number.",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Requested page size.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total matching screenshots.",
+            "minimum": 0
+          }
+        }
+      },
+      "ScreenshotResponse": {
+        "type": "object",
+        "description": "Screenshot metadata without image bytes.",
+        "required": [
+          "id",
+          "deviceId",
+          "frameId",
+          "kind",
+          "capturedAt",
+          "monitor",
+          "width",
+          "height",
+          "mimeType",
+          "visualHash",
+          "byteSize",
+          "createdAt"
+        ],
+        "properties": {
+          "byteSize": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Decoded byte size.",
+            "minimum": 0
+          },
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Capture timestamp."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Creation timestamp."
+          },
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Owning device identifier."
+          },
+          "frameId": {
+            "type": "string",
+            "description": "Agent-generated frame id."
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Image height in pixels.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Screenshot identifier."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Screenshot kind value."
+          },
+          "mimeType": {
+            "type": "string",
+            "description": "Stored MIME type."
+          },
+          "monitor": {
+            "type": "string",
+            "description": "Monitor name."
+          },
+          "recordingId": {
+            "type": "string",
+            "description": "Recording identifier for recording frames.",
+            "nullable": true
+          },
+          "visualHash": {
+            "type": "string",
+            "description": "Visual hash."
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Image width in pixels.",
+            "minimum": 0
+          }
+        }
+      },
       "SnapshotListResponse": {
         "type": "object",
         "description": "One page of room snapshots.",
@@ -5581,6 +8781,155 @@
             "format": "int64",
             "description": "Total number of snapshots for the room.",
             "minimum": 0
+          }
+        }
+      },
+      "UpdateEndpointDeviceRequest": {
+        "type": "object",
+        "description": "Partial device profile update; omitted fields keep their value, null or empty clears.",
+        "properties": {
+          "deviceNumber": {
+            "type": "string",
+            "description": "Optional device number patch.",
+            "nullable": true
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional display name patch.",
+            "nullable": true
+          }
+        }
+      },
+      "UpdateEndpointPolicyRequest": {
+        "type": "object",
+        "description": "Partial capture policy patch; omitted fields keep their current values.",
+        "properties": {
+          "activityEnabled": {
+            "type": "boolean",
+            "description": "Whether activity tracking is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "activityIntervalSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Activity sampling interval in seconds.",
+            "default": null,
+            "minimum": 0,
+            "nullable": true
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Allowed domain rules; normalized and deduplicated by the server.",
+            "default": null,
+            "nullable": true
+          },
+          "blockSensitiveClipboard": {
+            "type": "boolean",
+            "description": "Whether sensitive clipboard content is blocked.",
+            "default": null,
+            "nullable": true
+          },
+          "blockedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Blocked domain rules; normalized and deduplicated by the server.",
+            "default": null,
+            "nullable": true
+          },
+          "captureEnabled": {
+            "type": "boolean",
+            "description": "Whether endpoint capture is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "clipboardDlpEnabled": {
+            "type": "boolean",
+            "description": "Whether clipboard DLP is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "communicationTrackingEnabled": {
+            "type": "boolean",
+            "description": "Whether communication tracking is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "dlpEnabled": {
+            "type": "boolean",
+            "description": "Whether DLP is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "domainPolicyEnabled": {
+            "type": "boolean",
+            "description": "Whether domain access policy is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "internetTrackingEnabled": {
+            "type": "boolean",
+            "description": "Whether internet tracking is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "processTrackingEnabled": {
+            "type": "boolean",
+            "description": "Whether process tracking is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "recordingFrameIntervalSecs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Recording frame interval in seconds.",
+            "default": null,
+            "minimum": 0,
+            "nullable": true
+          },
+          "remoteAssistanceEnabled": {
+            "type": "boolean",
+            "description": "Whether remote assistance is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "screenRecordingEnabled": {
+            "type": "boolean",
+            "description": "Whether screen recording is enabled.",
+            "default": null,
+            "nullable": true
+          },
+          "sensitiveExtensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "File extensions considered sensitive.",
+            "default": null,
+            "nullable": true
+          },
+          "sensitiveKeywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keywords considered sensitive.",
+            "default": null,
+            "nullable": true
+          },
+          "watchedDirectories": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Watched directories; empty uses platform defaults.",
+            "default": null,
+            "nullable": true
           }
         }
       },
@@ -5705,6 +9054,10 @@
       }
     },
     "securitySchemes": {
+      "deviceToken": {
+        "type": "http",
+        "scheme": "bearer"
+      },
       "sessionCookie": {
         "type": "apiKey",
         "in": "cookie",

@@ -6,6 +6,7 @@
 pub mod alert;
 pub mod analytics;
 pub mod danmaku;
+pub mod endpoint;
 pub mod error;
 pub mod event;
 pub mod platform;

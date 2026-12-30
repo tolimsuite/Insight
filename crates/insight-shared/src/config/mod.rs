@@ -18,6 +18,8 @@ pub struct Settings {
     pub database: DatabaseSettings,
     /// BrainID OIDC settings.
     pub oidc: OidcSettings,
+    /// BrainID Open API employee directory settings.
+    pub brainid: BrainIdSettings,
     /// Server-side session settings.
     pub session: SessionSettings,
     /// Live monitoring scheduler settings.
@@ -40,6 +42,8 @@ pub struct Settings {
     pub messaging: MessagingSettings,
     /// Worker delivery, retry, and inbox lease timings.
     pub worker: WorkerSettings,
+    /// Endpoint agent ingestion and device management settings.
+    pub endpoint: EndpointSettings,
 }
 
 /// HTTP server settings.
@@ -132,6 +136,185 @@ impl fmt::Debug for OidcSettings {
             .field("scopes", &self.scopes)
             .finish()
     }
+}
+
+/// BrainID Open API employee directory settings.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct BrainIdSettings {
+    /// Open API origin (`scheme://host[:port]`); empty derives it from the OIDC issuer origin.
+    pub openapi_base_url: String,
+    /// Open API client identifier; empty falls back to `oidc.client_id`.
+    pub client_id: String,
+    /// Open API client secret; empty falls back to `oidc.client_secret`.
+    pub client_secret: String,
+    /// Per-request HTTP timeout in seconds.
+    pub timeout_secs: u64,
+    /// Whether administrator accounts are included in directory listings.
+    pub include_administrators: bool,
+}
+
+impl Default for BrainIdSettings {
+    fn default() -> Self {
+        Self {
+            openapi_base_url: String::new(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            timeout_secs: 10,
+            include_administrators: true,
+        }
+    }
+}
+
+impl fmt::Debug for BrainIdSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BrainIdSettings")
+            .field("openapi_base_url", &self.openapi_base_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("include_administrators", &self.include_administrators)
+            .finish()
+    }
+}
+
+/// Effective BrainID directory settings after applying OIDC fallbacks.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedBrainIdSettings {
+    /// Normalized `scheme://host[:port]` Open API origin, or empty when unavailable.
+    pub openapi_base_url: String,
+    /// Effective Open API client identifier.
+    pub client_id: String,
+    /// Effective Open API client secret.
+    pub client_secret: String,
+    /// Per-request HTTP timeout in seconds.
+    pub timeout_secs: u64,
+    /// Whether administrator accounts are included in directory listings.
+    pub include_administrators: bool,
+}
+
+impl fmt::Debug for ResolvedBrainIdSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedBrainIdSettings")
+            .field("openapi_base_url", &self.openapi_base_url)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("timeout_secs", &self.timeout_secs)
+            .field("include_administrators", &self.include_administrators)
+            .finish()
+    }
+}
+
+impl ResolvedBrainIdSettings {
+    /// Whether the directory origin and credentials are all present.
+    pub fn is_configured(&self) -> bool {
+        !self.openapi_base_url.is_empty()
+            && !self.client_id.is_empty()
+            && !self.client_secret.is_empty()
+    }
+}
+
+impl BrainIdSettings {
+    /// Resolve effective directory settings from explicit values and OIDC fallbacks.
+    pub fn resolve(&self, oidc: &OidcSettings) -> ResolvedBrainIdSettings {
+        let configured_origin = self.openapi_base_url.trim();
+        let openapi_base_url = if configured_origin.is_empty() {
+            http_origin_from_url(&oidc.issuer_url).unwrap_or_default()
+        } else {
+            normalize_http_origin(configured_origin).unwrap_or_default()
+        };
+        let client_id = effective_value(&self.client_id, &oidc.client_id);
+        let client_secret = effective_value(&self.client_secret, &oidc.client_secret);
+        ResolvedBrainIdSettings {
+            openapi_base_url,
+            client_id,
+            client_secret,
+            timeout_secs: self.timeout_secs,
+            include_administrators: self.include_administrators,
+        }
+    }
+}
+
+fn effective_value(value: &str, fallback: &str) -> String {
+    let value = value.trim();
+    if value.is_empty() {
+        fallback.trim().to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+/// Normalize an explicit HTTP(S) origin with an optional trailing slash.
+pub fn normalize_http_origin(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.is_empty()
+        || authority.contains(['/', '?', '#', '@'])
+        || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    validate_origin_authority(authority)?;
+    Some(format!("{scheme}://{authority}"))
+}
+
+/// Extract the HTTP(S) origin (`scheme://host[:port]`) from an absolute URL.
+pub fn http_origin_from_url(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    validate_origin_authority(authority)?;
+    Some(format!("{scheme}://{authority}"))
+}
+
+fn validate_origin_authority(authority: &str) -> Option<()> {
+    if authority
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return None;
+    }
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let host = &rest[..end];
+        if host.is_empty() {
+            return None;
+        }
+        let tail = &rest[end + 1..];
+        if tail.is_empty() {
+            (host, None)
+        } else {
+            (host, Some(tail.strip_prefix(':')?))
+        }
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        (host, Some(port))
+    } else {
+        (authority, None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    if let Some(port) = port
+        && (port.is_empty() || port.parse::<u16>().ok().filter(|port| *port != 0).is_none())
+    {
+        return None;
+    }
+    Some(())
 }
 
 /// Server-side session settings.
@@ -476,6 +659,39 @@ impl Default for WorkerSettings {
     }
 }
 
+/// Endpoint agent enrollment, screenshot, and online-state settings.
+#[derive(Clone, Deserialize)]
+#[serde(default)]
+pub struct EndpointSettings {
+    /// Shared enrollment token required by `POST /agent/register`; empty disables registration.
+    pub enrollment_token: String,
+    /// Maximum decoded screenshot size in bytes.
+    pub max_screenshot_bytes: usize,
+    /// Seconds since the last heartbeat before a device is considered offline.
+    pub offline_after_secs: u64,
+}
+
+impl Default for EndpointSettings {
+    fn default() -> Self {
+        Self {
+            enrollment_token: String::new(),
+            max_screenshot_bytes: 2_097_152,
+            offline_after_secs: 60,
+        }
+    }
+}
+
+impl fmt::Debug for EndpointSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("EndpointSettings")
+            .field("enrollment_token", &"<redacted>")
+            .field("max_screenshot_bytes", &self.max_screenshot_bytes)
+            .field("offline_after_secs", &self.offline_after_secs)
+            .finish()
+    }
+}
+
 /// Identity and local artifact information for one pinned ONNX model.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -560,8 +776,6 @@ impl Default for AnalyticsSettings {
 #[derive(Clone, Deserialize)]
 #[serde(default)]
 pub struct RealtimeSettings {
-    /// Whether live streams are sampled to detect host presence.
-    pub enabled: bool,
     /// Seconds between sampled frames per live room.
     pub sample_interval_secs: u32,
     /// Consecutive host-matched samples required to report host present.
@@ -581,7 +795,6 @@ pub struct RealtimeSettings {
 impl Default for RealtimeSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
             sample_interval_secs: 5,
             present_confirmations: 2,
             absent_confirmations: 2,
@@ -597,7 +810,6 @@ impl fmt::Debug for RealtimeSettings {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("RealtimeSettings")
-            .field("enabled", &self.enabled)
             .field("sample_interval_secs", &self.sample_interval_secs)
             .field("present_confirmations", &self.present_confirmations)
             .field("absent_confirmations", &self.absent_confirmations)
@@ -659,6 +871,7 @@ impl Settings {
             ));
         }
         validate_oidc_settings(&self.oidc)?;
+        validate_brainid_settings(&self.brainid)?;
         self.credentials.cipher().map_err(|_| {
             SettingsError::Invalid(
                 "credentials.master_key must be 64 hexadecimal characters".to_string(),
@@ -740,16 +953,28 @@ impl Settings {
         validate_redis_settings(&self.redis)?;
         validate_messaging_settings(&self.messaging)?;
         validate_worker_settings(&self.worker)?;
+        validate_endpoint_settings(&self.endpoint)?;
         Ok(())
     }
 }
 
-fn validate_realtime_settings(settings: &RealtimeSettings) -> Result<(), SettingsError> {
-    if !settings.enabled {
-        return Ok(());
+fn validate_endpoint_settings(settings: &EndpointSettings) -> Result<(), SettingsError> {
+    if !(65_536..=16_777_216).contains(&settings.max_screenshot_bytes) {
+        return Err(SettingsError::Invalid(
+            "endpoint.max_screenshot_bytes must be between 65536 and 16777216".to_string(),
+        ));
     }
-    // Realtime host presence uses the bundled OpenCV YuNet model and needs no user-supplied
-    // model artifacts, hashes, or analytics enablement.
+    if !(10..=3_600).contains(&settings.offline_after_secs) {
+        return Err(SettingsError::Invalid(
+            "endpoint.offline_after_secs must be between 10 and 3600".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_realtime_settings(settings: &RealtimeSettings) -> Result<(), SettingsError> {
+    // Realtime face-box detection is mandatory and uses the bundled OpenCV YuNet model.
+    // It needs no user-supplied model artifacts, hashes, or analytics enablement.
     if !(1..=3_600).contains(&settings.sample_interval_secs) {
         return Err(SettingsError::Invalid(
             "realtime.sample_interval_secs must be between 1 and 3600".to_string(),
@@ -962,6 +1187,22 @@ fn validate_model_settings(prefix: &str, model: &ModelSettings) -> Result<(), Se
     Ok(())
 }
 
+fn validate_brainid_settings(settings: &BrainIdSettings) -> Result<(), SettingsError> {
+    let origin = settings.openapi_base_url.trim();
+    if !origin.is_empty() && normalize_http_origin(origin).is_none() {
+        return Err(SettingsError::Invalid(
+            "brainid.openapi_base_url must be an http:// or https:// origin without a path, query, or fragment"
+                .to_string(),
+        ));
+    }
+    if !(1..=60).contains(&settings.timeout_secs) {
+        return Err(SettingsError::Invalid(
+            "brainid.timeout_secs must be between 1 and 60".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_oidc_settings(settings: &OidcSettings) -> Result<(), SettingsError> {
     for (field, value) in [
         ("issuer_url", settings.issuer_url.as_str()),
@@ -997,12 +1238,77 @@ mod tests {
         assert_eq!(settings.http.bind.to_string(), "127.0.0.1:8080");
         assert_eq!(settings.recording.retention_days, 0);
         assert_eq!(settings.recording.retention_scan_interval_secs, 3_600);
-        assert!(!settings.realtime.enabled);
         assert!(settings.oidc.scopes.is_empty());
         assert!(settings.session.cookie_domain.is_empty());
         assert_eq!(settings.realtime.sample_interval_secs, 5);
         assert_eq!(settings.realtime.present_confirmations, 2);
         assert_eq!(settings.realtime.absent_confirmations, 2);
+        assert!(settings.endpoint.enrollment_token.is_empty());
+        assert_eq!(settings.endpoint.max_screenshot_bytes, 2_097_152);
+        assert_eq!(settings.endpoint.offline_after_secs, 60);
+        assert!(settings.brainid.openapi_base_url.is_empty());
+        assert!(settings.brainid.client_id.is_empty());
+        assert!(settings.brainid.client_secret.is_empty());
+        assert_eq!(settings.brainid.timeout_secs, 10);
+        assert!(settings.brainid.include_administrators);
+    }
+
+    #[test]
+    fn brainid_validation_and_resolution_cover_fallbacks() {
+        let mut brainid = BrainIdSettings::default();
+        assert!(validate_brainid_settings(&brainid).is_ok());
+        brainid.openapi_base_url = "http://openapi.localhost:8080/".to_string();
+        assert!(validate_brainid_settings(&brainid).is_ok());
+        for invalid in [
+            "openapi.localhost:8080",
+            "ftp://openapi.localhost:8080",
+            "http://openapi.localhost:8080/path",
+            "http://openapi.localhost:8080?x=1",
+            "http://user@openapi.localhost:8080",
+            "http://openapi.localhost:0",
+        ] {
+            brainid.openapi_base_url = invalid.to_string();
+            assert!(validate_brainid_settings(&brainid).is_err(), "{invalid}");
+        }
+        brainid.openapi_base_url = "http://openapi.localhost:8080".to_string();
+        brainid.timeout_secs = 0;
+        assert!(validate_brainid_settings(&brainid).is_err());
+        brainid.timeout_secs = 61;
+        assert!(validate_brainid_settings(&brainid).is_err());
+        brainid.timeout_secs = 10;
+
+        let oidc = OidcSettings {
+            issuer_url: "http://brainid.localhost:8080/connect/insight".to_string(),
+            client_id: "oidc-client".to_string(),
+            client_secret: "oidc-secret".to_string(),
+            ..OidcSettings::default()
+        };
+        let resolved = BrainIdSettings::default().resolve(&oidc);
+        assert_eq!(resolved.openapi_base_url, "http://brainid.localhost:8080");
+        assert_eq!(resolved.client_id, "oidc-client");
+        assert_eq!(resolved.client_secret, "oidc-secret");
+        assert!(resolved.is_configured());
+        assert!(!format!("{resolved:?}").contains("oidc-secret"));
+
+        let explicit = BrainIdSettings {
+            openapi_base_url: "https://openapi.example.test/".to_string(),
+            client_id: "directory-client".to_string(),
+            client_secret: "directory-secret".to_string(),
+            timeout_secs: 15,
+            include_administrators: false,
+        };
+        let resolved = explicit.resolve(&oidc);
+        assert_eq!(resolved.openapi_base_url, "https://openapi.example.test");
+        assert_eq!(resolved.client_id, "directory-client");
+        assert_eq!(resolved.client_secret, "directory-secret");
+        assert_eq!(resolved.timeout_secs, 15);
+        assert!(!resolved.include_administrators);
+
+        let missing = BrainIdSettings::default().resolve(&OidcSettings::default());
+        assert!(!missing.is_configured());
+        assert!(missing.openapi_base_url.is_empty());
+        assert!(normalize_http_origin("https://example.test/").is_some());
+        assert!(normalize_http_origin("https://example.test/a").is_none());
     }
 
     #[test]
@@ -1027,6 +1333,8 @@ mod tests {
         settings.storage.secret_access_key = "storage-secret".to_string();
         settings.redis.url = "redis://:redis-secret@localhost/0".to_string();
         settings.messaging.url = "amqp://user:rabbit-secret@localhost/%2f".to_string();
+        settings.endpoint.enrollment_token = "endpoint-enrollment-secret".to_string();
+        settings.brainid.client_secret = "brainid-client-secret".to_string();
 
         let debug = format!("{settings:?}");
 
@@ -1038,15 +1346,34 @@ mod tests {
         assert!(!debug.contains("storage-secret"));
         assert!(!debug.contains("redis-secret"));
         assert!(!debug.contains("rabbit-secret"));
+        assert!(!debug.contains("endpoint-enrollment-secret"));
+        assert!(!debug.contains("brainid-client-secret"));
+    }
+
+    #[test]
+    fn endpoint_validation_accepts_empty_token_and_bounded_limits() {
+        let mut settings = EndpointSettings::default();
+        assert!(validate_endpoint_settings(&settings).is_ok());
+        settings.max_screenshot_bytes = 65_535;
+        assert!(validate_endpoint_settings(&settings).is_err());
+        settings.max_screenshot_bytes = 16_777_217;
+        assert!(validate_endpoint_settings(&settings).is_err());
+        settings.max_screenshot_bytes = 2_097_152;
+        settings.offline_after_secs = 9;
+        assert!(validate_endpoint_settings(&settings).is_err());
+        settings.offline_after_secs = 3_601;
+        assert!(validate_endpoint_settings(&settings).is_err());
+        settings.offline_after_secs = 10;
+        settings.enrollment_token = "configure-token".to_string();
+        assert!(validate_endpoint_settings(&settings).is_ok());
+        assert!(!format!("{settings:?}").contains("configure-token"));
     }
 
     #[test]
     fn realtime_validation_needs_no_model_config_and_limits_confirmation_settings() {
         let mut settings = RealtimeSettings::default();
-        assert!(validate_realtime_settings(&settings).is_ok());
-        settings.enabled = true;
-        // Realtime presence uses bundled OpenCV YuNet detection and must not require any
-        // analytics model config, hash, or analytics.enabled.
+        // Realtime face-box detection is mandatory and uses bundled OpenCV YuNet detection;
+        // it must not require any analytics model config, hash, or analytics.enabled.
         let analytics = AnalyticsSettings::default();
         assert!(!analytics.enabled);
         assert!(analytics.face_model.path.as_os_str().is_empty());

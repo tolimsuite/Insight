@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use insight_application::alerts::HostLiveError;
 use insight_application::analytics::{AnalyticsError, VideoAnalysisError};
+use insight_application::endpoint::EndpointServiceError;
 use insight_application::live_stream::LiveStreamError;
 use insight_application::operations::EventOperationsError;
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
@@ -137,8 +138,168 @@ impl ApiError {
     fn is_expected_disabled(&self) -> bool {
         matches!(
             self.code,
-            "ANALYTICS_DISABLED" | "HOST_LIVE_DISABLED" | "SETTINGS_ENCRYPTION_KEY_NOT_CONFIGURED"
+            "ANALYTICS_DISABLED"
+                | "HOST_LIVE_DISABLED"
+                | "SETTINGS_ENCRYPTION_KEY_NOT_CONFIGURED"
+                | "ENDPOINT_ENROLLMENT_DISABLED"
         )
+    }
+}
+
+impl From<EndpointServiceError> for ApiError {
+    fn from(error: EndpointServiceError) -> Self {
+        match error {
+            EndpointServiceError::EnrollmentDisabled => Self::client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ENDPOINT_ENROLLMENT_DISABLED",
+                "Endpoint enrollment is disabled",
+                Some(
+                    "Configure endpoint.enrollment_token to enable agent registration.".to_string(),
+                ),
+            ),
+            EndpointServiceError::InvalidEnrollmentToken => Self::client(
+                StatusCode::UNAUTHORIZED,
+                "INVALID_ENROLLMENT_TOKEN",
+                "Invalid enrollment token",
+                Some("The enrollment token does not match the server configuration.".to_string()),
+            ),
+            EndpointServiceError::InvalidDeviceToken => Self::client(
+                StatusCode::UNAUTHORIZED,
+                "INVALID_DEVICE_TOKEN",
+                "Invalid device token",
+                Some("The device bearer token is missing or invalid.".to_string()),
+            ),
+            EndpointServiceError::InvalidRegistration(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_AGENT_REGISTRATION",
+                "Invalid agent registration",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidHeartbeat(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_HEARTBEAT",
+                "Invalid heartbeat",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidBinding(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_BINDING",
+                "Invalid binding",
+                Some(detail),
+            ),
+            EndpointServiceError::EmployeeAlreadyBound => Self::client(
+                StatusCode::CONFLICT,
+                "EMPLOYEE_ALREADY_BOUND",
+                "Employee already bound",
+                Some("The employee is already bound to another device.".to_string()),
+            ),
+            EndpointServiceError::RoomAlreadyBound => Self::client(
+                StatusCode::CONFLICT,
+                "ROOM_ALREADY_BOUND",
+                "Room already bound",
+                Some("The room is already bound to another device.".to_string()),
+            ),
+            EndpointServiceError::DeviceNumberAlreadyExists => Self::client(
+                StatusCode::CONFLICT,
+                "DEVICE_NUMBER_ALREADY_EXISTS",
+                "Device number already exists",
+                Some("A device with this device number already exists.".to_string()),
+            ),
+            EndpointServiceError::EmployeeNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "EMPLOYEE_NOT_FOUND",
+                "Employee not found",
+                Some("The requested employee does not exist.".to_string()),
+            ),
+            EndpointServiceError::RoomNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ROOM_NOT_FOUND",
+                "Room not found",
+                Some("The requested room does not exist.".to_string()),
+            ),
+            EndpointServiceError::EndpointDeviceNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ENDPOINT_DEVICE_NOT_FOUND",
+                "Endpoint device not found",
+                Some("The requested endpoint device does not exist.".to_string()),
+            ),
+            EndpointServiceError::ScreenshotNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "SCREENSHOT_NOT_FOUND",
+                "Screenshot not found",
+                Some("The requested screenshot does not exist for this device.".to_string()),
+            ),
+            EndpointServiceError::CommandNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "COMMAND_NOT_FOUND",
+                "Command not found",
+                Some("The requested command does not belong to this device.".to_string()),
+            ),
+            EndpointServiceError::CommandAlreadyCompleted => Self::client(
+                StatusCode::CONFLICT,
+                "COMMAND_ALREADY_COMPLETED",
+                "Command already completed",
+                Some("The command already has a terminal result.".to_string()),
+            ),
+            EndpointServiceError::DirectoryNotConfigured => Self::client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "BRAINID_DIRECTORY_NOT_CONFIGURED",
+                "BrainID directory is not configured",
+                Some(
+                    "Configure brainid.* credentials and an Open API origin to list employees."
+                        .to_string(),
+                ),
+            ),
+            EndpointServiceError::DirectoryUnavailable(detail) => Self::client(
+                StatusCode::BAD_GATEWAY,
+                "BRAINID_DIRECTORY_UNAVAILABLE",
+                "BrainID directory is unavailable",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidDevice(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ENDPOINT_DEVICE",
+                "Invalid endpoint device input",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidPolicy(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ENDPOINT_POLICY",
+                "Invalid endpoint policy",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidCommand(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_COMMAND",
+                "Invalid command",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidAgentEvents(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_AGENT_EVENTS",
+                "Invalid agent events",
+                Some(detail),
+            ),
+            EndpointServiceError::InvalidAgentScreenshot(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_AGENT_SCREENSHOT",
+                "Invalid agent screenshot",
+                Some(detail),
+            ),
+            EndpointServiceError::ScreenshotTooLarge => Self::client(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "SCREENSHOT_TOO_LARGE",
+                "Screenshot is too large",
+                Some("The decoded screenshot exceeds endpoint.max_screenshot_bytes.".to_string()),
+            ),
+            EndpointServiceError::InvalidQuery(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_QUERY_PARAMETERS",
+                "Invalid query parameters",
+                Some(detail),
+            ),
+            EndpointServiceError::Repository(error) => Self::internal(error),
+        }
     }
 }
 
@@ -575,7 +736,9 @@ impl From<HostLiveError> for ApiError {
 
 #[cfg(test)]
 mod tests {
-    use super::ApiError;
+    use axum::http::StatusCode;
+
+    use super::{ApiError, EndpointServiceError};
 
     #[test]
     fn disabled_optional_features_are_expected_states() {
@@ -583,5 +746,24 @@ mod tests {
         assert!(ApiError::host_live_disabled().is_expected_disabled());
         assert!(!ApiError::event_operations_unavailable().is_expected_disabled());
         assert!(!ApiError::internal(std::io::Error::other("boom")).is_expected_disabled());
+    }
+
+    #[test]
+    fn brainid_directory_errors_map_to_contract_status_and_codes() {
+        let not_configured = ApiError::from(EndpointServiceError::DirectoryNotConfigured);
+        assert_eq!(not_configured.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(not_configured.code, "BRAINID_DIRECTORY_NOT_CONFIGURED");
+
+        let unavailable = ApiError::from(EndpointServiceError::DirectoryUnavailable(
+            "BrainID user list error code 10006: insufficient scope".to_string(),
+        ));
+        assert_eq!(unavailable.status, StatusCode::BAD_GATEWAY);
+        assert_eq!(unavailable.code, "BRAINID_DIRECTORY_UNAVAILABLE");
+        assert!(
+            unavailable
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("10006"))
+        );
     }
 }

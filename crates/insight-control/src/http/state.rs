@@ -5,6 +5,7 @@ use std::sync::Arc;
 use insight_application::alerts::HostLiveQueryService;
 use insight_application::analytics::VideoAnalysisService;
 use insight_application::danmaku::DanmakuHub;
+use insight_application::endpoint::EndpointService;
 use insight_application::live_stream::LiveStreamService;
 use insight_application::operations::EventOperationsService;
 use insight_application::query::{
@@ -40,4 +41,6 @@ pub struct AppState {
     pub operations: Option<Arc<EventOperationsService>>,
     /// Administrator-managed object-storage settings.
     pub storage_settings: Arc<StorageSettingsService>,
+    /// Endpoint device management and agent ingestion use cases.
+    pub endpoint: Arc<EndpointService>,
 }

@@ -4,6 +4,30 @@ use std::fmt;
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use sha2::{Digest, Sha256};
+
+/// Lowercase hexadecimal SHA-256 digest used for device-token lookups.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        write!(encoded, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    encoded
+}
+
+/// Constant-time byte comparison for enrollment and device tokens.
+pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0_u8;
+    for (left_byte, right_byte) in left.iter().zip(right) {
+        difference |= left_byte ^ right_byte;
+    }
+    difference == 0
+}
 
 const KEY_LEN: usize = 32;
 const NONCE_LEN: usize = 24;
@@ -159,5 +183,16 @@ mod tests {
         let debug = format!("{cipher:?}");
         assert!(debug.contains("redacted"));
         assert!(!debug.contains("1111"));
+    }
+
+    #[test]
+    fn hashes_tokens_and_compares_without_early_exit() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert!(constant_time_eq(b"same-secret", b"same-secret"));
+        assert!(!constant_time_eq(b"same-secret", b"same-secrex"));
+        assert!(!constant_time_eq(b"short", b"longer"));
     }
 }
