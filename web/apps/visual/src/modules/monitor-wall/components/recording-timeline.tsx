@@ -303,8 +303,8 @@ export function RecordingTimeline({
                 whiteSpace: 'nowrap',
                 padding: '2px 7px',
                 borderRadius: token.borderRadiusSM,
-                background: token.colorBgSpotlight,
-                color: token.colorTextLightSolid,
+                background: 'var(--insight-tooltip-bg)',
+                color: 'var(--insight-tooltip-text)',
                 fontSize: 12,
                 pointerEvents: 'none',
                 zIndex: 2

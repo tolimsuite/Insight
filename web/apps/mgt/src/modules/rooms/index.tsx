@@ -1,7 +1,7 @@
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { RoomListResponse, RoomResponse } from '@insight/api-client';
 import { formatDateTime, getApiErrorMessage } from '@insight/site-utils';
-import { PageContainer } from '@ant-design/pro-components';
+import { PageContainer } from '@insight/site-ui';
 import { App, Button, Card, Empty, Input, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
 import { Link } from '@umijs/max';

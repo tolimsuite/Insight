@@ -181,7 +181,7 @@ export function RecordingPlayer({
           width: '100%',
           height: '100%',
           objectFit: 'contain',
-          background: token.colorBgSpotlight
+          background: 'var(--insight-stage-bg)'
         }}
       />
       {playbackState === 'loading' && (
@@ -194,11 +194,11 @@ export function RecordingPlayer({
             justifyContent: 'center',
             flexDirection: 'column',
             gap: 12,
-            background: token.colorBgSpotlight
+            background: 'var(--insight-stage-bg)'
           }}
         >
           <Spin size="large" />
-          <Typography.Text style={{ color: token.colorTextLightSolid }}>正在加载回放…</Typography.Text>
+          <Typography.Text style={{ color: 'var(--insight-stage-text)' }}>正在加载回放…</Typography.Text>
         </div>
       )}
       {playbackState === 'ended' && (
@@ -209,14 +209,14 @@ export function RecordingPlayer({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: token.colorBgSpotlight
+            background: 'var(--insight-stage-bg)'
           }}
         >
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={<span style={{ color: token.colorTextLightSolid }}>本段已播放完毕</span>}
+            description={<span style={{ color: 'var(--insight-stage-text)' }}>本段已播放完毕</span>}
           >
-            <Button icon={<ReloadOutlined />} onClick={onRetry}>
+            <Button type="primary" icon={<ReloadOutlined />} onClick={onRetry}>
               重新播放
             </Button>
           </Empty>
@@ -230,14 +230,14 @@ export function RecordingPlayer({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: token.colorBgSpotlight
+            background: 'var(--insight-stage-bg)'
           }}
         >
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={<span style={{ color: token.colorTextLightSolid }}>{failure}</span>}
+            description={<span style={{ color: 'var(--insight-stage-text)' }}>{failure}</span>}
           >
-            <Button icon={<ReloadOutlined />} onClick={onRetry}>
+            <Button type="primary" icon={<ReloadOutlined />} onClick={onRetry}>
               重新加载回放
             </Button>
           </Empty>

@@ -1,4 +1,4 @@
-import { ProLayout } from '@ant-design/pro-components';
+import { SiteLayout } from '@insight/site-ui';
 import { Link, Outlet, history, useLocation } from '@umijs/max';
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
@@ -12,32 +12,18 @@ export default function BasicLayout(): ReactElement {
   const { pathname } = useLocation();
   const menuData = useMemo(() => buildMenuData(), []);
 
-  const logo = (
-    <img
-      src={logoUrl}
-      alt=""
-      aria-hidden
-      draggable={false}
-      style={{ display: 'block', width: 32, height: 32, objectFit: 'contain' }}
-    />
-  );
-
   return (
-    <ProLayout
-      layout="mix"
-      navTheme="light"
+    <SiteLayout
       title={APP_NAME}
-      logo={logo}
-      fixSiderbar
-      fixedHeader
-      siderWidth={216}
-      location={{ pathname }}
-      route={{ routes: menuData }}
-      menuItemRender={(item, dom) => <Link to={item.path || '/'}>{dom}</Link>}
+      logoSrc={logoUrl}
+      pathname={pathname}
+      routes={menuData}
+      transitionKey={pathname}
       onMenuHeaderClick={() => history.push('/dashboard')}
-      avatarProps={{ render: () => <UserMenu /> }}
+      userMenuRender={(compact) => <UserMenu compact={compact} />}
+      menuItemRender={(item, dom) => <Link to={item.path || '/'}>{dom}</Link>}
     >
       <Outlet />
-    </ProLayout>
+    </SiteLayout>
   );
 }

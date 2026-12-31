@@ -1,13 +1,13 @@
 import { installUnauthorizedHandler } from '@insight/site-authentication';
 import { AuthProvider } from '@insight/site-authentication/react';
-import { App as AntdApp, ConfigProvider, Result, theme } from 'antd';
+import { SiteThemeProvider } from '@insight/site-ui';
+import { App as AntdApp, Result } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { Component, useEffect } from 'react';
 import type { ReactNode } from 'react';
 
 import { RouteGuard } from '@/components/route-guard';
 import { axiosInstance, authService } from '@/requests';
-import { themeConfig } from '@/theme';
 import '@/styles/global.css';
 
 class ErrorBoundary extends Component<Readonly<{ children: ReactNode }>, { failed: boolean }> {
@@ -29,15 +29,6 @@ class ErrorBoundary extends Component<Readonly<{ children: ReactNode }>, { faile
     }
     return this.props.children;
   }
-}
-
-function ThemeDocument() {
-  const { token } = theme.useToken();
-  useEffect(() => {
-    document.body.style.backgroundColor = token.colorBgLayout;
-    document.body.style.color = token.colorText;
-  }, [token]);
-  return null;
 }
 
 function SessionWatcher() {
@@ -63,9 +54,8 @@ function redirectToBrainIdLogout(logoutUrl?: string): void {
 
 function AppShell({ children }: Readonly<{ children: ReactNode }>) {
   return (
-    <ConfigProvider locale={zhCN} theme={themeConfig} button={{ autoInsertSpace: false }}>
+    <SiteThemeProvider locale={zhCN}>
       <AntdApp>
-        <ThemeDocument />
         <AuthProvider service={authService} onLogout={redirectToBrainIdLogout}>
           <SessionWatcher />
           <ErrorBoundary>
@@ -73,7 +63,7 @@ function AppShell({ children }: Readonly<{ children: ReactNode }>) {
           </ErrorBoundary>
         </AuthProvider>
       </AntdApp>
-    </ConfigProvider>
+    </SiteThemeProvider>
   );
 }
 

@@ -1,12 +1,11 @@
 html,
-body,
-#root {
+body {
+  margin: 0;
+  padding: 0;
   min-height: 100%;
 }
 
 body {
-  margin: 0;
-  padding: 0;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -16,6 +15,7 @@ body {
 *::after {
   box-sizing: border-box;
 }
+
 /* The visual live console mirrors the mgt sider: full-height, spacing matches the menu. */
 .visual-status-tabs .ant-tabs-nav {
   margin-bottom: 12px;
@@ -45,6 +45,27 @@ body {
   height: 2px;
 }
 
+.visual-room-link {
+  background: transparent;
+  color: inherit;
+  transition: background-color var(--insight-motion-fast) var(--insight-easing-emphasized), color var(--insight-motion-fast) var(--insight-easing-emphasized);
+}
+
 .visual-room-link:hover {
-  background: var(--visual-room-link-hover);
+  background: var(--insight-fill-subtle);
+}
+
+.visual-room-link[aria-current='page'],
+.visual-filter-link[data-active='true'] {
+  background: var(--insight-accent-soft);
+  color: var(--insight-accent-text);
+}
+
+.visual-room-link[aria-current='page']:hover,
+.visual-filter-link[data-active='true']:hover {
+  background: var(--insight-accent-soft-hover);
+}
+
+.visual-room-link[aria-current='page'] .ant-typography:not(.ant-typography-secondary):not(.ant-typography-copy) {
+  color: var(--insight-accent-text);
 }

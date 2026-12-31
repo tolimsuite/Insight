@@ -29,6 +29,7 @@ import {
   isApiErrorCode
 } from '@insight/site-utils';
 import type { RoomOverview } from '@insight/site-utils';
+import { SiteLayout } from '@insight/site-ui';
 import {
   Alert,
   Badge,
@@ -55,7 +56,6 @@ import {
   theme
 } from 'antd';
 import { Link, useLocation, useNavigate, useParams } from '@umijs/max';
-import { ProLayout } from '@ant-design/pro-components';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement, ReactNode } from 'react';
 
@@ -457,7 +457,7 @@ export default function MonitorWallPage(): ReactElement {
           padding: '0 5px',
           borderRadius: token.borderRadiusSM,
           background: active ? token.colorPrimaryBg : token.colorFillTertiary,
-          color: active ? token.colorPrimary : token.colorTextTertiary,
+          color: active ? token.colorPrimaryText : token.colorTextTertiary,
           fontSize: 11,
           lineHeight: '16px',
           textAlign: 'center'
@@ -481,12 +481,12 @@ export default function MonitorWallPage(): ReactElement {
         style={{ height: '100%', padding: 24, textAlign: 'center' }}
       >
         <VideoCameraOutlined
-          style={{ fontSize: 48, color: token.colorTextLightSolid, opacity: 0.45 }}
+          style={{ fontSize: 48, color: 'var(--insight-stage-text)', opacity: 0.45 }}
         />
-        <Typography.Title level={4} style={{ margin: 0, color: token.colorTextLightSolid }}>
+        <Typography.Title level={4} style={{ margin: 0, color: 'var(--insight-stage-text)' }}>
           当前未直播
         </Typography.Title>
-        <Typography.Text style={{ color: token.colorTextLightSolid, opacity: 0.65 }}>
+        <Typography.Text style={{ color: 'var(--insight-stage-text)', opacity: 0.65 }}>
           开播后这里会自动显示直播画面
         </Typography.Text>
       </Flex>
@@ -495,7 +495,7 @@ export default function MonitorWallPage(): ReactElement {
     stageContent = (
       <Flex vertical align="center" justify="center" gap={12} style={{ height: '100%' }}>
         <Spin size="large" />
-        <Typography.Text style={{ color: token.colorTextLightSolid }}>
+        <Typography.Text style={{ color: 'var(--insight-stage-text)' }}>
           正在获取直播画面…
         </Typography.Text>
       </Flex>
@@ -503,13 +503,15 @@ export default function MonitorWallPage(): ReactElement {
   } else if (streamError) {
     stageContent = (
       <Flex vertical align="center" justify="center" gap={12} style={{ height: '100%', padding: 24 }}>
-        <Typography.Text style={{ color: token.colorTextLightSolid }}>
+        <Typography.Text style={{ color: 'var(--insight-stage-text)' }}>
           直播画面暂不可用
         </Typography.Text>
-        <Typography.Text style={{ color: token.colorTextLightSolid, opacity: 0.65 }}>
+        <Typography.Text style={{ color: 'var(--insight-stage-text)', opacity: 0.65 }}>
           {streamError}
         </Typography.Text>
-        <Button onClick={() => setStreamAttempt((value) => value + 1)}>重新获取直播流</Button>
+        <Button type="primary" onClick={() => setStreamAttempt((value) => value + 1)}>
+          重新获取直播流
+        </Button>
       </Flex>
     );
   } else if (streamUrl) {
@@ -525,7 +527,7 @@ export default function MonitorWallPage(): ReactElement {
   } else {
     stageContent = (
       <Flex vertical align="center" justify="center" gap={12} style={{ height: '100%' }}>
-        <Typography.Text style={{ color: token.colorTextLightSolid }}>
+        <Typography.Text style={{ color: 'var(--insight-stage-text)' }}>
           正在等待直播流…
         </Typography.Text>
       </Flex>
@@ -561,8 +563,7 @@ export default function MonitorWallPage(): ReactElement {
           flexDirection: 'column',
           minHeight: 0,
           height: '100%',
-          padding: collapsed ? '4px 0 16px' : '12px 0 16px',
-          '--visual-room-link-hover': token.colorFillTertiary
+          padding: collapsed ? '8px 0 16px' : '8px 0 16px'
         } as CSSProperties
       }
     >
@@ -600,17 +601,17 @@ export default function MonitorWallPage(): ReactElement {
               >
                 <Button
                   type="text"
-                  className="visual-room-link"
+                  className="visual-room-link visual-filter-link"
+                  data-active={filter === 'all' ? undefined : 'true'}
                   aria-label={`筛选直播间：${FILTER_LABEL[filter]}，${filterCounts[filter]} 个`}
                   style={{
                     display: 'grid',
-                    width: 40,
-                    height: 40,
+                    width: 36,
+                    height: 36,
                     padding: 0,
                     placeItems: 'center',
-                    borderRadius: token.borderRadiusLG,
-                    background: filter === 'all' ? undefined : token.colorPrimaryBg,
-                    color: filter === 'all' ? token.colorText : token.colorPrimary
+                    borderRadius: '50%',
+                    color: filter === 'all' ? undefined : token.colorPrimaryText
                   }}
                 >
                   <FilterOutlined style={{ fontSize: 16 }} />
@@ -639,12 +640,10 @@ export default function MonitorWallPage(): ReactElement {
                       onClick={() => setHistoryOpen(false)}
                       style={{
                         display: 'grid',
-                        width: 40,
-                        height: 40,
+                        width: 36,
+                        height: 36,
                         placeItems: 'center',
-                        borderRadius: token.borderRadiusLG,
-                        background: active ? token.colorFillTertiary : undefined,
-                        color: token.colorText
+                        borderRadius: '50%'
                       }}
                     >
                       <VideoCameraOutlined style={{ fontSize: 16 }} />
@@ -712,15 +711,18 @@ export default function MonitorWallPage(): ReactElement {
                         display: 'block',
                         width: '100%',
                         padding: '8px 10px',
-                        borderRadius: token.borderRadiusLG,
-                        background: active ? token.colorFillTertiary : undefined,
-                        textDecoration: 'none',
-                        color: 'inherit'
+                        borderRadius: token.borderRadius,
+                        textDecoration: 'none'
                       }}
                     >
                       <Flex gap={10} align="flex-start">
                         <VideoCameraOutlined
-                          style={{ flex: 'none', marginTop: 3, color: token.colorTextSecondary, fontSize: 16 }}
+                          style={{
+                            flex: 'none',
+                            marginTop: 3,
+                            color: active ? token.colorPrimaryText : token.colorTextSecondary,
+                            fontSize: 16
+                          }}
                         />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <Flex justify="space-between" align="center" gap={8}>
@@ -767,38 +769,27 @@ export default function MonitorWallPage(): ReactElement {
   );
 
   return (
-    <ProLayout
-      layout="mix"
-      navTheme="light"
+    <SiteLayout
       title={APP_NAME}
-      logo={
-        <img
-          src={logoUrl}
-          alt=""
-          aria-hidden
-          draggable={false}
-          style={{ display: 'block', width: 32, height: 32, objectFit: 'contain' }}
-        />
-      }
-      fixSiderbar
-      fixedHeader
-      siderWidth={216}
-      location={{ pathname }}
-      route={{ routes: [] }}
+      logoSrc={logoUrl}
+      pathname={pathname}
+      routes={[]}
+      transitionKey={pathname}
+      fill={hasWideLayout}
       collapsed={siderCollapsed}
       onCollapse={(nextCollapsed) => setSiderCollapsed(nextCollapsed)}
       onMenuHeaderClick={() => navigate('/')}
-      avatarProps={{ render: () => <UserMenu /> }}
-      contentStyle={{ padding: 0, background: token.colorBgLayout }}
       menuContentRender={() => sidebarContent}
+      userMenuRender={(compact) => <UserMenu compact={compact} />}
     >
       <div
+        className="visual-console"
         style={
           hasWideLayout
             ? {
                 minWidth: 0,
-                padding: '20px 24px 20px',
-                height: 'calc(100vh - 56px)',
+                padding: 24,
+                height: '100%',
                 display: 'flex',
                 flexDirection: 'column',
                 overflow: 'hidden'
@@ -870,7 +861,7 @@ export default function MonitorWallPage(): ReactElement {
                         width: '100%',
                         height: hasWideLayout ? '100%' : undefined,
                         aspectRatio: '9 / 16',
-                        background: token.colorBgSpotlight,
+                        background: 'var(--insight-stage-bg)',
                         overflow: 'hidden'
                       }}
                     >
@@ -885,13 +876,13 @@ export default function MonitorWallPage(): ReactElement {
                           padding: '12px 16px',
                           background:
                             'linear-gradient(180deg, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0) 100%)',
-                          color: token.colorTextLightSolid,
+                          color: 'var(--insight-stage-text)',
                           pointerEvents: 'none'
                         }}
                       >
                         <Flex gap={8} align="center">
-                          <VideoCameraOutlined style={{ color: token.colorTextLightSolid }} />
-                          <Typography.Text strong style={{ color: token.colorTextLightSolid }}>
+                          <VideoCameraOutlined style={{ color: 'var(--insight-stage-text)' }} />
+                          <Typography.Text strong style={{ color: 'var(--insight-stage-text)' }}>
                             直播画面
                           </Typography.Text>
                         </Flex>
@@ -921,7 +912,7 @@ export default function MonitorWallPage(): ReactElement {
                         查看详情
                       </Button>
                     }
-                    styles={{ body: { padding: '14px 20px 16px' } }}
+                    styles={{ body: { padding: 16 } }}
                     style={{ width: '100%' }}
                   >
                     <Flex justify="space-between" align="center" gap={16} wrap>
@@ -1176,6 +1167,6 @@ export default function MonitorWallPage(): ReactElement {
           <Spin />
         )}
       </Drawer>
-    </ProLayout>
+    </SiteLayout>
   );
 }

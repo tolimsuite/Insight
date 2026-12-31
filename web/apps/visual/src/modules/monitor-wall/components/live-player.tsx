@@ -194,7 +194,7 @@ export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerPr
                   padding: '1px 6px',
                   borderRadius: token.borderRadiusSM,
                   background: token.colorPrimary,
-                  color: token.colorTextLightSolid,
+                  color: 'var(--insight-on-accent)',
                   fontSize: 11,
                   lineHeight: '18px',
                   whiteSpace: 'nowrap'
@@ -215,11 +215,11 @@ export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerPr
             justifyContent: 'center',
             flexDirection: 'column',
             gap: 12,
-            background: token.colorBgSpotlight
+            background: 'var(--insight-stage-bg)'
           }}
         >
           <Spin size="large" />
-          <Typography.Text style={{ color: token.colorTextLightSolid }}>
+          <Typography.Text style={{ color: 'var(--insight-stage-text)' }}>
             正在加载直播画面…
           </Typography.Text>
         </div>
@@ -232,16 +232,16 @@ export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerPr
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            background: token.colorBgSpotlight
+            background: 'var(--insight-stage-bg)'
           }}
         >
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
-              <span style={{ color: token.colorTextLightSolid }}>{failure}</span>
+              <span style={{ color: 'var(--insight-stage-text)' }}>{failure}</span>
             }
           >
-            <Button icon={<ReloadOutlined />} onClick={onRetry}>
+            <Button type="primary" icon={<ReloadOutlined />} onClick={onRetry}>
               重新获取直播流
             </Button>
           </Empty>

@@ -528,7 +528,7 @@ export function ViewerHeatChart({
                 textAnchor="middle"
                 fontSize={11}
                 fontWeight={700}
-                fill={token.colorTextLightSolid}
+                fill="var(--insight-on-accent)"
               >
                 {index + 1}
               </text>
@@ -562,23 +562,23 @@ export function ViewerHeatChart({
                 width={tooltipWidth}
                 height={tooltipHeight}
                 rx={token.borderRadiusLG}
-                fill={token.colorBgSpotlight}
+                fill="var(--insight-tooltip-bg)"
                 fillOpacity={0.96}
               />
-              <text x={10} y={19} fontSize={12} fontWeight={600} fill={token.colorTextLightSolid}>
+              <text x={10} y={19} fontSize={12} fontWeight={600} fill="var(--insight-tooltip-text)">
                 {formatClockTimeMs(previewTime)}
               </text>
               {previewBucket ? (
                 <>
-                  <text x={10} y={36} fontSize={11} fill={token.colorTextLightSolid}>
+                  <text x={10} y={36} fontSize={11} fill="var(--insight-tooltip-text)">
                     {`峰值 ${previewBucket.maxViewers} 人 · 均值 ${previewBucket.averageViewers.toFixed(1)} 人`}
                   </text>
-                  <text x={10} y={52} fontSize={10} fill={token.colorTextLightSolid} fillOpacity={0.7}>
+                  <text x={10} y={52} fontSize={10} fill="var(--insight-tooltip-text)" fillOpacity={0.7}>
                     {`${previewBucket.sampleCount} 次采样`}
                   </text>
                 </>
               ) : (
-                <text x={10} y={37} fontSize={11} fill={token.colorTextLightSolid} fillOpacity={0.8}>
+                <text x={10} y={37} fontSize={11} fill="var(--insight-tooltip-text)" fillOpacity={0.8}>
                   该时段暂无观看快照
                 </text>
               )}
@@ -721,7 +721,7 @@ export function ViewerHeatChart({
                         fontSize: 10,
                         fontWeight: 700,
                         background: token.colorPrimary,
-                        color: token.colorTextLightSolid
+                        color: 'var(--insight-on-accent)'
                       }}
                     >
                       {index + 1}

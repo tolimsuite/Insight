@@ -6,7 +6,7 @@ import {
   getApiErrorMessage
 } from '@insight/site-utils';
 import type { RoomOverview } from '@insight/site-utils';
-import { PageContainer } from '@ant-design/pro-components';
+import { PageContainer } from '@insight/site-ui';
 import { Button, Card, Col, Empty, Row, Skeleton, Statistic, Tag, Typography, theme } from 'antd';
 import { Link } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useState } from 'react';

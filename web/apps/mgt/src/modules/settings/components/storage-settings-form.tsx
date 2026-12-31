@@ -85,7 +85,17 @@ export function StorageSettingsForm({ settings, onSaved }: StorageSettingsFormPr
       title="对象存储"
       extra={
         <Space size={8} wrap>
-          <Tag color={settings.source === 'database' ? 'blue' : 'default'}>
+          <Tag
+            style={
+              settings.source === 'database'
+                ? {
+                    color: 'var(--insight-accent-text)',
+                    background: 'var(--insight-accent-soft)',
+                    borderColor: 'var(--insight-accent-border)'
+                  }
+                : undefined
+            }
+          >
             {settings.source === 'database' ? '已保存配置' : '环境变量默认'}
           </Tag>
           {settings.updatedAt ? (

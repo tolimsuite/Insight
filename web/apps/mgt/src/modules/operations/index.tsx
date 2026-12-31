@@ -7,7 +7,7 @@ import type {
   OutboxRecordResponse
 } from '@insight/api-client';
 import { formatDateTime, getApiErrorMessage } from '@insight/site-utils';
-import { PageContainer } from '@ant-design/pro-components';
+import { PageContainer } from '@insight/site-ui';
 import { App, Button, Card, Col, Empty, Row, Skeleton, Statistic, Table, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';

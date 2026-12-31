@@ -16,7 +16,7 @@ import {
   getApiErrorMessage,
   isApiErrorCode
 } from '@insight/site-utils';
-import { PageContainer } from '@ant-design/pro-components';
+import { PageContainer } from '@insight/site-ui';
 import { Alert, Button, Card, Col, Descriptions, Empty, Row, Skeleton, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
 import { Link, useParams } from '@umijs/max';
 import { useCallback, useEffect, useRef, useState } from 'react';
