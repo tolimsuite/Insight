@@ -48,7 +48,7 @@ These instructions apply to the entire repository.
 | `web/packages/site-ui` | Shared BrainID-aligned design system: theme tokens, light/dark/system theme provider, layout shell, and motion primitives. |
 | `web/packages/site-utils` | Shared date/API-error helpers and room overview loaders. |
 | `web/apps/visual` | Umi Max + Ant Design monitoring wall for live rooms (dev port 4200). |
-| `web/apps/mgt` | Umi Max + Ant Design admin console (dev port 4300). |
+| `web/apps/mgt` | Umi Max + Ant Design admin console mounted at `/mgt` (dev port 4300, dev URL `http://localhost:4300/mgt`). |
 | `web/e2e` | Playwright end-to-end baseline for the API and the `visual` / `mgt` apps. |
 | `web/scripts` | Web version synchronization and workspace verification scripts. |
 | `deploy` | Single-container deployment: Docker compose, supervisor, nginx, and environment example. |
@@ -99,8 +99,9 @@ These instructions apply to the entire repository.
   configuration also requires `logout_notification_url` to be the public Insight API base plus
   `/apis/insight.tolim.cn/v1/auth/logout-notification`. The same application registers
   both frontend callbacks through `INSIGHT_OIDC__USER_REDIRECT_URI` and
-  `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; startup discovers that issuer once and builds both
-  audience flows from the shared client. The `audience` path segment selects only the
+  `INSIGHT_OIDC__ADMIN_REDIRECT_URI`; the official Rust SDK derives the application endpoints
+  from that app-scoped issuer and builds both audience flows from the shared client. The
+  `audience` path segment selects only the
   callback/UI flow, never a role. Do not set separate per-role issuers or client secrets.
   The same app must register the two post-logout redirect URIs from
   `INSIGHT_OIDC__USER_POST_LOGOUT_REDIRECT_URI` and
@@ -112,14 +113,21 @@ These instructions apply to the entire repository.
   `POST /auth/logout-notification`: it is verified against BrainID's global `/connect/jwks`
   public keys derived from the `/connect/<app-code>` issuer (issuer, audience, events claim
   and iat), then every linked Insight session for the `sid` is deleted idempotently by `jti`. `POST /auth/logout` clears the session and returns BrainID's
-  end-session URL, which the frontend navigates to. Set `INSIGHT_SESSION__COOKIE_DOMAIN` to
-  a dotted shared parent of the `visual` and `mgt` hostnames so both use one session cookie;
-  for local use `insight.localhost` with `visual.insight.localhost` and
-  `mgt.insight.localhost` because browsers reject `Domain=localhost`.
-- Do not request BrainID's `profile` scope by default: it currently emits `updated_at` as a
-  non-RFC3339 string, which makes `openidconnect` reject the token response. `user_type` is
-  emitted without `profile`, so the default additional scopes stay empty. BrainID's password
-  login also leaves the auth-session `applications` list empty, so app-scoped authorization
+  end-session URL, which the frontend navigates to. Both frontends share one origin in
+  deployment (the admin console lives under `/mgt`), so a host-only session cookie is
+  sufficient; set `INSIGHT_SESSION__COOKIE_DOMAIN` to a dotted shared parent only when
+  additional Insight hostnames must share the session (browsers reject `Domain=localhost`).
+- Login, callback token exchange, ID-token validation, token introspection and logout-token
+  verification use the official `brainid-oapi-sdk` crate as a Cargo git dependency from
+  `https://github.com/tolimsuite/BrainID.git` pinned to an official tag. Do not add a second
+  hand-written OIDC protocol implementation. Only the refresh-token grant stays as a small
+  HTTP adapter in `insight-control`, because the SDK does not expose token refresh. The SDK's
+  pending-login store is in-memory while durable sessions and logout idempotency remain in
+  PostgreSQL, so OIDC login currently assumes the single `insight-apps` process in the
+  single-container deployment.
+- `user_type` is emitted without the `profile` scope, so the default additional scopes stay
+  empty for least privilege. BrainID's password login also leaves the auth-session
+  `applications` list empty, so app-scoped authorization
   returns 403 even with an access-policy row; its own OIDC app E2E patches that Redis session
   field to include the app code. Treat that as a BrainID provider blocker, not an Insight
   config workaround.
@@ -129,9 +137,10 @@ These instructions apply to the entire repository.
   decides access, and all current monitoring endpoints require an admin session. Authenticated
   non-admin users see a forbidden state. The route guard redirects unauthenticated users
   automatically to the API `/auth/login/{audience}` URL, with no click-to-login screen;
-  the registered OIDC `redirect_uri` is the frontend route `/auth/callback/{audience}`
-  (dev: `http://localhost:4200/auth/callback/user` and
-  `http://localhost:4300/auth/callback/admin`). That page calls `auth.completeLogin` and
+  the registered OIDC `redirect_uri` is the frontend route `/auth/callback/{audience}` for
+  visual, and `/mgt/auth/callback/admin` for mgt (mgt uses Umi `base: '/mgt'` and
+  `publicPath: '/mgt/'`; dev: `http://localhost:4200/auth/callback/user` and
+  `http://localhost:4300/mgt/auth/callback/admin`). That page calls `auth.completeLogin` and
   returns to the path remembered in session storage. Umi proxies `/apis` to
   `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`). `AuthProvider` rechecks
   `/auth/me` every 25 seconds and on window focus/visibility; a 401 clears the user and the
@@ -192,9 +201,10 @@ These instructions apply to the entire repository.
   (the per-app `useErrorNotification` hook: stable key, optional retry action, cleared when
   the error resolves). Do not render inline error/warning `Alert` banners; informational
   disabled/empty states remain inline.
-- `mgt` currently provides a dashboard (`/dashboard`), room list with create/edit/delete
-  (`/rooms`), room detail (`/rooms/:id`), operations (`/operations`) with outbox/inbox
-  tables, dead-letter inspection, and replay, plus system settings (`/settings`) for
+- `mgt` is served under `/mgt` and currently provides a dashboard (`/mgt/dashboard`), room
+  list with create/edit/delete (`/mgt/rooms`), room detail (`/mgt/rooms/:id`), operations
+  (`/mgt/operations`) with outbox/inbox tables, dead-letter inspection, and replay, plus
+  system settings (`/mgt/settings`) for
   object-storage configuration. It uses the shared `SiteLayout` shell and `PageContainer`
   from `@insight/site-ui`. All of these are behind the admin guard.
 - `@insight/site-ui` owns the shared BrainID visual language: `tokens.css` semantic variables,
@@ -216,8 +226,9 @@ These instructions apply to the entire repository.
 - Room management is admin-only and lives under `/rooms`. The add form parses a numeric
   Douyin `web_rid` from a `https://live.douyin.com/<web_rid>` URL into `platform_room_id`
   and rejects a mismatch; `platform_room_id` is immutable after creation. OIDC login starts at
-  `/auth/login/{audience}`; the frontend callback page at `/auth/callback/{audience}` calls
-  the API callback at the same suffix under the API prefix, and the protected `/auth/me` and
+  `/auth/login/{audience}`; the frontend callback page at `/auth/callback/{audience}` (admin
+  under `/mgt/auth/callback/admin`) calls the API callback at the same suffix under the API
+  prefix, and the protected `/auth/me` and
   `/auth/logout` routes use the session. Authentication and admin checks are applied
   centrally in `insight-control` middleware. See `.agents/rules/authentication-session.md`.
 - The monitoring scheduler polls enabled rooms at each room's configured interval through the
@@ -353,15 +364,18 @@ These instructions apply to the entire repository.
 - Deployment follows BrainID's single-container model: the root `Dockerfile` builds both Umi
   frontends and the two Rust binaries; `deploy/docker-compose.yml` defines one `insight`
   service. `deploy/supervisord.conf` runs `insight-apps`, `insight-worker`, and nginx inside
-  that container. Nginx host-routes `INSIGHT_VISUAL_DOMAIN` to visual and `INSIGHT_MGT_DOMAIN`
-  to mgt, proxies `/apis/` to `127.0.0.1:18080`, and exposes 8080 (or optional 8443 TLS with
-  certificates from `deploy/certs/`). PostgreSQL, Redis, RabbitMQ, object storage, and OIDC
+  that container. Nginx serves `INSIGHT_VISUAL_DOMAIN` with visual at `/` and the mgt build
+  under `/mgt` and `/mgt/`, proxies `/apis/` to `127.0.0.1:18080`, and exposes 8080 (or
+  optional 8443 TLS with certificates from `deploy/certs/`). PostgreSQL, Redis, RabbitMQ,
+  object storage, and OIDC
   stay external; load a Liquibase-migrated database before first start. OpenCV uses
   Debian's shared libraries; keep its DNN archives dynamic while `ort-sys` bundles
-  protobuf-lite, because linking both statically crashes realtime YuNet startup. Set
-  `INSIGHT_SESSION__COOKIE_DOMAIN` to the dotted common parent of the
-  frontend hostnames and register both post-logout URLs in BrainID. Persistent local data is
-  under `/data`. Use `deploy/.env.example` as the deployment configuration template.
+  protobuf-lite, because linking both statically crashes realtime YuNet startup. Register
+  the user callback/post-logout URLs and the admin callback
+  `https://<domain>/mgt/auth/callback/admin` plus post-logout `https://<domain>/mgt/` in
+  BrainID; set `INSIGHT_SESSION__COOKIE_DOMAIN` only when additional Insight hostnames must
+  share the session. Persistent local data is under `/data`. Use `deploy/.env.example` as the
+  deployment configuration template.
   The 1Panel variant uses `deploy/docker-compose-1panel.yml` on the external
   `1panel-network`, pulls the registry image, publishes `${INSIGHT_HTTP_PORT:-18080}:8080`,
   and uses `deploy/.env.1panel.example` for its DB/broker/OIDC variable names.

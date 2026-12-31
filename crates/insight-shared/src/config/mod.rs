@@ -111,8 +111,7 @@ pub struct OidcSettings {
     pub admin_post_logout_redirect_uri: String,
     /// Additional scopes requested after the mandatory `openid` scope.
     ///
-    /// BrainID's `profile` claims currently include an `updated_at` string that openidconnect
-    /// rejects, so this defaults to empty. The `user_type` claim is emitted without `profile`.
+    /// Defaults to empty for least privilege; the `user_type` claim is emitted without `profile`.
     pub scopes: Vec<String>,
 }
 
@@ -1419,15 +1418,15 @@ mod tests {
             client_id: "insight".to_string(),
             client_secret: "secret".to_string(),
             user_redirect_uri: "http://localhost:4200/auth/callback/user".to_string(),
-            admin_redirect_uri: "http://localhost:4300/auth/callback/admin".to_string(),
+            admin_redirect_uri: "http://localhost:4300/mgt/auth/callback/admin".to_string(),
             user_post_logout_redirect_uri: "http://localhost:4200/".to_string(),
-            admin_post_logout_redirect_uri: "http://localhost:4300/".to_string(),
+            admin_post_logout_redirect_uri: "http://localhost:4300/mgt/".to_string(),
             ..OidcSettings::default()
         };
         assert!(validate_oidc_settings(&settings).is_ok());
         settings.admin_redirect_uri.clear();
         assert!(validate_oidc_settings(&settings).is_err());
-        settings.admin_redirect_uri = "http://localhost:4300/auth/callback/admin".to_string();
+        settings.admin_redirect_uri = "http://localhost:4300/mgt/auth/callback/admin".to_string();
         settings.client_id.clear();
         assert!(validate_oidc_settings(&settings).is_err());
     }
@@ -1439,9 +1438,9 @@ mod tests {
             client_id: "insight".to_string(),
             client_secret: "secret".to_string(),
             user_redirect_uri: "https://visual.example/auth/callback/user".to_string(),
-            admin_redirect_uri: "https://mgt.example/auth/callback/admin".to_string(),
+            admin_redirect_uri: "https://visual.example/mgt/auth/callback/admin".to_string(),
             user_post_logout_redirect_uri: "https://visual.example/".to_string(),
-            admin_post_logout_redirect_uri: "https://mgt.example/".to_string(),
+            admin_post_logout_redirect_uri: "https://visual.example/mgt/".to_string(),
             ..OidcSettings::default()
         };
         assert!(validate_oidc_settings(&settings).is_ok());
@@ -1461,9 +1460,9 @@ mod tests {
                 client_id: "insight".to_string(),
                 client_secret: "secret".to_string(),
                 user_redirect_uri: "https://visual.example/auth/callback/user".to_string(),
-                admin_redirect_uri: "https://mgt.example/auth/callback/admin".to_string(),
+                admin_redirect_uri: "https://visual.example/mgt/auth/callback/admin".to_string(),
                 user_post_logout_redirect_uri: "https://visual.example/".to_string(),
-                admin_post_logout_redirect_uri: "https://mgt.example/".to_string(),
+                admin_post_logout_redirect_uri: "https://visual.example/mgt/".to_string(),
                 ..OidcSettings::default()
             },
             ..Settings::default()

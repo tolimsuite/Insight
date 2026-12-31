@@ -186,7 +186,8 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 ## Web frontends
 
-- `web/apps/visual` (dev port 4200) and `web/apps/mgt` (dev port 4300) use @umijs/max 4.7.49,
+- `web/apps/visual` (dev port 4200) and `web/apps/mgt` (dev port 4300, served under `/mgt`)
+  use @umijs/max 4.7.49,
   React 19.3.1 / react-dom 19.3.1, antd 6.7.4, @ant-design/pro-components 3.1.16-2, and
   @ant-design/icons 6.3.4. Do not add another router, UI library, or state library without a
   decision. Umi `mfsu` is disabled because workspace packages are consumed as source.
@@ -202,8 +203,9 @@ code depends on a new or replacement choice. Versions were checked against crate
   chosen `light`/`dark`/`system` mode under the `insight-theme` localStorage key, and share the
   side-layout shell with a 240px sider and rounded workspace surface.
 - Dev commands from `web`: `bun run --filter @insight/visual dev` and
-  `bun run --filter @insight/mgt dev`. The Umi dev servers proxy `/apis` to
-  `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
+  `bun run --filter @insight/mgt dev`. Visual is served at `http://localhost:4200/` and mgt
+  at `http://localhost:4300/mgt` (Umi `base: '/mgt'`, `publicPath: '/mgt/'`). The Umi dev
+  servers proxy `/apis` to `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
 - Apps use Umi file config (`config/config.ts`, `config/routes.tsx`) and wrap the router in
   `SiteThemeProvider` from `@insight/site-ui`; use `theme.useToken()` and the shared CSS
   variables for component styling, and `SiteLayout` for the application shell. Features live
@@ -212,8 +214,8 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Both apps wrap the router with `AuthProvider` and a route guard. `/auth/callback/:audience`
   is the only unguarded page: it calls `apiClient.auth.completeLogin` and redirects to the
   stored return path. The dev OIDC redirect URIs are `http://localhost:4200/auth/callback/user`
-  and `http://localhost:4300/auth/callback/admin`; both belong to the same BrainID application
-  and client. Visual starts the `user` flow and mgt the `admin` flow; the `user_type` claim
+  and `http://localhost:4300/mgt/auth/callback/admin`; both belong to the same BrainID
+  application and client. Visual starts the `user` flow and mgt the `admin` flow; the `user_type` claim
   still decides access. Every
   monitoring endpoint is admin-only, so an authenticated non-admin user sees a forbidden
   state. Do not add another client-side permission mechanism beyond the provider's `isAdmin`
@@ -221,9 +223,9 @@ code depends on a new or replacement choice. Versions were checked against crate
 - Current page slices: visual has one live console at `/` and `/rooms/:id` (sidebar room
   tabs, fixed-left 9:16 live FLV stage with a separately scrolling multi-column info pane,
   history drawer, and a date-scoped recording timeline that plays ready recording
-  segments); mgt dashboard
-  `/dashboard`, room list `/rooms`, room detail `/rooms/:id`, operations `/operations`, and
-  object-storage system settings `/settings`. Analysis controls, host-face management,
+  segments); mgt is served under `/mgt` and provides the dashboard (`/mgt/dashboard`), room
+  list (`/mgt/rooms`), room detail (`/mgt/rooms/:id`), operations (`/mgt/operations`), and
+  object-storage system settings (`/mgt/settings`). Analysis controls, host-face management,
   danmaku display, and other admin screens are not implemented yet.
 - `web/packages/site-utils` (`@insight/site-utils`) is a source-only shared helper package:
   date/duration/viewer formatting, Axios problem-details helpers, and room overview loaders.
@@ -239,7 +241,7 @@ code depends on a new or replacement choice. Versions were checked against crate
 - `playwright.config.ts` defines an `api` project (base URL from
   `INSIGHT_E2E_API_URL`, default `http://127.0.0.1:8080`) plus browser projects for the
   login-protected `visual` (default `http://localhost:4200`) and `mgt` (default
-  `http://localhost:4300`) apps. `INSIGHT_E2E_BROWSER_CHANNEL` selects an installed browser
+  `http://localhost:4300/mgt`) apps. `INSIGHT_E2E_BROWSER_CHANNEL` selects an installed browser
   channel. Browser projects read Playwright storage state from
   `web/e2e/tests/.auth/{visual,mgt}.json`; those files are git-ignored.
 - Baseline tests in `tests/api.spec.ts` check `/health`, anonymous 401 responses for
@@ -385,10 +387,13 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 ## Authentication and authorization
 
-- Both the user side and the admin console sign in through BrainID OIDC using the
-  `openidconnect` 4.1.0 crate and Authorization Code flow with PKCE. Its bundled reqwest 0.12
-  client is used for OIDC discovery and token requests; the Douyin adapter uses reqwest
-  0.13.5.
+- Both the user side and the admin console sign in through BrainID OIDC using the official
+  `brainid-oapi-sdk` crate as a Cargo git dependency from
+  `https://github.com/tolimsuite/BrainID.git`, pinned to tag `v0.1.13-ga` with default features
+  disabled. The SDK handles Authorization Code + PKCE login, callback token exchange, ID-token
+  verification, token introspection, end-session URL construction and logout-notification
+  verification. `openidconnect` remains only a test dependency for signing test tokens; the
+  Douyin adapter uses reqwest 0.13.5.
 - The employee directory adapter (`insight-communal::directory::BrainIdDirectoryClient`) uses
   reqwest with JSON, no redirects, and configured timeouts against the BrainID Open API
   origin (`POST /apis/brainid.tolim.cn/v1/auth/access_token`,
@@ -400,28 +405,31 @@ code depends on a new or replacement choice. Versions were checked against crate
   audience flows. Register the two explicit callback URLs and both post-logout redirect URIs
   in that same application and set the corresponding
   `INSIGHT_OIDC__*_REDIRECT_URI` and `INSIGHT_OIDC__*_POST_LOGOUT_REDIRECT_URI` values;
-  never accept a dynamic redirect target. Discovery runs once at startup and must expose
-  `end_session_endpoint` and `introspection_endpoint`. Login stores the ID token hint, access
+  never accept a dynamic redirect target. No startup discovery call is needed: the issuer must
+  be the app-scoped `/connect/<app-code>` URL from which the SDK derives all endpoints. Login stores the ID token hint, access
   token and refresh token in the server-side session. `/auth/me` introspects the access token
   with BrainID and refreshes it under a server-side lock when inactive; a refresh rejected
   with `invalid_grant` flushes the Insight session, so logout at BrainID also ends Insight on
   the next session check. A transient provider failure keeps the session for retry.
   BrainID's configured `logout_notification_url` points at the public Insight API base plus
   `/auth/logout-notification`. That public endpoint accepts a BrainID `logout+jwt` POST as
-  `application/jwt`, verifies its RS256 signature against the global `/connect/jwks` derived
-  from the `/connect/<app-code>` issuer, checks issuer, audience, back-channel `events` claim and
-  iat, then deletes all Insight sessions linked to
-  the BrainID `sid` idempotently by `jti`. `/auth/logout` clears the session and returns the
-  BrainID end-session URL with the matching post-logout redirect URI. The default additional OIDC scopes
-  are empty because BrainID's `profile` claims contain an `updated_at` string that
-  openidconnect's Timestamp type rejects; `user_type` is still sent.
+  `application/jwt`; the SDK verifies its RS256 signature against the global `/connect/jwks`
+  and validates issuer, audience, back-channel `events` claim and iat. Insight then deletes all
+  sessions linked to the BrainID `sid` idempotently by `jti` in PostgreSQL. `/auth/logout`
+  clears the session and returns the SDK-built BrainID end-session URL with the matching
+  post-logout redirect URI. Additional OIDC scopes default to empty for least privilege;
+  `user_type` is still sent.
 - Server-side session: tower-sessions 0.15.0 with tower-sessions-sqlx-store 0.16.0
   (PostgreSQL). The browser receives an HttpOnly, Secure, SameSite=Lax session cookie; access
   and refresh tokens stay server-side. The logout flow exposes the validated ID token only as
-  the required `id_token_hint` in the BrainID end-session URL. Set `session.cookie_domain` to
-  a dotted shared parent of the `visual` and `mgt` hostnames (for local use
-  `insight.localhost` with `visual.insight.localhost` and `mgt.insight.localhost`; browsers
-  reject `Domain=localhost`) so both frontends share one server-side session and logout.
+  the required `id_token_hint` in the BrainID end-session URL. The default single-origin
+  deployment serves visual at `/` and the admin console at `/mgt`, so a host-only cookie is
+  sufficient; set `session.cookie_domain` to a dotted shared parent only when additional
+  Insight hostnames must share one server-side session and logout (browsers reject
+  `Domain=localhost`). The SDK's pending-login and logout-jti stores are in-memory, while the
+  durable session and logout idempotency live in PostgreSQL; the current single-container
+  deployment runs one `insight-apps` process. Multi-replica login would require a shared
+  pending-login store.
 - Role source: the `user_type` claim in the validated ID token. Valid values are `user` and
   `admin`. Missing or unknown values grant no admin access.
 - Verify signature (BrainID JWKS), issuer, audience, expiry and nonce before reading claims.
@@ -490,17 +498,17 @@ code depends on a new or replacement choice. Versions were checked against crate
   `INSIGHT_REDIS__URL`.
 - Inside the container, supervisord runs `insight-apps`, `insight-worker`, and nginx. The API
   binds `127.0.0.1:18080` (image default `INSIGHT_HTTP__BIND`); nginx is the only public
-  listener on 8080/8443. Nginx host-routes `INSIGHT_VISUAL_DOMAIN` (default
-  `visual.localhost`) to `/app/frontends/visual` and `INSIGHT_MGT_DOMAIN` (default
-  `mgt.localhost`) to `/app/frontends/mgt`, and proxies `/apis/` with WebSocket upgrade
-  headers to the API. Optional TLS uses `deploy/certs/fullchain.pem` and `privkey.pem` when
+  listener on 8080/8443. Nginx serves `INSIGHT_VISUAL_DOMAIN` (default
+  `visual.insight.localhost`) with `/app/frontends/visual` at `/` and `/app/frontends/mgt`
+  under `/mgt` and `/mgt/`, and proxies `/apis/` with WebSocket upgrade headers to the API.
+  Optional TLS uses `deploy/certs/fullchain.pem` and `privkey.pem` when
   `INSIGHT_HTTP_ONLY=false`; `INSIGHT_HTTPS_PUBLIC_PORT` defaults to 8443.
 - `/data` and `/app/logs` are named volumes; `deploy/certs` is mounted read-only. Runtime
   path defaults are `/data/recording-spool`, `/data/recordings`, and
   `/data/analytics-spool`. The compose service has a 4 GiB memory limit and json-file log
   rotation of 50 MiB x 5.
 - `deploy/nginx/snippets/insight-api.conf` is the shared `/apis` reverse proxy, and the
-  security header snippet is shared by both app servers.
+  security header snippet is shared by the visual and `/mgt` location blocks.
 
 ## Deferred (do not add yet)
 

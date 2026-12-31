@@ -97,13 +97,9 @@ async fn main() -> anyhow::Result<()> {
     let logout_session_links: Arc<dyn BrainIdSessionLinkRepository> =
         Arc::new(PostgresBrainIdSessionLinkRepository::new(pool.clone()));
     let auth = Arc::new(
-        retry_until_ready("BrainID OIDC discovery", STARTUP_ATTEMPTS, || {
-            let oidc = settings.oidc.clone();
-            async move { AuthState::from_settings(&oidc).await }
-        })
-        .await
-        .context("initialize BrainID OIDC")?
-        .with_logout_session_links(logout_session_links),
+        AuthState::from_settings(&settings.oidc)
+            .context("initialize BrainID authentication SDK")?
+            .with_logout_session_links(logout_session_links),
     );
 
     let douyin_base_url =

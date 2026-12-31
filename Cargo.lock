@@ -547,6 +547,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
+name = "brainid-oapi-sdk"
+version = "0.1.13"
+source = "git+https://github.com/tolimsuite/BrainID.git?tag=v0.1.13-ga#45183ce9b9a7478636027156d466aadbfb68818e"
+dependencies = [
+ "aes 0.8.4",
+ "async-trait",
+ "base64 0.22.1",
+ "cbc",
+ "chrono",
+ "flate2",
+ "hmac 0.12.1",
+ "reqwest 0.12.28",
+ "roxmltree",
+ "rsa 0.9.10",
+ "serde",
+ "serde_json",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "url",
+ "uuid",
+ "x509-parser",
+]
+
+[[package]]
 name = "bs58"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2410,12 +2436,14 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "brainid-oapi-sdk",
  "chrono",
  "futures-util",
  "insight-application",
  "insight-domain",
  "insight-shared",
  "openidconnect",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -4428,6 +4456,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -4503,6 +4532,12 @@ dependencies = [
  "typeid",
  "unicode-ident",
 ]
+
+[[package]]
+name = "roxmltree"
+version = "0.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rsa"

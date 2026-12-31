@@ -1932,7 +1932,7 @@ mod tests {
         .expect("logout URL is valid");
         assert_eq!(
             logout_url.as_str().split('?').next(),
-            Some("https://brainid.test/oauth2/logout")
+            Some("https://brainid.test/connect/logout")
         );
         let logout_query: std::collections::HashMap<_, _> = logout_url.query_pairs().collect();
         assert_eq!(
@@ -2029,15 +2029,15 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/oauth2/introspect"))
+            .and(path("/connect/insight/introspect"))
             .and(body_string_contains("test-access-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active": true})))
             .expect(1)
             .mount(&server)
             .await;
         let app = test_app_with_auth(Arc::new(AuthState::test_state_with_endpoints(
-            &format!("{}/oauth2/introspect", server.uri()),
-            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
         )));
         let cookie = login_cookie(&app, "admin").await;
 
@@ -2065,14 +2065,14 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/oauth2/introspect"))
+            .and(path("/connect/insight/introspect"))
             .and(body_string_contains("test-access-token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active": false})))
             .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("POST"))
-            .and(path("/oauth2/token"))
+            .and(path("/connect/insight/token"))
             .and(body_string_contains("test-refresh-token"))
             .respond_with(ResponseTemplate::new(400).set_body_json(json!({
                 "error": "invalid_grant"
@@ -2081,8 +2081,8 @@ mod tests {
             .mount(&server)
             .await;
         let app = test_app_with_auth(Arc::new(AuthState::test_state_with_endpoints(
-            &format!("{}/oauth2/introspect", server.uri()),
-            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
         )));
         let old_cookie = login_cookie(&app, "admin").await;
         let cookie = login_cookie(&app, "admin").await;
@@ -2159,15 +2159,15 @@ mod tests {
             .await;
         let sessions = Arc::new(RecordingLogoutSessions::default());
         let auth = AuthState::test_state_with_jwks(
-            &format!("{}/oauth2/introspect", server.uri()),
-            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
             &format!("{}/oauth2/jwks", server.uri()),
         )
         .with_logout_session_links(sessions.clone());
         let app = test_app_with_auth(Arc::new(auth));
         let uri = format!("{API_PREFIX}/auth/logout-notification");
         let claims = json!({
-            "iss": "https://brainid.test",
+            "iss": "https://brainid.test/connect/insight",
             "aud": ["brainid-app-1", "insight"],
             "iat": chrono::Utc::now().timestamp(),
             "jti": "notification-1",
@@ -2238,14 +2238,14 @@ mod tests {
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/oauth2/introspect"))
+            .and(path("/connect/insight/introspect"))
             .respond_with(ResponseTemplate::new(500))
             .expect(1)
             .mount(&server)
             .await;
         let app = test_app_with_auth(Arc::new(AuthState::test_state_with_endpoints(
-            &format!("{}/oauth2/introspect", server.uri()),
-            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
         )));
         let cookie = login_cookie(&app, "admin").await;
 

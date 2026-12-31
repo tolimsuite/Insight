@@ -1,28 +1,17 @@
-//! BrainID OpenID Connect login and server-side session identity.
+//! BrainID login through the official Rust SDK and server-side session identity.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-use openidconnect::core::{
-    CoreAuthDisplay, CoreAuthPrompt, CoreClaimName, CoreClaimType, CoreClientAuthMethod,
-    CoreErrorResponseType, CoreGenderClaim, CoreGrantType, CoreJsonWebKey,
-    CoreJweContentEncryptionAlgorithm, CoreJweKeyManagementAlgorithm, CoreJwsSigningAlgorithm,
-    CoreResponseMode, CoreResponseType, CoreRevocableToken, CoreRevocationErrorResponse,
-    CoreSubjectIdentifierType, CoreTokenIntrospectionResponse, CoreTokenType,
-};
-use openidconnect::{
-    AccessToken, AccessTokenHash, AdditionalClaims, AdditionalProviderMetadata, AuthorizationCode,
-    Client, ClientId, ClientSecret, CsrfToken, EmptyExtraTokenFields, EndSessionUrl,
-    EndpointMaybeSet, EndpointNotSet, EndpointSet, IdTokenClaims, IdTokenFields, IntrospectionUrl,
-    IssuerUrl, JsonWebKey, JsonWebKeySet, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, PostLogoutRedirectUrl, ProviderMetadata, RedirectUrl, RefreshToken,
-    RequestTokenError, Scope, StandardErrorResponse, StandardTokenResponse,
-    TokenIntrospectionResponse, TokenResponse,
+use brainid_oapi_sdk::{
+    BrainIDAuth, BrainIDConfig, BrainIDError, InMemoryLogoutStore, InMemoryPendingLoginStore,
+    LogoutTokenOutcome, Session as SdkSession, SessionStore as SdkSessionStore,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 use tower_sessions::Session;
 
@@ -34,6 +23,7 @@ const PENDING_AUTHORIZATION_KEY: &str = "insight.pending_authorization";
 pub(crate) const SESSION_ID_TOKEN_KEY: &str = "insight.id_token_hint";
 pub(crate) const SESSION_POST_LOGOUT_REDIRECT_URI_KEY: &str = "insight.post_logout_redirect_uri";
 pub(crate) const SESSION_TOKENS_KEY: &str = "insight.tokens";
+#[cfg(test)]
 const BACKCHANNEL_LOGOUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
 const LOGOUT_NOTIFICATION_MAX_AGE_SECS: i64 = 300;
 const LOGOUT_NOTIFICATION_FUTURE_SKEW_SECS: i64 = 60;
@@ -43,29 +33,6 @@ pub(crate) struct SessionTokens {
     pub(crate) access_token: String,
     pub(crate) refresh_token: Option<String>,
 }
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct InsightProviderMetadata {
-    end_session_endpoint: Option<EndSessionUrl>,
-    introspection_endpoint: Option<IntrospectionUrl>,
-}
-
-impl AdditionalProviderMetadata for InsightProviderMetadata {}
-
-type ProviderMetadataWithIntrospection = ProviderMetadata<
-    InsightProviderMetadata,
-    CoreAuthDisplay,
-    CoreClientAuthMethod,
-    CoreClaimName,
-    CoreClaimType,
-    CoreGrantType,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJweKeyManagementAlgorithm,
-    CoreJsonWebKey,
-    CoreResponseMode,
-    CoreResponseType,
-    CoreSubjectIdentifierType,
->;
 
 /// The two configured BrainID login flows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +55,7 @@ impl Audience {
     }
 }
 
-/// The role granted by the validated `user_type` claim.
+/// The role granted by the validated user_type claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UserType {
@@ -124,7 +91,7 @@ pub struct SessionIdentity {
     pub subject: String,
     /// Preferred username from the ID token, when present.
     pub username: Option<String>,
-    /// Parsed role from the validated `user_type` claim.
+    /// Parsed role from the validated user_type claim.
     pub user_type: Option<UserType>,
 }
 
@@ -132,114 +99,56 @@ pub struct SessionIdentity {
 struct PendingAuthorization {
     audience: Audience,
     state: String,
-    nonce: String,
-    pkce_verifier: String,
 }
 
-/// Additional validated ID token claims supplied by BrainID.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InsightClaims {
-    /// The BrainID role claim: `user` or `admin`.
-    #[serde(default)]
-    pub user_type: Option<String>,
-    /// BrainID hashed central session identifier (OIDC `sid` claim).
-    #[serde(default)]
-    pub sid: Option<String>,
+/// The SDK stores its own session copy; Insight keeps the durable session in tower-sessions.
+struct DiscardSdkSessionStore;
+
+#[async_trait]
+impl SdkSessionStore for DiscardSdkSessionStore {
+    async fn save_session(&self, _session: SdkSession) -> Result<(), BrainIDError> {
+        Ok(())
+    }
+
+    async fn get_session(&self, _session_id: &str) -> Result<Option<SdkSession>, BrainIDError> {
+        Ok(None)
+    }
+
+    async fn delete_session(&self, _session_id: &str) -> Result<bool, BrainIDError> {
+        Ok(false)
+    }
+
+    async fn delete_sessions_by_sid(&self, _sid: &str) -> Result<usize, BrainIDError> {
+        Ok(0)
+    }
+
+    async fn delete_sessions_by_subject(&self, _subject: &str) -> Result<usize, BrainIDError> {
+        Ok(0)
+    }
 }
 
-impl AdditionalClaims for InsightClaims {}
-
-type InsightIdTokenFields = IdTokenFields<
-    InsightClaims,
-    EmptyExtraTokenFields,
-    CoreGenderClaim,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJwsSigningAlgorithm,
->;
-type InsightTokenResponse = StandardTokenResponse<InsightIdTokenFields, CoreTokenType>;
-type InsightIdTokenClaims = IdTokenClaims<InsightClaims, CoreGenderClaim>;
-
-type OidcClientWithoutIntrospection = Client<
-    InsightClaims,
-    CoreAuthDisplay,
-    CoreGenderClaim,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJsonWebKey,
-    CoreAuthPrompt,
-    StandardErrorResponse<CoreErrorResponseType>,
-    InsightTokenResponse,
-    CoreTokenIntrospectionResponse,
-    CoreRevocableToken,
-    CoreRevocationErrorResponse,
-    EndpointSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointNotSet,
-    EndpointMaybeSet,
-    EndpointMaybeSet,
->;
-
-type ConfiguredOidcClient = Client<
-    InsightClaims,
-    CoreAuthDisplay,
-    CoreGenderClaim,
-    CoreJweContentEncryptionAlgorithm,
-    CoreJsonWebKey,
-    CoreAuthPrompt,
-    StandardErrorResponse<CoreErrorResponseType>,
-    InsightTokenResponse,
-    CoreTokenIntrospectionResponse,
-    CoreRevocableToken,
-    CoreRevocationErrorResponse,
-    EndpointSet,
-    EndpointNotSet,
-    EndpointSet,
-    EndpointNotSet,
-    EndpointMaybeSet,
-    EndpointMaybeSet,
->;
-
-/// Shared OIDC clients and state used by the authentication handlers.
+/// Shared SDK clients and state used by the authentication handlers.
 #[derive(Clone)]
 pub struct AuthState {
-    user_client: ConfiguredOidcClient,
-    admin_client: ConfiguredOidcClient,
-    http_client: openidconnect::reqwest::Client,
-    scopes: Vec<Scope>,
-    end_session_endpoint: EndSessionUrl,
-    client_id: String,
-    issuer: String,
-    logout_notification_jwks_uri: Option<String>,
-    user_post_logout_redirect_uri: PostLogoutRedirectUrl,
-    admin_post_logout_redirect_uri: PostLogoutRedirectUrl,
+    user_sdk: Arc<BrainIDAuth>,
+    admin_sdk: Arc<BrainIDAuth>,
+    http_client: reqwest::Client,
     session_validation_lock: Arc<tokio::sync::Mutex<()>>,
     logout_session_links: Option<Arc<dyn BrainIdSessionLinkRepository>>,
 }
 
-/// Errors returned while initializing the OIDC integration.
+/// Errors returned while initializing the BrainID SDK integration.
 #[derive(Debug, Error)]
 pub enum AuthInitError {
-    /// The issuer URL is invalid.
+    /// The issuer URL is invalid or is not a BrainID /connect application issuer.
     #[error("invalid OIDC issuer URL: {0}")]
     InvalidIssuer(String),
-    /// A redirect URI is invalid.
-    #[error("invalid redirect URI: {0}")]
-    InvalidRedirectUri(String),
+    /// The SDK configuration could not be built.
+    #[error("failed to load BrainID SDK configuration: {0}")]
+    SdkConfig(String),
     /// The async HTTP client could not be built.
     #[error("failed to build OIDC HTTP client: {0}")]
     HttpClient(String),
-    /// Provider discovery or JWKS retrieval failed.
-    #[error("OIDC provider discovery failed: {0}")]
-    Discovery(String),
-    /// The provider does not expose RP-initiated logout.
-    #[error("OIDC provider metadata has no end_session_endpoint")]
-    MissingEndSessionEndpoint,
-    /// The provider does not expose token introspection.
-    #[error("OIDC provider metadata has no introspection_endpoint")]
-    MissingIntrospectionEndpoint,
-    /// A registered post-logout redirect URI is invalid.
-    #[error("invalid post-logout redirect URI: {0}")]
-    InvalidPostLogoutRedirectUri(String),
 }
 
 /// Errors returned while completing the authorization code flow.
@@ -293,39 +202,35 @@ pub enum AuthFlowError {
 }
 
 impl AuthState {
-    /// Discover BrainID metadata and build the audience-specific OIDC clients from one app.
-    pub async fn from_settings(settings: &OidcSettings) -> Result<Self, AuthInitError> {
-        let http_client = openidconnect::reqwest::ClientBuilder::new()
-            .redirect(openidconnect::reqwest::redirect::Policy::none())
+    /// Build the official SDK clients for both frontend callbacks from one BrainID application.
+    pub fn from_settings(settings: &OidcSettings) -> Result<Self, AuthInitError> {
+        let (auth_base_url, app_code) = parse_brainid_issuer(&settings.issuer_url)?;
+        let user_sdk = build_sdk(
+            settings,
+            &auth_base_url,
+            &app_code,
+            &settings.user_redirect_uri,
+            &settings.user_post_logout_redirect_uri,
+            None,
+            None,
+        )?;
+        let admin_sdk = build_sdk(
+            settings,
+            &auth_base_url,
+            &app_code,
+            &settings.admin_redirect_uri,
+            &settings.admin_post_logout_redirect_uri,
+            None,
+            None,
+        )?;
+        let http_client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| AuthInitError::HttpClient(error.to_string()))?;
-        let metadata = Self::discover_metadata(&settings.issuer_url, &http_client).await?;
-        let issuer = metadata.issuer().as_str().to_owned();
-        let logout_notification_jwks_uri =
-            derive_logout_notification_jwks_uri(&settings.issuer_url);
-        let end_session_endpoint = metadata
-            .additional_metadata()
-            .end_session_endpoint
-            .clone()
-            .ok_or(AuthInitError::MissingEndSessionEndpoint)?;
-        let user_post_logout_redirect_uri =
-            Self::parse_post_logout_redirect_uri(&settings.user_post_logout_redirect_uri)?;
-        let admin_post_logout_redirect_uri =
-            Self::parse_post_logout_redirect_uri(&settings.admin_post_logout_redirect_uri)?;
-        let user_client = Self::build_client(&metadata, settings, &settings.user_redirect_uri)?;
-        let admin_client = Self::build_client(&metadata, settings, &settings.admin_redirect_uri)?;
-
         Ok(Self {
-            user_client,
-            admin_client,
+            user_sdk,
+            admin_sdk,
             http_client,
-            scopes: settings.scopes.iter().cloned().map(Scope::new).collect(),
-            end_session_endpoint,
-            client_id: settings.client_id.clone(),
-            issuer,
-            logout_notification_jwks_uri,
-            user_post_logout_redirect_uri,
-            admin_post_logout_redirect_uri,
             session_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
             logout_session_links: None,
         })
@@ -340,85 +245,36 @@ impl AuthState {
         self
     }
 
-    async fn discover_metadata(
-        issuer_url: &str,
-        http_client: &openidconnect::reqwest::Client,
-    ) -> Result<ProviderMetadataWithIntrospection, AuthInitError> {
-        let issuer = IssuerUrl::new(issuer_url.to_string())
-            .map_err(|error| AuthInitError::InvalidIssuer(error.to_string()))?;
-        ProviderMetadataWithIntrospection::discover_async(issuer, http_client)
-            .await
-            .map_err(|error| AuthInitError::Discovery(error.to_string()))
-    }
-
-    fn build_client(
-        metadata: &ProviderMetadataWithIntrospection,
-        settings: &OidcSettings,
-        redirect_uri: &str,
-    ) -> Result<ConfiguredOidcClient, AuthInitError> {
-        let introspection_endpoint = metadata
-            .additional_metadata()
-            .introspection_endpoint
-            .clone()
-            .ok_or(AuthInitError::MissingIntrospectionEndpoint)?;
-        let redirect_uri = RedirectUrl::new(redirect_uri.to_string())
-            .map_err(|error| AuthInitError::InvalidRedirectUri(error.to_string()))?;
-        let client = OidcClientWithoutIntrospection::from_provider_metadata(
-            metadata.clone(),
-            ClientId::new(settings.client_id.clone()),
-            Some(ClientSecret::new(settings.client_secret.clone())),
-        )
-        .set_redirect_uri(redirect_uri);
-        Ok(client.set_introspection_url(introspection_endpoint))
-    }
-
-    fn parse_post_logout_redirect_uri(value: &str) -> Result<PostLogoutRedirectUrl, AuthInitError> {
-        PostLogoutRedirectUrl::new(value.to_string())
-            .map_err(|error| AuthInitError::InvalidPostLogoutRedirectUri(error.to_string()))
-    }
-
-    fn client(&self, audience: Audience) -> &ConfiguredOidcClient {
+    fn sdk(&self, audience: Audience) -> &Arc<BrainIDAuth> {
         match audience {
-            Audience::User => &self.user_client,
-            Audience::Admin => &self.admin_client,
+            Audience::User => &self.user_sdk,
+            Audience::Admin => &self.admin_sdk,
         }
     }
 
-    /// Create a PKCE authorization request and store its one-time state in the session.
+    /// Start a PKCE authorization-code flow through the official SDK.
     pub async fn begin_login(
         &self,
         session: &Session,
         audience: Audience,
     ) -> Result<String, AuthFlowError> {
-        let client = self.client(audience);
-        let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
-        let request = client.authorize_url(
-            openidconnect::core::CoreAuthenticationFlow::AuthorizationCode,
-            CsrfToken::new_random,
-            Nonce::new_random,
-        );
-        let request = self
-            .scopes
-            .iter()
-            .fold(request, |request, scope| request.add_scope(scope.clone()))
-            .set_pkce_challenge(pkce_challenge);
-        let (authorization_url, state, nonce) = request.url();
-
+        let start = self
+            .sdk(audience)
+            .start_login(None)
+            .await
+            .map_err(|error| AuthFlowError::Session(error.to_string()))?;
         let pending = PendingAuthorization {
             audience,
-            state: state.secret().to_owned(),
-            nonce: nonce.secret().to_owned(),
-            pkce_verifier: pkce_verifier.secret().to_owned(),
+            state: start.state,
         };
         session
             .insert(PENDING_AUTHORIZATION_KEY, &pending)
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
-
-        Ok(authorization_url.to_string())
+        Ok(start.url)
     }
 
-    /// Validate the callback and turn it into a server-side session identity.
+    /// Validate the callback through the SDK and turn it into a server-side session identity.
     pub async fn finish_login(
         &self,
         session: &Session,
@@ -445,64 +301,51 @@ impl AuthState {
         }
         let code = code.ok_or(AuthFlowError::MissingCode)?;
 
-        let client = self.client(audience);
-        let token_response = client
-            .exchange_code(AuthorizationCode::new(code))
-            .map_err(|error| AuthFlowError::TokenExchange(error.to_string()))?
-            .set_pkce_verifier(PkceCodeVerifier::new(pending.pkce_verifier))
-            .request_async(&self.http_client)
+        let mut params = HashMap::new();
+        params.insert("code".to_string(), code);
+        params.insert("state".to_string(), state);
+        let callback = self
+            .sdk(audience)
+            .handle_callback(&params)
             .await
-            .map_err(|error| AuthFlowError::TokenExchange(error.to_string()))?;
-
-        let id_token = token_response
-            .id_token()
-            .ok_or(AuthFlowError::MissingIdToken)?;
-        let verifier = client.id_token_verifier();
-        let claims: &InsightIdTokenClaims = id_token
-            .claims(&verifier, &Nonce::new(pending.nonce))
-            .map_err(|error| AuthFlowError::InvalidIdToken(error.to_string()))?;
-
-        if let Some(expected_hash) = claims.access_token_hash() {
-            let algorithm = id_token
-                .signing_alg()
-                .map_err(|error| AuthFlowError::InvalidIdToken(error.to_string()))?;
-            let key = id_token
-                .signing_key(&verifier)
-                .map_err(|error| AuthFlowError::InvalidIdToken(error.to_string()))?;
-            let actual_hash =
-                AccessTokenHash::from_token(token_response.access_token(), algorithm, key)
-                    .map_err(|error| AuthFlowError::InvalidIdToken(error.to_string()))?;
-            if actual_hash != *expected_hash {
-                return Err(AuthFlowError::AccessTokenMismatch);
-            }
-        }
-
-        let user_type = claims
-            .additional_claims()
-            .user_type
-            .as_deref()
-            .and_then(UserType::from_claim);
-        let brainid_sid = claims.additional_claims().sid.clone();
+            .map_err(map_callback_error)?;
         let identity = SessionIdentity {
-            subject: claims.subject().as_str().to_owned(),
-            username: claims
-                .preferred_username()
-                .map(|username| username.as_str().to_owned()),
-            user_type,
+            subject: callback.session.subject.clone(),
+            username: callback
+                .session
+                .claims
+                .get("preferred_username")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            user_type: callback
+                .session
+                .claims
+                .get("user_type")
+                .and_then(Value::as_str)
+                .and_then(UserType::from_claim),
         };
+        let brainid_sid = callback.session.sid.clone().or_else(|| {
+            callback
+                .session
+                .claims
+                .get("sid")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+        if callback.session.id_token.trim().is_empty() {
+            return Err(AuthFlowError::MissingIdToken);
+        }
         session
             .insert(SESSION_IDENTITY_KEY, &identity)
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
         session
-            .insert(SESSION_ID_TOKEN_KEY, &id_token.to_string())
+            .insert(SESSION_ID_TOKEN_KEY, &callback.session.id_token)
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
         let session_tokens = SessionTokens {
-            access_token: token_response.access_token().secret().to_owned(),
-            refresh_token: token_response
-                .refresh_token()
-                .map(|token| token.secret().to_owned()),
+            access_token: callback.session.access_token,
+            refresh_token: callback.session.refresh_token,
         };
         session
             .insert(SESSION_TOKENS_KEY, &session_tokens)
@@ -511,7 +354,7 @@ impl AuthState {
         session
             .insert(
                 SESSION_POST_LOGOUT_REDIRECT_URI_KEY,
-                self.post_logout_redirect_uri(audience).as_str().to_owned(),
+                self.sdk(audience).config().post_logout_redirect_uri.clone(),
             )
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
@@ -581,38 +424,66 @@ impl AuthState {
 
     async fn is_access_token_active(&self, access_token: &str) -> Result<bool, AuthFlowError> {
         let introspection = self
-            .user_client
-            .introspect(&AccessToken::new(access_token.to_owned()))
-            .request_async(&self.http_client)
+            .user_sdk
+            .introspect_token(access_token)
             .await
             .map_err(|error| AuthFlowError::TokenIntrospection(error.to_string()))?;
-        Ok(introspection.active())
+        Ok(introspection.get("active").and_then(Value::as_bool) == Some(true))
     }
 
     async fn refresh_session_tokens(
         &self,
         refresh_token: &str,
     ) -> Result<Option<SessionTokens>, AuthFlowError> {
-        let refresh_token_request = RefreshToken::new(refresh_token.to_owned());
-        let request = self
-            .user_client
-            .exchange_refresh_token(&refresh_token_request)
+        let config = self.user_sdk.config();
+        let response = self
+            .http_client
+            .post(config.token_endpoint())
+            .basic_auth(&config.client_id, Some(&config.client_secret))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+            ])
+            .send()
+            .await
             .map_err(|error| AuthFlowError::TokenRefresh(error.to_string()))?;
-        let response = match request.request_async(&self.http_client).await {
-            Ok(response) => response,
-            Err(RequestTokenError::ServerResponse(error))
-                if error.error() == &CoreErrorResponseType::InvalidGrant =>
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| AuthFlowError::TokenRefresh(error.to_string()))?;
+        let body: Value = serde_json::from_str(&text).map_err(|_| {
+            AuthFlowError::TokenRefresh("token endpoint returned invalid JSON".to_string())
+        })?;
+        if !status.is_success() {
+            if status == reqwest::StatusCode::BAD_REQUEST
+                && body.get("error").and_then(Value::as_str) == Some("invalid_grant")
             {
                 return Ok(None);
             }
-            Err(error) => return Err(AuthFlowError::TokenRefresh(error.to_string())),
-        };
+            return Err(AuthFlowError::TokenRefresh(format!(
+                "token endpoint returned HTTP {}",
+                status.as_u16()
+            )));
+        }
+        let access_token = body
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| {
+                AuthFlowError::TokenRefresh("token response has no access token".to_string())
+            })?
+            .to_string();
+        let refresh_token = body
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .or_else(|| Some(refresh_token.to_owned()));
         Ok(Some(SessionTokens {
-            access_token: response.access_token().secret().to_owned(),
-            refresh_token: response
-                .refresh_token()
-                .map(|token| token.secret().to_owned())
-                .or_else(|| Some(refresh_token.to_owned())),
+            access_token,
+            refresh_token,
         }))
     }
 
@@ -689,127 +560,89 @@ impl AuthState {
             .get::<SessionIdentity>(SESSION_IDENTITY_KEY)
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
-        let configured_redirects = [
-            &self.user_post_logout_redirect_uri,
-            &self.admin_post_logout_redirect_uri,
-        ];
-        // Settings can change while a session is still alive; accept only URIs from the
-        // current configuration, preferring the one for this frontend's host.
-        let post_logout_redirect_uri = stored_post_logout_redirect_uri
-            .as_deref()
-            .filter(|uri| {
-                configured_redirects
-                    .iter()
-                    .any(|configured| configured.as_str() == *uri)
-            })
-            .or_else(|| {
-                request_host.and_then(|host| {
-                    configured_redirects
-                        .iter()
-                        .find(|uri| request_host_matches_redirect_uri(host, uri))
-                        .map(|uri| uri.as_str())
-                })
-            })
-            .unwrap_or_else(|| {
-                if identity.and_then(|identity| identity.user_type) == Some(UserType::Admin) {
-                    self.admin_post_logout_redirect_uri.as_str()
-                } else {
-                    self.user_post_logout_redirect_uri.as_str()
-                }
-            });
-        let mut logout_url = self.end_session_endpoint.url().clone();
-        {
-            let mut query = logout_url.query_pairs_mut();
-            query.append_pair("id_token_hint", &id_token_hint);
-            query.append_pair("client_id", &self.client_id);
-            query.append_pair("post_logout_redirect_uri", post_logout_redirect_uri);
-        }
+        let sdk = self.select_logout_sdk(
+            stored_post_logout_redirect_uri.as_deref(),
+            request_host,
+            identity.and_then(|identity| identity.user_type),
+        );
+        let logout_url = sdk.logout_redirect_url(Some(&id_token_hint));
         session
             .flush()
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))?;
-        Ok(logout_url.to_string())
+        Ok(logout_url)
     }
 
-    fn post_logout_redirect_uri(&self, audience: Audience) -> &PostLogoutRedirectUrl {
-        match audience {
-            Audience::User => &self.user_post_logout_redirect_uri,
-            Audience::Admin => &self.admin_post_logout_redirect_uri,
+    fn select_logout_sdk(
+        &self,
+        stored_redirect_uri: Option<&str>,
+        request_host: Option<&str>,
+        user_type: Option<UserType>,
+    ) -> &Arc<BrainIDAuth> {
+        let user_redirect_uri = self.user_sdk.config().post_logout_redirect_uri.as_str();
+        let admin_redirect_uri = self.admin_sdk.config().post_logout_redirect_uri.as_str();
+        if let Some(stored) = stored_redirect_uri {
+            if stored == user_redirect_uri {
+                return &self.user_sdk;
+            }
+            if stored == admin_redirect_uri {
+                return &self.admin_sdk;
+            }
+        }
+        if let Some(host) = request_host {
+            if request_host_matches_redirect_uri(host, user_redirect_uri) {
+                return &self.user_sdk;
+            }
+            if request_host_matches_redirect_uri(host, admin_redirect_uri) {
+                return &self.admin_sdk;
+            }
+        }
+        if user_type == Some(UserType::Admin) {
+            &self.admin_sdk
+        } else {
+            &self.user_sdk
         }
     }
 
-    /// Verify a BrainID logout notification JWT against the discovered signing keys.
+    /// Verify a BrainID logout notification JWT with the official SDK.
     pub async fn verify_logout_notification(
         &self,
         token: &str,
     ) -> Result<LogoutNotification, AuthFlowError> {
-        let invalid = |message: &str| AuthFlowError::InvalidLogoutNotification(message.to_string());
-        let mut parts = token.split('.');
-        let (Some(header_part), Some(payload_part), Some(signature_part), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(invalid("the logout notification is not a JWS"));
-        };
-        let header_bytes = URL_SAFE_NO_PAD
-            .decode(header_part.as_bytes())
-            .map_err(|_| invalid("the logout notification header is not base64url"))?;
-        let header: LogoutNotificationHeader = serde_json::from_slice(&header_bytes)
-            .map_err(|_| invalid("the logout notification header is invalid"))?;
-        if header.alg != CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256 {
-            return Err(invalid("the logout notification must be signed with RS256"));
-        }
-        if header.typ.as_deref() != Some("logout+jwt") {
-            return Err(invalid("the logout notification type is not logout+jwt"));
-        }
-        let payload_bytes = URL_SAFE_NO_PAD
-            .decode(payload_part.as_bytes())
-            .map_err(|_| invalid("the logout notification payload is not base64url"))?;
-        let claims: LogoutNotificationClaims = serde_json::from_slice(&payload_bytes)
-            .map_err(|_| invalid("the logout notification claims are invalid"))?;
-        let signature = URL_SAFE_NO_PAD
-            .decode(signature_part.as_bytes())
-            .map_err(|_| invalid("the logout notification signature is not base64url"))?;
-
-        let jwks = self.fetch_jwks().await?;
-        let signing_input = format!("{header_part}.{payload_part}");
-        let verified = jwks.keys().iter().any(|key| {
-            if let Some(kid) = header.kid.as_deref()
-                && key.key_id().map(|id| id.as_str()) != Some(kid)
-            {
-                return false;
+        let outcome = self
+            .user_sdk
+            .process_logout_token(token, None)
+            .await
+            .map_err(|error| match error {
+                BrainIDError::ServerError(message) => {
+                    AuthFlowError::LogoutNotificationKeys(message)
+                }
+                BrainIDError::StorageError(message) => AuthFlowError::Session(message),
+                other => AuthFlowError::InvalidLogoutNotification(other.public_reason()),
+            })?;
+        match outcome {
+            LogoutTokenOutcome::Ok { .. } | LogoutTokenOutcome::Duplicate => {}
+            LogoutTokenOutcome::TestChallenge { .. } => {
+                return Err(AuthFlowError::InvalidLogoutNotification(
+                    "logout test challenges are not accepted by this endpoint".to_string(),
+                ));
             }
-            key.verify_signature(&header.alg, signing_input.as_bytes(), &signature)
-                .is_ok()
-        });
-        if !verified {
-            return Err(invalid("the logout notification signature is invalid"));
         }
-        if claims.iss != self.issuer {
-            return Err(invalid("the logout notification issuer is not trusted"));
-        }
-        if !claims.aud.contains(&self.client_id) {
-            return Err(invalid("the logout notification audience is not Insight"));
-        }
-        if claims.event != "logout" {
-            return Err(invalid("the logout notification event is not logout"));
-        }
-        if !claims.events.contains_key(BACKCHANNEL_LOGOUT_EVENT) {
-            return Err(invalid(
-                "the logout notification has no back-channel logout event",
-            ));
-        }
+        let claims = decode_logout_claims(token)?;
         if claims.jti.trim().is_empty()
             || claims.sid.trim().is_empty()
             || claims.sub.trim().is_empty()
         {
-            return Err(invalid("the logout notification has an empty identifier"));
+            return Err(AuthFlowError::InvalidLogoutNotification(
+                "the logout notification has an empty identifier".to_string(),
+            ));
         }
         let now = chrono::Utc::now().timestamp();
         if claims.iat > now + LOGOUT_NOTIFICATION_FUTURE_SKEW_SECS
             || claims.iat < now - LOGOUT_NOTIFICATION_MAX_AGE_SECS
         {
-            return Err(invalid(
-                "the logout notification is outside its validity window",
+            return Err(AuthFlowError::InvalidLogoutNotification(
+                "the logout notification is outside its validity window".to_string(),
             ));
         }
         Ok(LogoutNotification {
@@ -832,32 +665,93 @@ impl AuthState {
             .await
             .map_err(|error| AuthFlowError::Session(error.to_string()))
     }
+}
 
-    async fn fetch_jwks(&self) -> Result<JsonWebKeySet<CoreJsonWebKey>, AuthFlowError> {
-        let Some(jwks_uri) = self.logout_notification_jwks_uri.as_deref() else {
-            return Err(AuthFlowError::LogoutNotificationKeys(
-                "the issuer is not a BrainID /connect application issuer".to_string(),
-            ));
-        };
-        let response = self
-            .http_client
-            .get(jwks_uri)
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await
-            .map_err(|error| AuthFlowError::LogoutNotificationKeys(error.to_string()))?;
-        if !response.status().is_success() {
-            return Err(AuthFlowError::LogoutNotificationKeys(format!(
-                "BrainID JWKS returned HTTP {}",
-                response.status().as_u16()
-            )));
+fn build_sdk(
+    settings: &OidcSettings,
+    auth_base_url: &str,
+    app_code: &str,
+    redirect_uri: &str,
+    post_logout_redirect_uri: &str,
+    logout_jwks_uri: Option<&str>,
+    auth_internal_base_url: Option<&str>,
+) -> Result<Arc<BrainIDAuth>, AuthInitError> {
+    let mut config = BrainIDConfig::new(
+        auth_base_url,
+        app_code,
+        &settings.client_id,
+        &settings.client_secret,
+        redirect_uri,
+        post_logout_redirect_uri,
+    );
+    config.scopes = vec!["openid".to_string()];
+    for scope in &settings.scopes {
+        let scope = scope.trim();
+        if !scope.is_empty() && !config.scopes.iter().any(|existing| existing == scope) {
+            config.scopes.push(scope.to_string());
         }
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| AuthFlowError::LogoutNotificationKeys(error.to_string()))?;
-        serde_json::from_slice::<JsonWebKeySet<CoreJsonWebKey>>(&bytes)
-            .map_err(|error| AuthFlowError::LogoutNotificationKeys(error.to_string()))
+    }
+    config.protocol = "oidc".to_string();
+    if let Some(jwks_uri) = logout_jwks_uri {
+        config.logout_jwks_uri = jwks_uri.to_string();
+    }
+    if let Some(internal_base_url) = auth_internal_base_url {
+        config.auth_internal_base_url = internal_base_url.to_string();
+    }
+    BrainIDAuth::with_stores(
+        config,
+        Arc::new(DiscardSdkSessionStore),
+        Arc::new(InMemoryPendingLoginStore::new()),
+        Arc::new(InMemoryLogoutStore::new()),
+    )
+    .map(Arc::new)
+    .map_err(|error| AuthInitError::SdkConfig(error.to_string()))
+}
+
+fn parse_brainid_issuer(issuer_url: &str) -> Result<(String, String), AuthInitError> {
+    let url = reqwest::Url::parse(issuer_url.trim())
+        .map_err(|error| AuthInitError::InvalidIssuer(error.to_string()))?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err(AuthInitError::InvalidIssuer(
+            "the issuer must be an http(s) URL".to_string(),
+        ));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(AuthInitError::InvalidIssuer(
+            "the issuer must not contain a query or fragment".to_string(),
+        ));
+    }
+    let segments: Vec<&str> = url
+        .path_segments()
+        .map(|segments| segments.filter(|segment| !segment.is_empty()).collect())
+        .unwrap_or_default();
+    let [connect, app_code] = segments.as_slice() else {
+        return Err(AuthInitError::InvalidIssuer(
+            "the issuer must end with /connect/{app_code}".to_string(),
+        ));
+    };
+    if *connect != "connect" || app_code.is_empty() {
+        return Err(AuthInitError::InvalidIssuer(
+            "the issuer must end with /connect/{app_code}".to_string(),
+        ));
+    }
+    let app_code = (*app_code).to_string();
+    let mut base = url;
+    base.set_path("");
+    let auth_base_url = base.as_str().trim_end_matches('/').to_string();
+    Ok((auth_base_url, app_code))
+}
+
+fn map_callback_error(error: BrainIDError) -> AuthFlowError {
+    match error {
+        BrainIDError::InvalidRequest(_) => AuthFlowError::ProviderError,
+        BrainIDError::InvalidToken(message) => AuthFlowError::InvalidIdToken(message),
+        BrainIDError::StorageError(message) => AuthFlowError::Session(message),
+        BrainIDError::TokenExchangeError(message)
+        | BrainIDError::ServerError(message)
+        | BrainIDError::ConfigError(message)
+        | BrainIDError::InvalidMessage(message) => AuthFlowError::TokenExchange(message),
+        BrainIDError::OpenApiError(error) => AuthFlowError::TokenExchange(error.to_string()),
     }
 }
 
@@ -873,55 +767,37 @@ pub struct LogoutNotification {
 }
 
 #[derive(Debug, Deserialize)]
-struct LogoutNotificationHeader {
-    alg: CoreJwsSigningAlgorithm,
-    #[serde(default)]
-    typ: Option<String>,
-    #[serde(default)]
-    kid: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LogoutNotificationClaims {
-    iss: String,
-    aud: LogoutNotificationAudience,
+struct VerifiedLogoutClaims {
     iat: i64,
     jti: String,
-    event: String,
-    sub: String,
     sid: String,
-    events: BTreeMap<String, serde_json::Value>,
+    sub: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum LogoutNotificationAudience {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl LogoutNotificationAudience {
-    fn contains(&self, audience: &str) -> bool {
-        match self {
-            Self::One(value) => value == audience,
-            Self::Many(values) => values.iter().any(|value| value == audience),
-        }
-    }
-}
-
-fn request_host_matches_redirect_uri(host: &str, uri: &PostLogoutRedirectUrl) -> bool {
-    let url = uri.url();
-    let Ok(request_url) = openidconnect::url::Url::parse(&format!("{}://{host}", url.scheme()))
+fn decode_logout_claims(token: &str) -> Result<VerifiedLogoutClaims, AuthFlowError> {
+    let invalid = |message: &str| AuthFlowError::InvalidLogoutNotification(message.to_string());
+    let mut parts = token.split('.');
+    let (Some(_header), Some(payload), Some(_signature), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
     else {
+        return Err(invalid("the logout notification is not a JWS"));
+    };
+    let payload = URL_SAFE_NO_PAD
+        .decode(payload.as_bytes())
+        .map_err(|_| invalid("the logout notification payload is not base64url"))?;
+    serde_json::from_slice(&payload)
+        .map_err(|_| invalid("the logout notification claims are invalid"))
+}
+
+fn request_host_matches_redirect_uri(host: &str, redirect_uri: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(redirect_uri) else {
+        return false;
+    };
+    let Ok(request_url) = reqwest::Url::parse(&format!("{}://{host}", url.scheme())) else {
         return false;
     };
     request_url.host_str() == url.host_str()
         && request_url.port_or_known_default() == url.port_or_known_default()
-}
-
-fn derive_logout_notification_jwks_uri(issuer_url: &str) -> Option<String> {
-    let prefix = issuer_url.trim_end_matches('/').rsplit_once("/connect/")?.0;
-    Some(format!("{prefix}/connect/jwks"))
 }
 
 fn constant_time_eq(left: &str, right: &str) -> bool {
@@ -940,81 +816,115 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 #[cfg(test)]
 impl AuthState {
     pub(crate) fn test_state() -> Self {
-        Self::test_state_with_endpoints(
-            "https://brainid.test/oauth2/introspect",
-            "https://brainid.test/oauth2/token",
+        Self::test_state_for(
+            "https://brainid.test",
+            None,
+            None,
+            "https://insight.test/",
+            "https://insight.test/",
         )
     }
 
     pub(crate) fn test_state_with_endpoints(
         introspection_endpoint: &str,
-        token_endpoint: &str,
+        _token_endpoint: &str,
     ) -> Self {
-        Self::test_state_with_jwks(
-            introspection_endpoint,
-            token_endpoint,
-            "https://brainid.test/oauth2/jwks",
+        let base = test_origin(introspection_endpoint);
+        Self::test_state_for(
+            "https://brainid.test",
+            Some(&base),
+            None,
+            "https://insight.test/",
+            "https://insight.test/",
         )
     }
 
     pub(crate) fn test_state_with_jwks(
         introspection_endpoint: &str,
-        token_endpoint: &str,
+        _token_endpoint: &str,
         jwks_uri: &str,
     ) -> Self {
-        let metadata: ProviderMetadataWithIntrospection =
-            serde_json::from_value(serde_json::json!({
-                "issuer": "https://brainid.test",
-                "authorization_endpoint": "https://brainid.test/oauth2/authorize",
-                "token_endpoint": token_endpoint,
-                "jwks_uri": jwks_uri,
-                "end_session_endpoint": "https://brainid.test/oauth2/logout",
-                "introspection_endpoint": introspection_endpoint,
-                "response_types_supported": ["code"],
-                "subject_types_supported": ["public"],
-                "id_token_signing_alg_values_supported": ["RS256"]
-            }))
-            .expect("test provider metadata is valid");
+        let base = test_origin(introspection_endpoint);
+        Self::test_state_for(
+            "https://brainid.test",
+            Some(&base),
+            Some(jwks_uri),
+            "https://insight.test/",
+            "https://insight.test/",
+        )
+    }
+
+    pub(crate) fn test_state_with_post_logout_uris(
+        user_post_logout_uri: &str,
+        admin_post_logout_uri: &str,
+    ) -> Self {
+        Self::test_state_for(
+            "https://brainid.test",
+            None,
+            None,
+            user_post_logout_uri,
+            admin_post_logout_uri,
+        )
+    }
+
+    fn test_state_for(
+        base: &str,
+        auth_internal_base_url: Option<&str>,
+        logout_jwks_uri: Option<&str>,
+        user_post_logout_uri: &str,
+        admin_post_logout_uri: &str,
+    ) -> Self {
         let settings = OidcSettings {
-            issuer_url: "https://brainid.test".to_string(),
+            issuer_url: format!("{base}/connect/insight"),
             client_id: "insight".to_string(),
             client_secret: "client-secret".to_string(),
             user_redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/user"
                 .to_string(),
             admin_redirect_uri: "https://insight.test/apis/insight.tolim.cn/v1/auth/callback/admin"
                 .to_string(),
-            user_post_logout_redirect_uri: "https://insight.test/".to_string(),
-            admin_post_logout_redirect_uri: "https://insight.test/".to_string(),
+            user_post_logout_redirect_uri: user_post_logout_uri.to_string(),
+            admin_post_logout_redirect_uri: admin_post_logout_uri.to_string(),
             scopes: vec!["profile".to_string()],
         };
+        let (auth_base_url, app_code) =
+            parse_brainid_issuer(&settings.issuer_url).expect("test issuer parses");
+        let user_sdk = build_sdk(
+            &settings,
+            &auth_base_url,
+            &app_code,
+            &settings.user_redirect_uri,
+            &settings.user_post_logout_redirect_uri,
+            logout_jwks_uri,
+            auth_internal_base_url,
+        )
+        .expect("test user sdk builds");
+        let admin_sdk = build_sdk(
+            &settings,
+            &auth_base_url,
+            &app_code,
+            &settings.admin_redirect_uri,
+            &settings.admin_post_logout_redirect_uri,
+            logout_jwks_uri,
+            auth_internal_base_url,
+        )
+        .expect("test admin sdk builds");
         Self {
-            user_client: Self::build_client(&metadata, &settings, &settings.user_redirect_uri)
-                .expect("test user client builds"),
-            admin_client: Self::build_client(&metadata, &settings, &settings.admin_redirect_uri)
-                .expect("test admin client builds"),
-            http_client: openidconnect::reqwest::Client::new(),
-            scopes: vec![Scope::new("profile".to_string())],
-            end_session_endpoint: metadata
-                .additional_metadata()
-                .end_session_endpoint
-                .clone()
-                .expect("test metadata has an end-session endpoint"),
-            client_id: settings.client_id,
-            issuer: "https://brainid.test".to_string(),
-            logout_notification_jwks_uri: Some(jwks_uri.to_string()),
-            user_post_logout_redirect_uri: Self::parse_post_logout_redirect_uri(
-                &settings.user_post_logout_redirect_uri,
-            )
-            .expect("test user post-logout URI is valid"),
-            admin_post_logout_redirect_uri: Self::parse_post_logout_redirect_uri(
-                &settings.admin_post_logout_redirect_uri,
-            )
-            .expect("test admin post-logout URI is valid"),
+            user_sdk,
+            admin_sdk,
+            http_client: reqwest::Client::new(),
             session_validation_lock: Arc::new(tokio::sync::Mutex::new(())),
             logout_session_links: None,
         }
     }
 }
+
+#[cfg(test)]
+fn test_origin(endpoint: &str) -> String {
+    let mut url = reqwest::Url::parse(endpoint).expect("test endpoint is a valid URL");
+    url.set_path("");
+    url.as_str().trim_end_matches('/').to_string()
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use base64::Engine;
@@ -1083,21 +993,21 @@ mod tests {
 
     fn auth_for(server: &MockServer) -> AuthState {
         AuthState::test_state_with_endpoints(
-            &format!("{}/oauth2/introspect", server.uri()),
-            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
         )
     }
 
     fn introspection_mock(token: &str, active: bool) -> Mock {
         Mock::given(method("POST"))
-            .and(path("/oauth2/introspect"))
+            .and(path("/connect/insight/introspect"))
             .and(body_string_contains(token))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active": active})))
     }
 
     fn refresh_mock(refresh_token: &str, status: u16, body: serde_json::Value) -> Mock {
         Mock::given(method("POST"))
-            .and(path("/oauth2/token"))
+            .and(path("/connect/insight/token"))
             .and(body_string_contains(refresh_token))
             .respond_with(ResponseTemplate::new(status).set_body_json(body))
     }
@@ -1272,7 +1182,7 @@ mod tests {
     async fn revalidation_keeps_the_session_when_brainid_is_unavailable() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/oauth2/introspect"))
+            .and(path("/connect/insight/introspect"))
             .respond_with(ResponseTemplate::new(500))
             .expect(1)
             .mount(&server)
@@ -1336,7 +1246,7 @@ mod tests {
     async fn concurrent_revalidations_refresh_the_rotating_token_only_once() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/oauth2/introspect"))
+            .and(path("/connect/insight/introspect"))
             .and(body_string_contains("expired-access-token"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -1398,14 +1308,10 @@ mod tests {
     }
 
     fn auth_with_distinct_post_logout_uris() -> AuthState {
-        let mut auth = AuthState::test_state();
-        auth.user_post_logout_redirect_uri =
-            AuthState::parse_post_logout_redirect_uri("https://visual.insight.test/")
-                .expect("user post-logout URI is valid");
-        auth.admin_post_logout_redirect_uri =
-            AuthState::parse_post_logout_redirect_uri("https://mgt.insight.test/")
-                .expect("admin post-logout URI is valid");
-        auth
+        AuthState::test_state_with_post_logout_uris(
+            "https://visual.insight.test/",
+            "https://mgt.insight.test/",
+        )
     }
 
     #[tokio::test]
@@ -1485,7 +1391,7 @@ mod tests {
 
     fn logout_notification_claims(iat: i64) -> serde_json::Value {
         json!({
-            "iss": "https://brainid.test",
+            "iss": "https://brainid.test/connect/insight",
             "aud": ["brainid-app-1", "insight"],
             "iat": iat,
             "jti": "notification-1",
@@ -1506,8 +1412,8 @@ mod tests {
             .mount(server)
             .await;
         AuthState::test_state_with_jwks(
-            &format!("{}/oauth2/introspect", server.uri()),
-            &format!("{}/oauth2/token", server.uri()),
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
             &format!("{}/oauth2/jwks", server.uri()),
         )
     }
@@ -1552,26 +1458,43 @@ mod tests {
     }
 
     #[test]
-    fn logout_notification_jwks_comes_from_the_brainid_connect_namespace() {
+    fn brainid_issuer_must_be_an_application_connect_url() {
         assert_eq!(
-            derive_logout_notification_jwks_uri("http://sso.localhost:8080/connect/insight-admin")
-                .as_deref(),
-            Some("http://sso.localhost:8080/connect/jwks")
+            parse_brainid_issuer("http://sso.localhost:8080/connect/insight-admin")
+                .expect("connect issuer parses"),
+            (
+                "http://sso.localhost:8080".to_string(),
+                "insight-admin".to_string()
+            )
         );
-        assert_eq!(
-            derive_logout_notification_jwks_uri(
+        assert!(
+            parse_brainid_issuer(
                 "https://brainid.example.com/apis/brainid.tolim.cn/v1/authorize/insight/oidc"
-            ),
-            None
+            )
+            .is_err()
         );
     }
 
     #[test]
-    fn insight_claims_capture_the_brainid_session_identifier() {
-        let claims: InsightClaims =
-            serde_json::from_value(json!({"user_type": "admin", "sid": "sid-1"}))
-                .expect("claims deserialize");
-        assert_eq!(claims.sid.as_deref(), Some("sid-1"));
+    fn sdk_session_claims_capture_the_brainid_session_identifier() {
+        let session: SdkSession = serde_json::from_value(json!({
+            "session_id": "session-1",
+            "subject": "subject-1",
+            "sid": "sid-1",
+            "id_token": "id-token",
+            "access_token": "access-token",
+            "refresh_token": null,
+            "claims": {"user_type": "admin", "sid": "sid-1"},
+            "created_at": 1,
+            "last_accessed_at": 1,
+            "expires_at": 2
+        }))
+        .expect("SDK session deserializes");
+        assert_eq!(session.sid.as_deref(), Some("sid-1"));
+        assert_eq!(
+            session.claims.get("user_type").and_then(Value::as_str),
+            Some("admin")
+        );
     }
 
     #[tokio::test]
@@ -1705,5 +1628,113 @@ mod tests {
         );
         assert_eq!(links[0].1, "brainid-session-hash");
         assert_eq!(links[0].2, "subject-1");
+    }
+
+    #[tokio::test]
+    async fn login_callback_uses_the_official_sdk_and_verifies_the_id_token() {
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let repository = Arc::new(RecordingLogoutRepository::default());
+        let auth = AuthState::test_state_with_endpoints(
+            &format!("{}/connect/insight/introspect", server.uri()),
+            &format!("{}/connect/insight/token", server.uri()),
+        )
+        .with_logout_session_links(repository.clone());
+        let session = Session::new(None, Arc::new(MemoryStore::default()), None);
+        let login_url = auth
+            .begin_login(&session, Audience::Admin)
+            .await
+            .expect("login starts");
+        session.save().await.expect("session saved");
+        let parsed = reqwest::Url::parse(&login_url).expect("login URL parses");
+        assert_eq!(parsed.path(), "/connect/insight/authorize");
+        let query: std::collections::HashMap<_, _> = parsed.query_pairs().collect();
+        assert_eq!(
+            query.get("redirect_uri").map(|value| value.as_ref()),
+            Some("https://insight.test/apis/insight.tolim.cn/v1/auth/callback/admin")
+        );
+        let state = query.get("state").expect("state present").to_string();
+        let nonce = query.get("nonce").expect("nonce present").to_string();
+        let now = chrono::Utc::now().timestamp();
+        let id_token = test_support::sign_jwt(
+            &test_support::signing_key(),
+            &json!({
+                "alg": "RS256",
+                "typ": "JWT",
+                "kid": test_support::TEST_KID
+            }),
+            &json!({
+                "iss": "https://brainid.test/connect/insight",
+                "aud": "insight",
+                "sub": "subject-1",
+                "exp": now + 600,
+                "iat": now,
+                "nonce": nonce,
+                "user_type": "admin",
+                "preferred_username": "tester",
+                "sid": "brainid-session-hash"
+            }),
+        );
+        Mock::given(method("GET"))
+            .and(path("/connect/insight/jwks"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(test_support::jwks_json(&test_support::signing_key())),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/connect/insight/token"))
+            .and(body_string_contains("code-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id_token": id_token,
+                "access_token": "access-1",
+                "refresh_token": "refresh-1",
+                "token_type": "Bearer",
+                "expires_in": 600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let identity = auth
+            .finish_login(
+                &session,
+                Audience::Admin,
+                Some("code-1".to_string()),
+                Some(state),
+                false,
+            )
+            .await
+            .expect("callback succeeds");
+
+        assert_eq!(identity.subject, "subject-1");
+        assert_eq!(identity.username.as_deref(), Some("tester"));
+        assert_eq!(identity.user_type, Some(UserType::Admin));
+        let tokens = session
+            .get::<SessionTokens>(SESSION_TOKENS_KEY)
+            .await
+            .expect("session is readable")
+            .expect("tokens were stored");
+        assert_eq!(tokens.access_token, "access-1");
+        assert_eq!(tokens.refresh_token.as_deref(), Some("refresh-1"));
+        assert_eq!(
+            session
+                .get::<String>(SESSION_ID_TOKEN_KEY)
+                .await
+                .expect("session is readable")
+                .as_deref(),
+            Some(id_token.as_str())
+        );
+        {
+            let links = repository.links.lock().unwrap();
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].1, "brainid-session-hash");
+            assert_eq!(links[0].2, "subject-1");
+        }
+        server.verify().await;
     }
 }

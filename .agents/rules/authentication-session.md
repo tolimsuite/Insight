@@ -6,7 +6,12 @@ flows.
 ## Approved flow
 
 - Both the user side and the admin console sign in through BrainID OpenID Connect.
-- Use the `openidconnect` crate and Authorization Code flow with PKCE in `insight-control`.
+- Use the official `brainid-oapi-sdk` crate, consumed as a Cargo git dependency from
+  `https://github.com/tolimsuite/BrainID.git` pinned to an official tag, for Authorization Code
+  flow with PKCE, callback token exchange, ID-token validation, token introspection, end-session
+  URL construction and logout-token verification. Do not add another OIDC protocol
+  implementation. The refresh-token grant remains a thin HTTP adapter in `insight-control`
+  because the SDK does not expose token refresh.
 - Register one BrainID OIDC application/client for Insight. One issuer URL, client id and
   client secret serve both flows; the application registers explicit redirect URIs for the
   `user` and `admin` frontend callbacks and both post-logout redirect URIs. Validate redirect,
@@ -19,11 +24,10 @@ flows.
   audience, expiry, not-before, and nonce before reading claims. Store state, nonce, and PKCE
   verifier in the server-side session and consume them once.
 - Use `tower-sessions` 0.15.0 with its PostgreSQL SQLx store 0.16.0 for server-side sessions.
-  Set the session cookie HttpOnly, Secure, SameSite=Lax. Deployments with different `visual`
-  and `mgt` hostnames must set `session.cookie_domain` to their shared dotted parent (for
-  example `insight.localhost` with `visual.insight.localhost` and `mgt.insight.localhost`;
-  browsers reject `Domain=localhost`) so both frontends use the same session and one logout
-  ends both. Exchange the code server-side and
+  Set the session cookie HttpOnly, Secure, SameSite=Lax. The admin console is mounted at
+  `/mgt` on the same origin as visual, so the default deployment uses a host-only session
+  cookie; deployments that add other `visual`/`mgt` hostnames must set `session.cookie_domain`
+  to their shared dotted parent (browsers reject `Domain=localhost`). Exchange the code server-side and
   keep access and refresh tokens out of browser code. Store identity fields, access and refresh
   tokens, and the validated ID token in the server-side session. Its only browser exposure is the standard
   `id_token_hint` query parameter on BrainID's end-session URL, which the browser immediately
@@ -52,7 +56,7 @@ flows.
   session cookie with BrainID or another application to propagate logout.
 - There is no local password login, registration, password reset, or fallback role mechanism.
 - Logout revokes the shared server-side session and navigates the browser to BrainID's
-  discovered end-session endpoint with the server-held ID token hint and registered
+  SDK-derived end-session endpoint with the server-held ID token hint and registered
   post-logout redirect URI. The browser uses `location.replace` for this URL.
 
 ## Framework ownership
