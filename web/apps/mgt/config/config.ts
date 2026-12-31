@@ -6,6 +6,8 @@ const API_PROXY_TARGET = process.env.INSIGHT_API_PROXY_TARGET ?? 'http://127.0.0
 
 export default defineConfig({
   title: '洞悉 Insight',
+  base: '/mgt',
+  publicPath: '/mgt/',
   hash: true,
   esbuildMinifyIIFE: true,
   // Workspace packages are consumed as source; MFSU's dependency cache goes stale on their edits.

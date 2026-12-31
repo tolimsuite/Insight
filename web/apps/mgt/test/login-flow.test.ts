@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 
-import { redirectToLogin, shouldStartBrainIdLogin } from '../src/utils/login-flow';
+import {
+  isAuthCallbackPath,
+  redirectToLogin,
+  shouldStartBrainIdLogin,
+  takeLoginReturnPath
+} from '../src/utils/login-flow';
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
 const redirects: string[] = [];
@@ -53,5 +58,15 @@ describe('BrainID login redirect', () => {
     redirectToLogin(loginUrl);
     expect(redirects).toEqual([loginUrl]);
     expect(storage.get('insight.login.returnTo')).toBe('/rooms/7?status=live');
+  });
+
+  test('recognizes callback routes with and without the admin base path', () => {
+    expect(isAuthCallbackPath('/auth/callback/admin')).toBe(true);
+    expect(isAuthCallbackPath('/mgt/auth/callback/admin')).toBe(true);
+    expect(isAuthCallbackPath('/mgt/dashboard')).toBe(false);
+  });
+
+  test('falls back to the admin base path when no return path was stored', () => {
+    expect(takeLoginReturnPath()).toBe('/mgt/');
   });
 });

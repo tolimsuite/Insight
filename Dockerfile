@@ -39,7 +39,6 @@ ENV TZ=Asia/Shanghai \
     INSIGHT_HTTP__BIND=127.0.0.1:18080 \
     INSIGHT_HTTP_ONLY=true \
     INSIGHT_VISUAL_DOMAIN=visual.insight.localhost \
-    INSIGHT_MGT_DOMAIN=mgt.insight.localhost \
     INSIGHT_HTTPS_PUBLIC_PORT=8443 \
     INSIGHT_RECORDING__SPOOL_DIR=/data/recording-spool \
     INSIGHT_STORAGE__ROOT=/data/recordings \

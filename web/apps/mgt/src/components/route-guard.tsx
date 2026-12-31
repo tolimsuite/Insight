@@ -5,7 +5,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 
 import { LOGIN_AUDIENCE } from '@/constants';
-import { redirectToLogin, shouldStartBrainIdLogin } from '@/utils/login-flow';
+import { isAuthCallbackPath, redirectToLogin, shouldStartBrainIdLogin } from '@/utils/login-flow';
 
 export function RouteGuard({ children }: Readonly<{ children: ReactNode }>): ReactElement {
   const pathname = useSyncExternalStore(
@@ -14,7 +14,7 @@ export function RouteGuard({ children }: Readonly<{ children: ReactNode }>): Rea
   );
   const { currentUser, isAdmin, loading, loginUrl, logout, refresh, sessionError } = useAuth();
 
-  const isCallback = pathname.startsWith('/auth/callback/');
+  const isCallback = isAuthCallbackPath(pathname);
   const shouldLogin = shouldStartBrainIdLogin({ isCallback, loading, sessionError, currentUser });
   useEffect(() => {
     if (!shouldLogin) {

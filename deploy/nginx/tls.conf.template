@@ -20,7 +20,7 @@ gzip_types text/plain text/css application/javascript application/json applicati
 
 server {
     listen 8080 default_server;
-    server_name ${INSIGHT_VISUAL_DOMAIN} ${INSIGHT_MGT_DOMAIN};
+    server_name ${INSIGHT_VISUAL_DOMAIN};
 
     location = /healthz {
         access_log off;
@@ -50,30 +50,19 @@ server {
     root /app/frontends/visual;
     index index.html;
 
-    location / {
+    location = /mgt {
         include /etc/nginx/snippets/insight-security-headers.conf;
         add_header Cache-Control $insight_frontend_cache always;
-        try_files $uri $uri/ /index.html;
-    }
-}
-
-server {
-    listen 8443 ssl;
-    server_name ${INSIGHT_MGT_DOMAIN};
-    ssl_certificate /etc/nginx/certs/fullchain.pem;
-    ssl_certificate_key /etc/nginx/certs/privkey.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    client_max_body_size 64m;
-
-    location = /healthz {
-        access_log off;
-        return 200 "ok\n";
+        root /app/frontends;
+        try_files /mgt/index.html =404;
     }
 
-    include /etc/nginx/snippets/insight-api.conf;
-
-    root /app/frontends/mgt;
-    index index.html;
+    location ^~ /mgt/ {
+        include /etc/nginx/snippets/insight-security-headers.conf;
+        add_header Cache-Control $insight_frontend_cache always;
+        root /app/frontends;
+        try_files $uri $uri/ /mgt/index.html;
+    }
 
     location / {
         include /etc/nginx/snippets/insight-security-headers.conf;

@@ -4,7 +4,6 @@ set -euo pipefail
 /usr/local/bin/wait-for-port.sh 18080 180
 
 : "${INSIGHT_VISUAL_DOMAIN:?INSIGHT_VISUAL_DOMAIN is required}"
-: "${INSIGHT_MGT_DOMAIN:?INSIGHT_MGT_DOMAIN is required}"
 
 INSIGHT_HTTPS_REDIRECT_PORT=
 
@@ -32,7 +31,7 @@ case "${INSIGHT_HTTP_ONLY:-false}" in
 esac
 export INSIGHT_HTTPS_REDIRECT_PORT
 
-envsubst '${INSIGHT_VISUAL_DOMAIN} ${INSIGHT_MGT_DOMAIN} ${INSIGHT_HTTPS_REDIRECT_PORT}' \
+envsubst '${INSIGHT_VISUAL_DOMAIN} ${INSIGHT_HTTPS_REDIRECT_PORT}' \
   < "${template}" > /etc/nginx/conf.d/default.conf
 nginx -t
 exec nginx -g 'daemon off;'

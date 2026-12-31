@@ -6,7 +6,7 @@ import { defineConfig, devices } from '@playwright/test';
 const configDir = path.dirname(fileURLToPath(import.meta.url));
 const apiUrl = process.env.INSIGHT_E2E_API_URL ?? 'http://127.0.0.1:8080';
 const visualUrl = process.env.INSIGHT_E2E_VISUAL_URL ?? 'http://localhost:4200';
-const mgtUrl = process.env.INSIGHT_E2E_MGT_URL ?? 'http://localhost:4300';
+const mgtUrl = process.env.INSIGHT_E2E_MGT_URL ?? 'http://localhost:4300/mgt';
 const browserChannel = process.env.INSIGHT_E2E_BROWSER_CHANNEL;
 const storageState = (name: string): string => path.join(configDir, 'tests/.auth', name);
 
