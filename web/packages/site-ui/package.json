@@ -1,0 +1,36 @@
+{
+  "name": "@insight/site-ui",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./theme.css": "./src/theme/tokens.css"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "peerDependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/pro-components": "^3.1.16-2",
+    "antd": "^6.7.4",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/pro-components": "^3.1.16-2",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "antd": "^6.7.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "~7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

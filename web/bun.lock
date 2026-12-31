@@ -12,6 +12,7 @@
         "@ant-design/pro-components": "^3.1.16-2",
         "@insight/api-client": "workspace:*",
         "@insight/site-authentication": "workspace:*",
+        "@insight/site-ui": "workspace:*",
         "@insight/site-utils": "workspace:*",
         "antd": "^6.7.4",
         "react": "^19.3.1",
@@ -32,6 +33,7 @@
         "@ant-design/pro-components": "^3.1.16-2",
         "@insight/api-client": "workspace:*",
         "@insight/site-authentication": "workspace:*",
+        "@insight/site-ui": "workspace:*",
         "@insight/site-utils": "workspace:*",
         "antd": "^6.7.4",
         "mpegts.js": "1.8.2",
@@ -89,6 +91,27 @@
       },
       "peerDependencies": {
         "react": "^19.0.0",
+      },
+    },
+    "packages/site-ui": {
+      "name": "@insight/site-ui",
+      "devDependencies": {
+        "@ant-design/icons": "^6.3.4",
+        "@ant-design/pro-components": "^3.1.16-2",
+        "@types/react": "^19.3.4",
+        "@types/react-dom": "^19.3.0",
+        "antd": "^6.7.4",
+        "react": "^19.3.1",
+        "react-dom": "^19.3.1",
+        "typescript": "~7.1.2",
+        "vitest": "^5.1.2",
+      },
+      "peerDependencies": {
+        "@ant-design/icons": "^6.3.4",
+        "@ant-design/pro-components": "^3.1.16-2",
+        "antd": "^6.7.4",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0",
       },
     },
     "packages/site-utils": {
@@ -396,6 +419,8 @@
     "@insight/mgt": ["@insight/mgt@workspace:apps/mgt"],
 
     "@insight/site-authentication": ["@insight/site-authentication@workspace:packages/site-authentication"],
+
+    "@insight/site-ui": ["@insight/site-ui@workspace:packages/site-ui"],
 
     "@insight/site-utils": ["@insight/site-utils@workspace:packages/site-utils"],
 

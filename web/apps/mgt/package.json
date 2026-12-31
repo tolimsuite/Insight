@@ -16,6 +16,7 @@
     "@ant-design/pro-components": "^3.1.16-2",
     "@insight/api-client": "workspace:*",
     "@insight/site-authentication": "workspace:*",
+    "@insight/site-ui": "workspace:*",
     "@insight/site-utils": "workspace:*",
     "antd": "^6.7.4",
     "react": "^19.3.1",

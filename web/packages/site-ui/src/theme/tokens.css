@@ -1,0 +1,176 @@
+/* BrainID-aligned visual language: warm neutral surfaces, one orange accent, light and dark tokens. */
+:root {
+  color-scheme: light;
+  --insight-accent: #ff7f16;
+  --insight-accent-hover: #ff9d4d;
+  --insight-accent-active: #cc5f08;
+  --insight-accent-text: #a8520f;
+  --insight-accent-soft: #fff2e8;
+  --insight-accent-soft-hover: #ffeadd;
+  --insight-accent-border: #ffc99d;
+  --insight-accent-faint: rgba(255, 127, 22, 0.05);
+  --insight-focus-ring: var(--insight-accent-text);
+  --insight-bg: #f9f8f4;
+  --insight-surface: #ffffff;
+  --insight-surface-subtle: #faf9f7;
+  --insight-surface-raised: #ffffff;
+  --insight-surface-sunken: #f4f2ee;
+  --insight-shell-bg: #f9f8f4;
+  --insight-text: rgba(20, 20, 19, 0.88);
+  --insight-text-secondary: rgba(20, 20, 19, 0.62);
+  --insight-text-tertiary: rgba(20, 20, 19, 0.45);
+  --insight-text-quaternary: rgba(20, 20, 19, 0.3);
+  --insight-text-inverse: #1a120b;
+  --insight-fill-faint: rgba(20, 20, 19, 0.02);
+  --insight-fill-subtle: rgba(20, 20, 19, 0.04);
+  --insight-fill: rgba(20, 20, 19, 0.06);
+  --insight-fill-strong: rgba(20, 20, 19, 0.1);
+  --insight-border: #eae8e7;
+  --insight-border-subtle: #f0eeeb;
+  --insight-border-strong: #d8d4cf;
+  --insight-success: #52c41a;
+  --insight-success-text: #389e0d;
+  --insight-success-bg: #f6ffed;
+  --insight-warning: #faad14;
+  --insight-warning-text: #ad6800;
+  --insight-error: #ff4d4f;
+  --insight-error-text: #cf1322;
+  --insight-info: #1677ff;
+  --insight-info-text: #0958d9;
+  --insight-on-accent: #ffffff;
+  --insight-stage-bg: #1a1816;
+  --insight-stage-text: #ffffff;
+  --insight-tooltip-bg: #1a1816;
+  --insight-tooltip-text: #ffffff;
+  --insight-glass: color-mix(in srgb, var(--insight-surface) 88%, transparent);
+  --insight-radius-sm: 8px;
+  --insight-radius-md: 10px;
+  --insight-radius-lg: 16px;
+  --insight-radius-xl: 24px;
+  --insight-radius-pill: 999px;
+  --insight-shadow-sm: 0 2px 8px rgba(38, 28, 18, 0.05);
+  --insight-shadow-md: 0 8px 24px rgba(38, 28, 18, 0.08);
+  --insight-shadow-panel: 0 2px 6px rgba(28, 22, 17, 0.03), 0 24px 64px rgba(28, 22, 17, 0.12);
+  --insight-space-1: 4px;
+  --insight-space-2: 8px;
+  --insight-space-3: 12px;
+  --insight-space-4: 16px;
+  --insight-space-6: 24px;
+  --insight-space-8: 32px;
+  --insight-space-12: 48px;
+  --insight-motion-fast: 120ms;
+  --insight-motion-base: 180ms;
+  --insight-motion-slow: 280ms;
+  --insight-easing-emphasized: cubic-bezier(0.16, 1, 0.3, 1);
+  --insight-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --insight-accent: #ff9d4d;
+  --insight-accent-hover: #ffb47a;
+  --insight-accent-active: #ffd2a3;
+  --insight-accent-text: #ffc08a;
+  --insight-accent-soft: #3d2b1c;
+  --insight-accent-soft-hover: #4a3523;
+  --insight-accent-border: #8f5e32;
+  --insight-accent-faint: rgba(255, 157, 77, 0.08);
+  --insight-focus-ring: var(--insight-accent-text);
+  --insight-bg: #141414;
+  --insight-surface: #1f1f1f;
+  --insight-surface-subtle: #1a1a1a;
+  --insight-surface-raised: #262626;
+  --insight-surface-sunken: #262626;
+  --insight-shell-bg: #1a1a1a;
+  --insight-text: rgba(255, 255, 255, 0.85);
+  --insight-text-secondary: rgba(255, 255, 255, 0.65);
+  --insight-text-tertiary: rgba(255, 255, 255, 0.45);
+  --insight-text-quaternary: rgba(255, 255, 255, 0.32);
+  --insight-text-inverse: #1a120b;
+  --insight-fill-faint: rgba(255, 255, 255, 0.04);
+  --insight-fill-subtle: rgba(255, 255, 255, 0.08);
+  --insight-fill: rgba(255, 255, 255, 0.12);
+  --insight-fill-strong: rgba(255, 255, 255, 0.18);
+  --insight-border: rgba(255, 255, 255, 0.12);
+  --insight-border-subtle: rgba(255, 255, 255, 0.08);
+  --insight-border-strong: rgba(255, 255, 255, 0.2);
+  --insight-success: #49aa19;
+  --insight-success-text: #6abe39;
+  --insight-success-bg: #162312;
+  --insight-warning: #d89614;
+  --insight-warning-text: #e8b339;
+  --insight-error: #dc4446;
+  --insight-error-text: #ff7875;
+  --insight-info: #3c89e8;
+  --insight-info-text: #6cb2ff;
+  --insight-on-accent: #1a120b;
+  --insight-stage-bg: #0f0e0d;
+  --insight-stage-text: #ffffff;
+  --insight-tooltip-bg: #f0ece5;
+  --insight-tooltip-text: #1a1816;
+  --insight-glass: color-mix(in srgb, var(--insight-surface) 86%, transparent);
+  --insight-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
+  --insight-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --insight-shadow-panel: 0 2px 6px rgba(0, 0, 0, 0.18), 0 24px 64px rgba(0, 0, 0, 0.4);
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+html {
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--insight-bg);
+  color: var(--insight-text);
+  font-family: var(--insight-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color var(--insight-motion-base) var(--insight-easing-emphasized), color var(--insight-motion-base) var(--insight-easing-emphasized);
+}
+
+#root {
+  isolation: isolate;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+::selection {
+  background: var(--insight-accent-soft-hover);
+  color: var(--insight-text);
+}
+
+:where(a, button, [role='button'], [tabindex]):focus-visible {
+  outline: 2px solid var(--insight-focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --insight-motion-fast: 1ms;
+    --insight-motion-base: 1ms;
+    --insight-motion-slow: 1ms;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --insight-glass: var(--insight-surface);
+  }
+}
