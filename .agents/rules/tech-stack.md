@@ -114,6 +114,7 @@ code depends on a new or replacement choice. Versions were checked against crate
   parse. Agent screenshot uploads require `kind = recording_frame` and a non-empty
   `recordingId` (400 `INVALID_AGENT_SCREENSHOT` otherwise); legacy `snapshot` rows remain
   readable and filterable.
+
 ## OpenAPI contract
 
 - Generation: utoipa 6.0.0 and utoipa-axum 0.3.0 from Rust DTOs, route metadata and handlers.
@@ -191,15 +192,23 @@ code depends on a new or replacement choice. Versions were checked against crate
   decision. Umi `mfsu` is disabled because workspace packages are consumed as source.
   `visual` additionally uses mpegts.js 1.8.2 to play the FLV URL from
   `GET /rooms/{id}/live-stream` and ready MPEG-TS recording segments (`video/mp2t`) from the
-  recording segment content endpoint; `mgt` remains on the existing dark theme while visual uses
-  Ant Design's default light algorithm.
+  recording segment content endpoint.
+- `web/packages/site-ui` (`@insight/site-ui`) is the source-only shared design system that
+  mirrors BrainID's visual language: warm neutral surfaces, orange accent, the light/dark token
+  palettes, Ant Design 6 theme configuration, `SiteThemeProvider`, `ThemeToggle`, `SiteLayout`,
+  `PageContainer`, and CSS-based motion primitives (`AmbientGlow`, `PageTransition`, `Reveal`,
+  `Cascade`). It adds no third-party runtime dependencies beyond the existing React, Ant Design,
+  Pro Components, and Ant Design Icons stack. Both apps start in the system theme, persist the
+  chosen `light`/`dark`/`system` mode under the `insight-theme` localStorage key, and share the
+  side-layout shell with a 240px sider and rounded workspace surface.
 - Dev commands from `web`: `bun run --filter @insight/visual dev` and
   `bun run --filter @insight/mgt dev`. The Umi dev servers proxy `/apis` to
   `INSIGHT_API_PROXY_TARGET` (default `http://127.0.0.1:8080`).
-- Apps use Umi file config (`config/config.ts`, `config/routes.tsx`) and an Ant Design
-  `ConfigProvider` theme from `src/theme.ts`; use `theme.useToken()` for component styling.
-  Features live under `src/modules/<feature>`, with shared layout and guard code under
-  `src/layouts` and `src/components`. `src/.umi` and `dist` are generated and git-ignored.
+- Apps use Umi file config (`config/config.ts`, `config/routes.tsx`) and wrap the router in
+  `SiteThemeProvider` from `@insight/site-ui`; use `theme.useToken()` and the shared CSS
+  variables for component styling, and `SiteLayout` for the application shell. Features live
+  under `src/modules/<feature>`, with shared layout and guard code under `src/layouts` and
+  `src/components`. `src/.umi` and `dist` are generated and git-ignored.
 - Both apps wrap the router with `AuthProvider` and a route guard. `/auth/callback/:audience`
   is the only unguarded page: it calls `apiClient.auth.completeLogin` and redirects to the
   stored return path. The dev OIDC redirect URIs are `http://localhost:4200/auth/callback/user`
@@ -347,6 +356,7 @@ code depends on a new or replacement choice. Versions were checked against crate
     `blockedDomains`, and `allowedDomains` with server-side rule normalization, deduplication,
     and validation (max 256 rules, each 1..=253 chars). Token SHA-256 hashing and
     constant-time comparison helpers live in `insight-shared::crypto`.
+
 ## Supporting infrastructure
 
 - Redis: `redis` 1.8.5 with Tokio support (`tokio-comp`, `connection-manager`, `script`) for

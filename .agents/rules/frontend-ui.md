@@ -3,8 +3,10 @@
 These rules apply to every frontend application and shared UI package in the repository.
 
 > Insight has two initial frontend apps: `web/apps/visual` (monitor wall) and `web/apps/mgt`
-> (admin console). Both use Umi Max and Ant Design. Their `ConfigProvider` theme in
-> `src/theme.ts` is the design-token source. Apply these rules to these apps and to any future
+> (admin console). Both use Umi Max and Ant Design and consume the shared BrainID-aligned
+> design system in `web/packages/site-ui` (`@insight/site-ui`): its `tokens.css` and Ant Design
+> theme configuration are the only design-token source, and both apps wrap the router in
+> `SiteThemeProvider` and use `SiteLayout`. Apply these rules to these apps and to any future
 > shared UI package.
 
 ## Design System
@@ -59,6 +61,8 @@ These rules apply to every frontend application and shared UI package in the rep
 ## Motion
 
 - Use one animation engine across the frontend. Do not add a second animation library.
+- Use the shared `AmbientGlow`, `PageTransition`, `Reveal`, and `Cascade` primitives from
+  `@insight/site-ui` instead of re-implementing transitions or importing animation libraries.
 - Animate transform and opacity only; do not animate layout properties.
 - Use tokens for durations and easing; do not scatter magic numbers across components.
 - Every animation must respect the user's reduced-motion preference and land on the final state

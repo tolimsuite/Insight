@@ -45,6 +45,7 @@ These instructions apply to the entire repository.
 | `apps/insight-worker` | Standalone worker entry point. |
 | `web/packages/api-client` | Generated TypeScript API client (`@insight/api-client`) for the committed OpenAPI contract. |
 | `web/packages/site-authentication` | Browser OIDC session service and React `AuthProvider` for Insight authentication. |
+| `web/packages/site-ui` | Shared BrainID-aligned design system: theme tokens, light/dark/system theme provider, layout shell, and motion primitives. |
 | `web/packages/site-utils` | Shared date/API-error helpers and room overview loaders. |
 | `web/apps/visual` | Umi Max + Ant Design monitoring wall for live rooms (dev port 4200). |
 | `web/apps/mgt` | Umi Max + Ant Design admin console (dev port 4300). |
@@ -136,13 +137,17 @@ These instructions apply to the entire repository.
   `/auth/me` every 25 seconds and on window focus/visibility; a 401 clears the user and the
   guard goes to BrainID login again. A logout ends the shared server session and BrainID's
   SSO session, so the other frontend sees the change on its next check.
-- `visual` uses the same `ProLayout` shell as mgt (`layout="mix"`, light nav, fixed header,
-  fixed 216px sider) for its live console at `/` and `/rooms/:id`. The sider's own collapse
-  control shrinks it to a 64px icon rail. Its `menuContentRender` holds equal-width
+- Both frontends use the BrainID-aligned `@insight/site-ui` design system: warm neutral
+  surfaces, one orange accent, light/dark/system themes persisted under `insight-theme`, and
+  the shared `SiteLayout` shell (`layout="side"`, fixed 240px sider, no desktop top header,
+  56px mobile header, rounded workspace surface, and ThemeToggle/user menu in the sider
+  footer). `visual` uses this shell for its live console at `/` and `/rooms/:id`. The sider's
+  collapse control shrinks it to a 64px icon rail. Its `menuContentRender` holds equal-width
   `全部` / `直播中` / `未直播` / `暂无观测` tabs (count badges), search, and the room list.
   The collapsed rail keeps the same four filters in a plain menu-style filter-icon dropdown
-  above the room icons. Its 40px square targets with centered 16px icons match mgt; only the
-  active room has a gray background, with no count badge or status dot on the rail.
+  above the room icons. Its 36px circular targets with centered 16px icons match the shared
+  menu; the active room uses the orange accent-soft background and accent text, with no count
+  badge or status dot on the rail.
   On wide screens the live view is a fixed, non-scrolling 9:16 portrait stage at the left of
   a viewport-height console; only the right details pane scrolls. It holds a single compact
   responsive summary card (`直播间详情`) with a top line pairing the live tag, platform /
@@ -190,7 +195,13 @@ These instructions apply to the entire repository.
 - `mgt` currently provides a dashboard (`/dashboard`), room list with create/edit/delete
   (`/rooms`), room detail (`/rooms/:id`), operations (`/operations`) with outbox/inbox
   tables, dead-letter inspection, and replay, plus system settings (`/settings`) for
-  object-storage configuration. All of these are behind the admin guard.
+  object-storage configuration. It uses the shared `SiteLayout` shell and `PageContainer`
+  from `@insight/site-ui`. All of these are behind the admin guard.
+- `@insight/site-ui` owns the shared BrainID visual language: `tokens.css` semantic variables,
+  Ant Design 6 theme configuration, `SiteThemeProvider` (which sets `<html data-theme>`),
+  `ThemeToggle`, `SiteLayout`, `PageContainer`, and CSS-based `AmbientGlow`, `PageTransition`,
+  `Reveal`, and `Cascade` primitives with reduced-motion handling. Apps consume these exports
+  instead of defining local themes or duplicating layout chrome.
 - `@insight/site-utils` holds shared date/duration/viewer formatting, API problem helpers,
   and `RoomOverview` loaders used by both apps; its tests run in the normal web test script.
 - `web/e2e` is the Playwright package (`@insight/e2e`). Its `api` project covers the health
