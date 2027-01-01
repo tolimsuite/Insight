@@ -6,16 +6,20 @@ import {
   AgentApi,
   AnalyticsApi,
   AuthApi,
+  ConfigurationApi,
   DanmakuApi,
   EmployeesApi,
   EndpointsApi,
+  EnginesApi,
   HostLiveApi,
   MonitoringApi,
+  NotificationsApi,
   OperationsApi,
   RecordingsApi,
   RoomsApi,
   SettingsApi,
   SystemApi,
+  WorkflowsApi,
 } from "../src/index.js";
 
 export const apiBasePath = "/apis/insight.tolim.cn/v1";
@@ -42,16 +46,20 @@ export function createApiClient(axiosInstance: AxiosInstance = defaultAxiosInsta
     agent: new AgentApi(undefined, baseURL, axiosInstance),
     analytics: new AnalyticsApi(undefined, baseURL, axiosInstance),
     auth: new AuthApi(undefined, baseURL, axiosInstance),
+    configuration: new ConfigurationApi(undefined, baseURL, axiosInstance),
     danmaku: new DanmakuApi(undefined, baseURL, axiosInstance),
     employees: new EmployeesApi(undefined, baseURL, axiosInstance),
     endpoints: new EndpointsApi(undefined, baseURL, axiosInstance),
+    engines: new EnginesApi(undefined, baseURL, axiosInstance),
     hostLive: new HostLiveApi(undefined, baseURL, axiosInstance),
     monitoring: new MonitoringApi(undefined, baseURL, axiosInstance),
+    notifications: new NotificationsApi(undefined, baseURL, axiosInstance),
     operations: new OperationsApi(undefined, baseURL, axiosInstance),
     recordings: new RecordingsApi(undefined, baseURL, axiosInstance),
     rooms: new RoomsApi(undefined, baseURL, axiosInstance),
     settings: new SettingsApi(undefined, baseURL, axiosInstance),
     system: new SystemApi(undefined, baseURL, axiosInstance),
+    workflows: new WorkflowsApi(undefined, baseURL, axiosInstance),
   };
 }
 

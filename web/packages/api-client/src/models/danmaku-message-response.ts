@@ -23,13 +23,37 @@ export interface DanmakuMessageResponse {
      */
     'content': string;
     /**
+     * Gift item count or guard count.
+     */
+    'giftCount'?: number | null;
+    /**
+     * Gift or guard display name.
+     */
+    'giftName'?: string | null;
+    /**
+     * Guard tier (`1` Governor, `2` Admiral, `3` Captain).
+     */
+    'guardLevel'?: number | null;
+    /**
      * Local message identifier.
      */
     'id': string;
     /**
+     * Event category (`chat`, `gift`, `superchat`, `guard`, or `enter`).
+     */
+    'kind': string;
+    /**
      * Live session active when the message was received.
      */
     'liveSessionId'?: string | null;
+    /**
+     * Price in milli-yuan (`1000` = 1 CNY).
+     */
+    'priceMilliYuan'?: number | null;
+    /**
+     * Platform-specific extras captured during ingestion or XML parsing.
+     */
+    'rawExtras'?: object | null;
     /**
      * When this process received the message.
      */
@@ -38,6 +62,10 @@ export interface DanmakuMessageResponse {
      * Room that produced the message.
      */
     'roomId': string;
+    /**
+     * Platform sender identifier or stable hash, when provided.
+     */
+    'senderId'?: string | null;
     /**
      * Display name of the sender, when observed.
      */

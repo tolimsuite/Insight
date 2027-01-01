@@ -22,7 +22,13 @@ import { DUMMY_BASE_URL, assertParamExists, setApiKeyToObject, setBasicAuthToObj
 // @ts-ignore
 import { BASE_PATH, COLLECTION_FORMATS, type RequestArgs, BaseAPI, RequiredError, operationServerMap } from '../base';
 // @ts-ignore
+import type { DanmakuAssRequest } from '../models';
+// @ts-ignore
+import type { DanmakuAssResponse } from '../models';
+// @ts-ignore
 import type { DanmakuMessageListResponse } from '../models';
+// @ts-ignore
+import type { DanmakuStatisticsResponse } from '../models';
 // @ts-ignore
 import type { ProblemDetails } from '../models';
 /**
@@ -30,6 +36,156 @@ import type { ProblemDetails } from '../models';
  */
 export const DanmakuApiAxiosParamCreator = function (configuration?: Configuration) {
     return {
+        /**
+         *
+         * @summary Convert stored or provided danmaku XML to an ASS subtitle document.
+         * @param {string} id Room identifier
+         * @param {DanmakuAssRequest} danmakuAssRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        convertRoomDanmakuToAss: async (id: string, danmakuAssRequest: DanmakuAssRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('convertRoomDanmakuToAss', 'id', id)
+            // verify required parameter 'danmakuAssRequest' is not null or undefined
+            assertParamExists('convertRoomDanmakuToAss', 'danmakuAssRequest', danmakuAssRequest)
+            const localVarPath = `/apis/insight.tolim.cn/v1/rooms/{id}/danmaku/ass`
+                .replace('{id}', encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication sessionCookie required
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(danmakuAssRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Export stored danmaku messages for a room or live session as Bilibili-compatible XML.
+         * @param {string} id Room identifier
+         * @param {string} [liveSessionId] Restrict export to one live session.
+         * @param {string} [origin] Timeline origin; defaults to the earliest stored message.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        exportRoomDanmaku: async (id: string, liveSessionId?: string, origin?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('exportRoomDanmaku', 'id', id)
+            const localVarPath = `/apis/insight.tolim.cn/v1/rooms/{id}/danmaku/export`
+                .replace('{id}', encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication sessionCookie required
+
+            if (liveSessionId !== undefined) {
+                localVarQueryParameter['liveSessionId'] = liveSessionId;
+            }
+
+            if (origin !== undefined) {
+                localVarQueryParameter['origin'] = (origin as any instanceof Date) ?
+                    (origin as any).toISOString() :
+                    origin;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Compute danmaku statistics for a room or live session.
+         * @param {string} id Room identifier
+         * @param {string} [liveSessionId] Restrict statistics to one live session.
+         * @param {number} [topWords] Number of top words returned.
+         * @param {number} [topGifts] Number of top gifts returned.
+         * @param {number} [maxHighlights] Maximum number of high-energy moments returned.
+         * @param {number} [activeWindowSecs] Rolling window used to estimate peak active viewers.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getRoomDanmakuStatistics: async (id: string, liveSessionId?: string, topWords?: number, topGifts?: number, maxHighlights?: number, activeWindowSecs?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'id' is not null or undefined
+            assertParamExists('getRoomDanmakuStatistics', 'id', id)
+            const localVarPath = `/apis/insight.tolim.cn/v1/rooms/{id}/danmaku/statistics`
+                .replace('{id}', encodeURIComponent(String(id)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            // authentication sessionCookie required
+
+            if (liveSessionId !== undefined) {
+                localVarQueryParameter['liveSessionId'] = liveSessionId;
+            }
+
+            if (topWords !== undefined) {
+                localVarQueryParameter['topWords'] = topWords;
+            }
+
+            if (topGifts !== undefined) {
+                localVarQueryParameter['topGifts'] = topGifts;
+            }
+
+            if (maxHighlights !== undefined) {
+                localVarQueryParameter['maxHighlights'] = maxHighlights;
+            }
+
+            if (activeWindowSecs !== undefined) {
+                localVarQueryParameter['activeWindowSecs'] = activeWindowSecs;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
         /**
          *
          * @summary List stored danmaku history for a room, newest first.
@@ -92,6 +248,53 @@ export const DanmakuApiFp = function(configuration?: Configuration) {
     return {
         /**
          *
+         * @summary Convert stored or provided danmaku XML to an ASS subtitle document.
+         * @param {string} id Room identifier
+         * @param {DanmakuAssRequest} danmakuAssRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async convertRoomDanmakuToAss(id: string, danmakuAssRequest: DanmakuAssRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DanmakuAssResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.convertRoomDanmakuToAss(id, danmakuAssRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DanmakuApi.convertRoomDanmakuToAss']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Export stored danmaku messages for a room or live session as Bilibili-compatible XML.
+         * @param {string} id Room identifier
+         * @param {string} [liveSessionId] Restrict export to one live session.
+         * @param {string} [origin] Timeline origin; defaults to the earliest stored message.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async exportRoomDanmaku(id: string, liveSessionId?: string, origin?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.exportRoomDanmaku(id, liveSessionId, origin, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DanmakuApi.exportRoomDanmaku']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Compute danmaku statistics for a room or live session.
+         * @param {string} id Room identifier
+         * @param {string} [liveSessionId] Restrict statistics to one live session.
+         * @param {number} [topWords] Number of top words returned.
+         * @param {number} [topGifts] Number of top gifts returned.
+         * @param {number} [maxHighlights] Maximum number of high-energy moments returned.
+         * @param {number} [activeWindowSecs] Rolling window used to estimate peak active viewers.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async getRoomDanmakuStatistics(id: string, liveSessionId?: string, topWords?: number, topGifts?: number, maxHighlights?: number, activeWindowSecs?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DanmakuStatisticsResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getRoomDanmakuStatistics(id, liveSessionId, topWords, topGifts, maxHighlights, activeWindowSecs, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DanmakuApi.getRoomDanmakuStatistics']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary List stored danmaku history for a room, newest first.
          * @param {string} id Room identifier
          * @param {number} [page] One-based page number.
@@ -117,6 +320,36 @@ export const DanmakuApiFactory = function (configuration?: Configuration, basePa
     return {
         /**
          *
+         * @summary Convert stored or provided danmaku XML to an ASS subtitle document.
+         * @param {DanmakuApiConvertRoomDanmakuToAssRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        convertRoomDanmakuToAss(requestParameters: DanmakuApiConvertRoomDanmakuToAssRequest, options?: RawAxiosRequestConfig): AxiosPromise<DanmakuAssResponse> {
+            return localVarFp.convertRoomDanmakuToAss(requestParameters.id, requestParameters.danmakuAssRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Export stored danmaku messages for a room or live session as Bilibili-compatible XML.
+         * @param {DanmakuApiExportRoomDanmakuRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        exportRoomDanmaku(requestParameters: DanmakuApiExportRoomDanmakuRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+            return localVarFp.exportRoomDanmaku(requestParameters.id, requestParameters.liveSessionId, requestParameters.origin, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Compute danmaku statistics for a room or live session.
+         * @param {DanmakuApiGetRoomDanmakuStatisticsRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        getRoomDanmakuStatistics(requestParameters: DanmakuApiGetRoomDanmakuStatisticsRequest, options?: RawAxiosRequestConfig): AxiosPromise<DanmakuStatisticsResponse> {
+            return localVarFp.getRoomDanmakuStatistics(requestParameters.id, requestParameters.liveSessionId, requestParameters.topWords, requestParameters.topGifts, requestParameters.maxHighlights, requestParameters.activeWindowSecs, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary List stored danmaku history for a room, newest first.
          * @param {DanmakuApiListRoomDanmakuMessagesRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -127,6 +360,73 @@ export const DanmakuApiFactory = function (configuration?: Configuration, basePa
         },
     };
 };
+
+/**
+ * Request parameters for convertRoomDanmakuToAss operation in DanmakuApi.
+ */
+export interface DanmakuApiConvertRoomDanmakuToAssRequest {
+    /**
+     * Room identifier
+     */
+    readonly id: string
+
+    readonly danmakuAssRequest: DanmakuAssRequest
+}
+
+/**
+ * Request parameters for exportRoomDanmaku operation in DanmakuApi.
+ */
+export interface DanmakuApiExportRoomDanmakuRequest {
+    /**
+     * Room identifier
+     */
+    readonly id: string
+
+    /**
+     * Restrict export to one live session.
+     */
+    readonly liveSessionId?: string
+
+    /**
+     * Timeline origin; defaults to the earliest stored message.
+     */
+    readonly origin?: string
+}
+
+/**
+ * Request parameters for getRoomDanmakuStatistics operation in DanmakuApi.
+ */
+export interface DanmakuApiGetRoomDanmakuStatisticsRequest {
+    /**
+     * Room identifier
+     */
+    readonly id: string
+
+    /**
+     * Restrict statistics to one live session.
+     */
+    readonly liveSessionId?: string
+
+    /**
+     * Number of top words returned.
+     */
+    readonly topWords?: number
+
+    /**
+     * Number of top gifts returned.
+     */
+    readonly topGifts?: number
+
+    /**
+     * Maximum number of high-energy moments returned.
+     */
+    readonly maxHighlights?: number
+
+    /**
+     * Rolling window used to estimate peak active viewers.
+     */
+    readonly activeWindowSecs?: number
+}
 
 /**
  * Request parameters for listRoomDanmakuMessages operation in DanmakuApi.
@@ -157,6 +457,39 @@ export interface DanmakuApiListRoomDanmakuMessagesRequest {
  * DanmakuApi - object-oriented interface
  */
 export class DanmakuApi extends BaseAPI {
+    /**
+     *
+     * @summary Convert stored or provided danmaku XML to an ASS subtitle document.
+     * @param {DanmakuApiConvertRoomDanmakuToAssRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public convertRoomDanmakuToAss(requestParameters: DanmakuApiConvertRoomDanmakuToAssRequest, options?: RawAxiosRequestConfig) {
+        return DanmakuApiFp(this.configuration).convertRoomDanmakuToAss(requestParameters.id, requestParameters.danmakuAssRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Export stored danmaku messages for a room or live session as Bilibili-compatible XML.
+     * @param {DanmakuApiExportRoomDanmakuRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public exportRoomDanmaku(requestParameters: DanmakuApiExportRoomDanmakuRequest, options?: RawAxiosRequestConfig) {
+        return DanmakuApiFp(this.configuration).exportRoomDanmaku(requestParameters.id, requestParameters.liveSessionId, requestParameters.origin, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Compute danmaku statistics for a room or live session.
+     * @param {DanmakuApiGetRoomDanmakuStatisticsRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public getRoomDanmakuStatistics(requestParameters: DanmakuApiGetRoomDanmakuStatisticsRequest, options?: RawAxiosRequestConfig) {
+        return DanmakuApiFp(this.configuration).getRoomDanmakuStatistics(requestParameters.id, requestParameters.liveSessionId, requestParameters.topWords, requestParameters.topGifts, requestParameters.maxHighlights, requestParameters.activeWindowSecs, options).then((request) => request(this.axios, this.basePath));
+    }
+
     /**
      *
      * @summary List stored danmaku history for a room, newest first.

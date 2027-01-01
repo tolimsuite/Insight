@@ -14,16 +14,20 @@ describe('api-client entry', () => {
       'agent',
       'analytics',
       'auth',
+      'configuration',
       'danmaku',
       'employees',
       'endpoints',
+      'engines',
       'hostLive',
       'monitoring',
+      'notifications',
       'operations',
       'recordings',
       'rooms',
       'settings',
       'system',
+      'workflows',
     ]);
   });
 
