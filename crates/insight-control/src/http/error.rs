@@ -8,12 +8,17 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use insight_application::alerts::HostLiveError;
 use insight_application::analytics::{AnalyticsError, VideoAnalysisError};
+use insight_application::configuration::ConfigurationServiceError;
+use insight_application::danmaku::{DanmakuAssError, DanmakuExportError, DanmakuStatisticsError};
 use insight_application::endpoint::EndpointServiceError;
+use insight_application::engine::{DirectDownloadError, EngineConfigServiceError};
 use insight_application::live_stream::LiveStreamError;
+use insight_application::notification::NotificationError;
 use insight_application::operations::EventOperationsError;
 use insight_application::query::{MonitoringQueryError, RecordingQueryError};
 use insight_application::storage_settings::StorageSettingsError;
 use insight_application::targets::RoomServiceError;
+use insight_application::workflow::WorkflowError;
 use insight_domain::ports::RepositoryError;
 use uuid::Uuid;
 
@@ -109,7 +114,7 @@ impl ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             "HOST_LIVE_DISABLED",
             "Real-time host-live detection is disabled",
-            Some("Enable realtime to inspect OpenCV face-box presence.".to_string()),
+            Some("Enable realtime to inspect built-in YuNet face-box presence.".to_string()),
         )
     }
 
@@ -119,6 +124,51 @@ impl ApiError {
             "EVENT_OPERATIONS_UNAVAILABLE",
             "Event operations are unavailable",
             Some("Event-delivery operations are not wired in this process.".to_string()),
+        )
+    }
+
+    pub(crate) fn notification_event_not_found() -> Self {
+        Self::client(
+            StatusCode::NOT_FOUND,
+            "NOTIFICATION_EVENT_NOT_FOUND",
+            "Notification event not found",
+            Some("The requested notification event does not exist.".to_string()),
+        )
+    }
+
+    pub(crate) fn workflow_not_found() -> Self {
+        Self::client(
+            StatusCode::NOT_FOUND,
+            "WORKFLOW_NOT_FOUND",
+            "Workflow not found",
+            Some("The requested workflow does not exist.".to_string()),
+        )
+    }
+
+    pub(crate) fn workflow_task_not_active() -> Self {
+        Self::client(
+            StatusCode::CONFLICT,
+            "WORKFLOW_TASK_NOT_ACTIVE",
+            "Workflow task is not active",
+            Some("The workflow task is not queued or running.".to_string()),
+        )
+    }
+
+    pub(crate) fn operation_preset_not_found() -> Self {
+        Self::client(
+            StatusCode::NOT_FOUND,
+            "OPERATION_PRESET_NOT_FOUND",
+            "Operation preset not found",
+            Some("The requested operation preset does not exist.".to_string()),
+        )
+    }
+
+    pub(crate) fn recipe_not_found() -> Self {
+        Self::client(
+            StatusCode::NOT_FOUND,
+            "RECIPE_NOT_FOUND",
+            "Recipe not found",
+            Some("The requested workflow recipe does not exist.".to_string()),
         )
     }
 
@@ -303,6 +353,176 @@ impl From<EndpointServiceError> for ApiError {
     }
 }
 
+impl From<ConfigurationServiceError> for ApiError {
+    fn from(error: ConfigurationServiceError) -> Self {
+        match error {
+            ConfigurationServiceError::Validation(error) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_CONFIGURATION",
+                "Invalid configuration",
+                Some(error.to_string()),
+            ),
+            ConfigurationServiceError::Repository(error) => from_admin_repository(error),
+            ConfigurationServiceError::TemplateNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "CONFIG_TEMPLATE_NOT_FOUND",
+                "Configuration template not found",
+                Some("The requested configuration template does not exist.".to_string()),
+            ),
+            ConfigurationServiceError::PlatformConfigNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "PLATFORM_CONFIG_NOT_FOUND",
+                "Platform configuration not found",
+                Some("No configuration override exists for this platform.".to_string()),
+            ),
+            ConfigurationServiceError::RoomConfigNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ROOM_CONFIG_NOT_FOUND",
+                "Room configuration not found",
+                Some("No configuration override exists for this room.".to_string()),
+            ),
+            ConfigurationServiceError::ScheduleNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "RECORDING_SCHEDULE_NOT_FOUND",
+                "Recording schedule not found",
+                Some("The requested recording schedule does not exist.".to_string()),
+            ),
+            ConfigurationServiceError::ProxyNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "SAVED_PROXY_NOT_FOUND",
+                "Saved proxy not found",
+                Some("The requested saved proxy does not exist.".to_string()),
+            ),
+            ConfigurationServiceError::AccountNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "PLATFORM_ACCOUNT_NOT_FOUND",
+                "Platform account not found",
+                Some("The requested platform account does not exist.".to_string()),
+            ),
+            ConfigurationServiceError::TemplatePlatformMismatch { .. } => Self::client(
+                StatusCode::BAD_REQUEST,
+                "CONFIG_TEMPLATE_PLATFORM_MISMATCH",
+                "Template platform mismatch",
+                Some(error.to_string()),
+            ),
+        }
+    }
+}
+
+impl From<NotificationError> for ApiError {
+    fn from(error: NotificationError) -> Self {
+        match error {
+            NotificationError::Repository(error) => from_admin_repository(error),
+            NotificationError::ChannelNotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "NOTIFICATION_CHANNEL_NOT_FOUND",
+                "Notification channel not found",
+                Some("The requested notification channel does not exist.".to_string()),
+            ),
+            NotificationError::ChannelDisabled => Self::client(
+                StatusCode::CONFLICT,
+                "NOTIFICATION_CHANNEL_DISABLED",
+                "Notification channel is disabled",
+                Some("Enable the notification channel before testing delivery.".to_string()),
+            ),
+            NotificationError::InvalidChannel(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_NOTIFICATION_CHANNEL",
+                "Invalid notification channel",
+                Some(detail),
+            ),
+            NotificationError::DeliveryFailed(detail) => Self::client(
+                StatusCode::BAD_GATEWAY,
+                "NOTIFICATION_DELIVERY_FAILED",
+                "Notification delivery failed",
+                Some(detail),
+            ),
+        }
+    }
+}
+
+impl From<WorkflowError> for ApiError {
+    fn from(error: WorkflowError) -> Self {
+        match error {
+            WorkflowError::Validation(validation) => Self::client(
+                StatusCode::BAD_REQUEST,
+                validation.code(),
+                "Invalid workflow",
+                Some(validation.to_string()),
+            ),
+            WorkflowError::RecipeValidation(validation) => Self::client(
+                StatusCode::BAD_REQUEST,
+                validation.code(),
+                "Invalid workflow recipe",
+                Some(validation.to_string()),
+            ),
+            WorkflowError::Repository(error) => from_admin_repository(error),
+            WorkflowError::TaskNotFound(_) => Self::client(
+                StatusCode::NOT_FOUND,
+                "WORKFLOW_TASK_NOT_FOUND",
+                "Workflow task not found",
+                Some("The requested workflow task does not exist.".to_string()),
+            ),
+            WorkflowError::TaskAlreadyRunning(_) => Self::client(
+                StatusCode::CONFLICT,
+                "WORKFLOW_TASK_RUNNING",
+                "Workflow task is already running",
+                Some("The workflow task is already executing.".to_string()),
+            ),
+            WorkflowError::TaskAlreadySucceeded(_) => Self::client(
+                StatusCode::CONFLICT,
+                "WORKFLOW_TASK_SUCCEEDED",
+                "Workflow task already succeeded",
+                Some("A succeeded workflow task cannot be executed again.".to_string()),
+            ),
+            error @ WorkflowError::Execution(_) => Self::server(Box::new(error)),
+        }
+    }
+}
+
+impl From<DanmakuExportError> for ApiError {
+    fn from(error: DanmakuExportError) -> Self {
+        match error {
+            DanmakuExportError::Repository(error) => from_admin_repository(error),
+            DanmakuExportError::Xml(error) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_DANMAKU_XML",
+                "Invalid danmaku XML",
+                Some(error.to_string()),
+            ),
+            error @ (DanmakuExportError::ReadXmlFile { .. }
+            | DanmakuExportError::WriteXmlFile { .. }) => Self::server(Box::new(error)),
+        }
+    }
+}
+
+impl From<DanmakuStatisticsError> for ApiError {
+    fn from(error: DanmakuStatisticsError) -> Self {
+        match error {
+            DanmakuStatisticsError::Repository(error) => from_admin_repository(error),
+        }
+    }
+}
+
+impl From<DanmakuAssError> for ApiError {
+    fn from(error: DanmakuAssError) -> Self {
+        match error {
+            DanmakuAssError::InvalidConfig(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_DANMAKU_ASS_CONFIG",
+                "Invalid danmaku ASS configuration",
+                Some(detail),
+            ),
+            DanmakuAssError::Conversion(error) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "DANMAKU_ASS_CONVERSION_FAILED",
+                "Danmaku ASS conversion failed",
+                Some(error.to_string()),
+            ),
+        }
+    }
+}
+
 impl From<RoomServiceError> for ApiError {
     fn from(error: RoomServiceError) -> Self {
         match error {
@@ -366,6 +586,26 @@ impl From<StorageSettingsError> for ApiError {
             }
             StorageSettingsError::Repository(error) => from_repository(error),
         }
+    }
+}
+
+fn from_admin_repository(error: RepositoryError) -> ApiError {
+    match &error {
+        RepositoryError::AlreadyExists => ApiError::client(
+            StatusCode::CONFLICT,
+            "RESOURCE_ALREADY_EXISTS",
+            "Resource already exists",
+            Some("A record with the same unique key already exists.".to_string()),
+        ),
+        RepositoryError::InvalidData(_) | RepositoryError::Unavailable(_) => {
+            ApiError::internal(error)
+        }
+        RepositoryError::LiveSessionAlreadyOpen => ApiError::client(
+            StatusCode::CONFLICT,
+            "LIVE_SESSION_ALREADY_OPEN",
+            "Live session already open",
+            Some("A live session is already open for this room.".to_string()),
+        ),
     }
 }
 
@@ -730,6 +970,80 @@ impl From<HostLiveError> for ApiError {
         match error {
             HostLiveError::Room(error) => Self::from(error),
             HostLiveError::Repository(error) => from_repository(error),
+        }
+    }
+}
+
+impl From<EngineConfigServiceError> for ApiError {
+    fn from(error: EngineConfigServiceError) -> Self {
+        match error {
+            EngineConfigServiceError::Repository(error) => from_admin_repository(error),
+            EngineConfigServiceError::Invalid(error) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ENGINE_CONFIG",
+                "Invalid engine configuration",
+                Some(error.to_string()),
+            ),
+            EngineConfigServiceError::NotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "ENGINE_CONFIG_NOT_FOUND",
+                "Engine configuration not found",
+                Some("The requested engine configuration profile does not exist.".to_string()),
+            ),
+            EngineConfigServiceError::EmptyName => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ENGINE_CONFIG",
+                "Invalid engine configuration",
+                Some("Profile name must not be empty.".to_string()),
+            ),
+        }
+    }
+}
+
+impl From<DirectDownloadError> for ApiError {
+    fn from(error: DirectDownloadError) -> Self {
+        match error {
+            DirectDownloadError::Validation(error) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_DOWNLOAD_REQUEST",
+                "Invalid direct download request",
+                Some(error.to_string()),
+            ),
+            DirectDownloadError::Template(error) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_OUTPUT_TEMPLATE",
+                "Invalid output template",
+                Some(error.to_string()),
+            ),
+            DirectDownloadError::Disk(error) => Self::client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                error.code(),
+                "Output directory unavailable",
+                Some(error.to_string()),
+            ),
+            DirectDownloadError::Repository(error) => from_admin_repository(error),
+            DirectDownloadError::NotFound => Self::client(
+                StatusCode::NOT_FOUND,
+                "DIRECT_DOWNLOAD_NOT_FOUND",
+                "Direct download not found",
+                Some("The requested direct download job does not exist.".to_string()),
+            ),
+            DirectDownloadError::InvalidUrl(detail) => Self::client(
+                StatusCode::BAD_REQUEST,
+                "INVALID_DOWNLOAD_URL",
+                "Invalid direct download URL",
+                Some(detail),
+            ),
+            DirectDownloadError::EngineUnavailable(engine, protocol) => Self::client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DOWNLOAD_ENGINE_UNAVAILABLE",
+                "Download engine unavailable",
+                Some(format!(
+                    "No executor supports engine {} for protocol {}.",
+                    engine.as_str(),
+                    protocol.as_str()
+                )),
+            ),
         }
     }
 }

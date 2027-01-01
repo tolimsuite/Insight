@@ -1,22 +1,31 @@
 //! Insight main entry point.
 
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use chrono::Utc;
 use insight_application::alerts::{
     AlertNotifier, HostLiveQueryService, HostLiveRepository, HostLiveRules, HostLiveService,
 };
 use insight_application::analytics::{
     LiveFrameSourceFactory, VideoAnalysisOptions, VideoAnalysisService, VisionEngine,
 };
+use insight_application::configuration::{ConfigurationRepository, ConfigurationService};
 use insight_application::coordination::LeaderLease;
-use insight_application::danmaku::{DanmakuHub, DanmakuService};
+use insight_application::danmaku::{
+    DanmakuHub, DanmakuService, DanmakuStatisticsService, DanmakuXmlExporter,
+};
 use insight_application::endpoint::EndpointService;
+use insight_application::engine::{
+    DirectDownloadService, DirectDownloadServiceConfig, EngineConfigService,
+};
 use insight_application::live_stream::LiveStreamService;
 use insight_application::monitoring::MonitoringService;
+use insight_application::notification::{
+    ChannelSender, NotificationDispatchConfig, NotificationRepository, NotificationService,
+};
 use insight_application::operations::{DeadLetterOperations, EventOperationsService};
 use insight_application::query::{
     DanmakuQueryService, MonitoringQueryService, RecordingQueryService,
@@ -27,25 +36,35 @@ use insight_application::storage_settings::{
     RecordingStorageFactory, StorageRegistry, StorageSettingsRepository, StorageSettingsService,
 };
 use insight_application::targets::RoomService;
+use insight_application::workflow::{TaskQueue, WorkflowRepository, WorkflowService};
 use insight_communal::analytics::{
-    FfmpegFrameExtractor, FfmpegLiveFrameSampler, OpenCvFaceDetector, OrtVisionEngine,
+    FfmpegFrameExtractor, FfmpegLiveFrameSampler, OrtVisionEngine, YuNetFaceDetector,
 };
 use insight_communal::cache::RedisLeaderLease;
 use insight_communal::directory::BrainIdDirectoryClient;
 use insight_communal::messaging::RabbitMqBroker;
-use insight_communal::notify::WebhookNotifier;
+use insight_communal::notify::{NotificationSender, WebhookNotifier};
 use insight_communal::persistence::{
-    PostgresAnalyticsRepository, PostgresBrainIdSessionLinkRepository, PostgresDanmakuRepository,
-    PostgresEndpointRepository, PostgresMonitoringRepository, PostgresOutboxRepository,
-    PostgresRecordingRepository, PostgresRoomRepository, PostgresStorageSettingsRepository,
+    PostgresAnalyticsRepository, PostgresBrainIdSessionLinkRepository,
+    PostgresConfigurationRepository, PostgresDanmakuRepository, PostgresDirectDownloadRepository,
+    PostgresEndpointRepository, PostgresEngineConfigRepository, PostgresMonitoringRepository,
+    PostgresNotificationRepository, PostgresOutboxRepository, PostgresRecordingRepository,
+    PostgresRoomRepository, PostgresStorageSettingsRepository, PostgresWorkflowRepository,
 };
-use insight_communal::platform::{DouyinDanmakuSource, DouyinLiveProbe};
-use insight_communal::recording::{FfmpegLiveRecorder, OpenDalRecordingStorageFactory};
+use insight_communal::platform::{
+    MultiPlatformDanmakuSource, MultiPlatformLiveProbe, PlatformConnectionResolver,
+};
+use insight_communal::recording::{
+    HttpDirectDownloadProbe, OpenDalRecordingStorageFactory, default_direct_download_executor,
+    recording_engine_registry,
+};
 use insight_communal::startup::{STARTUP_ATTEMPTS, retry_until_ready};
+use insight_communal::workflow::{WorkflowProcessorRunner, WorkflowToolConfig};
 use insight_control::auth::AuthState;
 use insight_control::http::router::{router, with_session_management};
 use insight_control::http::state::AppState;
 use insight_domain::endpoint::{EmployeeDirectory, EndpointRepository};
+use insight_domain::engine::{EngineConfig, EngineSelectionConfig};
 use insight_domain::ports::{
     AnalysisRepository, BrainIdSessionLinkRepository, DanmakuReadRepository, DanmakuRepository,
     HostFaceRepository, LiveStatusProbe, LiveStreamProvider, MonitoringReadRepository,
@@ -81,6 +100,13 @@ async fn main() -> anyhow::Result<()> {
     .await
     .context("connect to PostgreSQL")?;
 
+    let credential_cipher = settings
+        .credentials
+        .cipher()
+        .map_err(|error| anyhow::anyhow!("validate credentials.master_key: {error}"))?;
+    let credential_key_configured = credential_cipher.is_some();
+    let credential_cipher = credential_cipher.map(Arc::new);
+
     let room_repository: Arc<dyn RoomRepository> =
         Arc::new(PostgresRoomRepository::new(pool.clone()));
     let monitoring_store = Arc::new(PostgresMonitoringRepository::new(pool.clone()));
@@ -102,34 +128,44 @@ async fn main() -> anyhow::Result<()> {
             .with_logout_session_links(logout_session_links),
     );
 
-    let douyin_base_url =
-        reqwest::Url::parse(&settings.douyin.base_url).context("parse Douyin base URL")?;
-    let douyin_http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(settings.douyin.request_timeout_secs))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .context("build Douyin HTTP client")?;
-    let requests_per_second = NonZeroU32::new(settings.douyin.requests_per_second)
-        .context("validate Douyin rate limit")?;
-    let douyin_probe = Arc::new(DouyinLiveProbe::new(
-        douyin_http.clone(),
-        douyin_base_url.clone(),
-        settings.douyin.cookie.clone(),
-        requests_per_second,
+    let configuration_repository: Arc<dyn ConfigurationRepository> = Arc::new(
+        PostgresConfigurationRepository::with_cipher(pool.clone(), credential_cipher.clone()),
+    );
+    let configuration = Arc::new(ConfigurationService::new(configuration_repository));
+    let notification_repository: Arc<dyn NotificationRepository> =
+        Arc::new(PostgresNotificationRepository::new(pool.clone()));
+    let notification_sender: Arc<dyn ChannelSender> = Arc::new(NotificationSender::new());
+    let notifications = Arc::new(NotificationService::new(
+        notification_repository,
+        notification_sender,
+        NotificationDispatchConfig::default(),
     ));
-    let danmaku_http = douyin_http.clone();
-    let danmaku_base_url = douyin_base_url.clone();
-    let probe: Arc<dyn LiveStatusProbe> = douyin_probe.clone();
-    let stream_provider: Arc<dyn LiveStreamProvider> = douyin_probe;
+
+    let platform_http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(settings.douyin.request_timeout_secs))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .context("build platform HTTP client")?;
+    let platform_connection = Arc::new(
+        PlatformConnectionResolver::new(configuration.clone(), Some(notifications.clone()))
+            .with_request_timeout(Duration::from_secs(settings.douyin.request_timeout_secs)),
+    );
+    let platform_probe = Arc::new(
+        MultiPlatformLiveProbe::new(platform_http.clone(), settings.douyin.cookie.clone(), None)
+            .with_timeout(Duration::from_secs(settings.douyin.request_timeout_secs))
+            .with_connection_resolver(platform_connection.clone()),
+    );
+    let probe: Arc<dyn LiveStatusProbe> = platform_probe.clone();
+    let stream_provider: Arc<dyn LiveStreamProvider> = platform_probe;
     let live_stream = Arc::new(LiveStreamService::new(
         rooms.clone(),
         stream_provider.clone(),
     ));
-    let danmaku_source = Arc::new(DouyinDanmakuSource::new(
-        danmaku_http,
-        danmaku_base_url,
-        settings.douyin.cookie.clone(),
-    ));
+    let danmaku_source = Arc::new(
+        MultiPlatformDanmakuSource::new(platform_http, settings.douyin.cookie.clone(), None)
+            .with_timeout(Duration::from_secs(settings.douyin.request_timeout_secs))
+            .with_connection_resolver(platform_connection),
+    );
     let danmaku_hub = Arc::new(DanmakuHub::new(512));
     let danmaku_store = Arc::new(PostgresDanmakuRepository::new(pool.clone()));
     let danmaku_repository: Arc<dyn DanmakuRepository> = danmaku_store.clone();
@@ -139,6 +175,10 @@ async fn main() -> anyhow::Result<()> {
         danmaku_source,
         danmaku_hub.clone(),
     ));
+    let danmaku_export = Arc::new(DanmakuXmlExporter::new(danmaku_read_repository.clone()));
+    let danmaku_statistics = Arc::new(DanmakuStatisticsService::new(
+        danmaku_read_repository.clone(),
+    ));
     let danmaku_queries = Arc::new(DanmakuQueryService::new(
         rooms.clone(),
         danmaku_read_repository,
@@ -146,12 +186,6 @@ async fn main() -> anyhow::Result<()> {
 
     let spool_dir = absolute_directory(&settings.recording.spool_dir)
         .context("prepare recording spool directory")?;
-    let credential_cipher = settings
-        .credentials
-        .cipher()
-        .map_err(|error| anyhow::anyhow!("validate credentials.master_key: {error}"))?;
-    let credential_key_configured = credential_cipher.is_some();
-    let credential_cipher = credential_cipher.map(Arc::new);
     let storage_settings_repository: Arc<dyn StorageSettingsRepository> = Arc::new(
         PostgresStorageSettingsRepository::new(pool.clone(), credential_cipher),
     );
@@ -224,8 +258,8 @@ async fn main() -> anyhow::Result<()> {
         rooms.clone(),
         host_live_repository.clone(),
     ));
-    let detector = Arc::new(OpenCvFaceDetector::new().map_err(|error| {
-        anyhow::anyhow!("initialize mandatory realtime OpenCV face-box detector: {error}")
+    let detector = Arc::new(YuNetFaceDetector::new().map_err(|error| {
+        anyhow::anyhow!("initialize mandatory realtime built-in YuNet face-box detector: {error}")
     })?);
     let notifier: Option<Arc<dyn AlertNotifier>> =
         if settings.realtime.webhook_url.trim().is_empty() {
@@ -255,16 +289,40 @@ async fn main() -> anyhow::Result<()> {
         notifier,
         rules,
     ));
+    let engine_config_repository = Arc::new(PostgresEngineConfigRepository::new(pool.clone()));
+    let engine_configs = Arc::new(EngineConfigService::new(engine_config_repository));
+    let direct_downloads = Arc::new(
+        DirectDownloadService::new(
+            Arc::new(PostgresDirectDownloadRepository::new(pool.clone())),
+            Arc::new(HttpDirectDownloadProbe::default()),
+            default_direct_download_executor(),
+            DirectDownloadServiceConfig::new(
+                spool_dir.join("direct-downloads"),
+                EngineConfig::default(),
+            ),
+        )
+        .with_engine_config_service(engine_configs.clone()),
+    );
+    if let Err(error) = direct_downloads.probe_output_root() {
+        tracing::warn!(%error, "direct download output root probe failed");
+    }
     let recording = if settings.recording.enabled {
-        let recorder = FfmpegLiveRecorder::new(spool_dir);
-        Some(Arc::new(RecordingService::new(
-            recording_repository,
-            storage_registry,
-            Arc::new(recorder),
-            stream_provider,
-            settings.recording.segment_seconds,
-            settings.recording.upload_attempts,
-        )))
+        let registry = Arc::new(recording_engine_registry(
+            spool_dir.clone(),
+            EngineConfig::default(),
+            EngineSelectionConfig::default(),
+        ));
+        Some(Arc::new(
+            RecordingService::new_with_engine_registry(
+                recording_repository,
+                storage_registry,
+                stream_provider,
+                settings.recording.segment_seconds,
+                settings.recording.upload_attempts,
+                registry,
+            )
+            .with_engine_config_service(engine_configs.clone()),
+        ))
     } else {
         None
     };
@@ -311,6 +369,11 @@ async fn main() -> anyhow::Result<()> {
         employee_directory,
         settings.endpoint.clone(),
     ));
+    let workflow_repository: Arc<dyn WorkflowRepository> =
+        Arc::new(PostgresWorkflowRepository::new(pool.clone()));
+    let workflow_runner = Arc::new(WorkflowProcessorRunner::new(WorkflowToolConfig::default()));
+    let workflows = Arc::new(WorkflowService::new(workflow_repository, workflow_runner));
+    let workflow_queue = Arc::new(TaskQueue::new(workflows.clone(), 4));
 
     let session_store = PostgresStore::new(pool.clone())
         .with_schema_name("public")
@@ -331,6 +394,14 @@ async fn main() -> anyhow::Result<()> {
         operations: Some(operations),
         storage_settings,
         endpoint,
+        configuration: configuration.clone(),
+        notifications: notifications.clone(),
+        workflows,
+        workflow_queue,
+        danmaku_export,
+        danmaku_statistics,
+        engine_configs,
+        direct_downloads: direct_downloads.clone(),
     };
     let app = with_session_management(router(state), session_store, &settings.session);
 
@@ -350,7 +421,21 @@ async fn main() -> anyhow::Result<()> {
         host_live.clone(),
         Duration::from_secs(settings.realtime.notification_scan_interval_secs),
     );
+    let server_timezone = std::env::var("TZ")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "UTC".to_string());
+    scheduler = scheduler.with_configuration(configuration.clone(), server_timezone);
     let cancellation = CancellationToken::new();
+    let notification_dispatch_handle = tokio::spawn(run_notification_dispatch(
+        notifications.clone(),
+        cancellation.child_token(),
+    ));
+    let direct_download_handle = tokio::spawn(run_direct_download_worker(
+        direct_downloads.clone(),
+        cancellation.child_token(),
+    ));
     let mut retention_handle: Option<tokio::task::JoinHandle<()>> = None;
     let scheduler_handle = if !redis_lease_enabled {
         tracing::info!(
@@ -433,12 +518,84 @@ async fn main() -> anyhow::Result<()> {
             Err(error) => tracing::error!(%error, "recording retention cleanup task failed"),
         }
     }
+    match notification_dispatch_handle.await {
+        Ok(()) => {}
+        Err(error) => tracing::error!(%error, "notification dispatch task failed"),
+    }
+    match direct_download_handle.await {
+        Ok(()) => {}
+        Err(error) => tracing::error!(%error, "direct download worker task failed"),
+    }
     if let Some(recording) = &recording {
         recording.shutdown().await;
     }
     danmaku.shutdown().await;
     serve_result.context("serve HTTP API")?;
     Ok(())
+}
+
+async fn run_notification_dispatch(
+    notifications: Arc<NotificationService>,
+    cancellation: CancellationToken,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(5));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => break,
+            _ = interval.tick() => {
+                match notifications.dispatch_pending(Utc::now(), 100).await {
+                    Ok(summary)
+                        if summary.queued > 0
+                            || summary.delivered > 0
+                            || summary.failed > 0
+                            || summary.retrying > 0
+                            || summary.dropped > 0 =>
+                    {
+                        tracing::debug!(
+                            queued = summary.queued,
+                            delivered = summary.delivered,
+                            failed = summary.failed,
+                            retrying = summary.retrying,
+                            dropped = summary.dropped,
+                            "notification dispatch pass completed"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "notification dispatch pass failed");
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn run_direct_download_worker(
+    downloads: Arc<DirectDownloadService>,
+    cancellation: CancellationToken,
+) {
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = cancellation.cancelled() => break,
+            _ = interval.tick() => {
+                loop {
+                    match downloads.process_next().await {
+                        Ok(Some(job)) => {
+                            tracing::debug!(job_id = %job.id, status = job.status.as_str(), "direct download job processed");
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            tracing::warn!(%error, "direct download worker pass failed");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 async fn recover_recording_segments(recording_queries: &RecordingQueryService) {

@@ -972,7 +972,7 @@ fn validate_endpoint_settings(settings: &EndpointSettings) -> Result<(), Setting
 }
 
 fn validate_realtime_settings(settings: &RealtimeSettings) -> Result<(), SettingsError> {
-    // Realtime face-box detection is mandatory and uses the bundled OpenCV YuNet model.
+    // Realtime face-box detection is mandatory and uses the bundled YuNet model via built-in ort.
     // It needs no user-supplied model artifacts, hashes, or analytics enablement.
     if !(1..=3_600).contains(&settings.sample_interval_secs) {
         return Err(SettingsError::Invalid(
@@ -1371,7 +1371,7 @@ mod tests {
     #[test]
     fn realtime_validation_needs_no_model_config_and_limits_confirmation_settings() {
         let mut settings = RealtimeSettings::default();
-        // Realtime face-box detection is mandatory and uses bundled OpenCV YuNet detection;
+        // Realtime face-box detection is mandatory and uses bundled YuNet detection via ort;
         // it must not require any analytics model config, hash, or analytics.enabled.
         let analytics = AnalyticsSettings::default();
         assert!(!analytics.enabled);

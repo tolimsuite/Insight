@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use insight_application::analytics::{
     AnalysisBackfillReport, AnalysisSummary, VideoAnalysisDetail,
 };
+use insight_application::danmaku::{DanmakuAssOptions, DanmakuScrollSpeedMode};
 use insight_application::endpoint::{
     BindingUpdateInput, EndpointDeviceView, EndpointPage, RegisteredAgent, ScreenshotUploadResult,
 };
@@ -22,18 +23,39 @@ use insight_domain::alert::{HostLiveAlert, HostLiveState};
 use insight_domain::analytics::{
     AnalysisDetection, HostFaceProfileMetadata, NormalizedBox, VideoAnalysis,
 };
-use insight_domain::danmaku::DanmakuMessage;
+use insight_domain::configuration::{
+    AccountInput, AccountPoolPolicy, AccountPurpose, AccountSelectionPolicy, ConcurrencyPatch,
+    ConcurrencySettings, ConfigPatch, ConfigTemplate, ConfigTemplateInput, DanmakuOutputFormat,
+    EffectiveConfig, GlobalConfig, OutputFormat, PlatformAccount, PlatformConfigOverride,
+    ProxyInput, ProxyRoute, ProxyScheme, RecordingEngine, RecordingSchedule,
+    RecordingScheduleInput, RoomConfigOverride, SavedProxy, Weekday, WeeklyWindow,
+};
+use insight_domain::danmaku::{
+    DanmakuGiftSummary, DanmakuHighlight, DanmakuMessage, DanmakuMinuteBucket, DanmakuStatistics,
+    DanmakuStatisticsOptions, DanmakuWordCount,
+};
 use insight_domain::endpoint::{
     AgentHeartbeat, AgentRegistration, Employee, EndpointBinding, EndpointCommand, EndpointEvent,
     EndpointPolicy, EndpointPolicyPatch, EndpointSummary, NewEndpointEvent, ScreenshotMetadata,
     ScreenshotUpload,
 };
 use insight_domain::error::DomainError;
+use insight_domain::notification::{
+    ChannelLanguage, DeliveryAttempt, DingTalkConfig, DingTalkFormat, EmailConfig, EmailTlsMode,
+    FeishuConfig, NotificationCategory, NotificationChannel, NotificationChannelConfig,
+    NotificationEvent, NotificationEventKind, NotificationPriority, NotificationStats,
+    NotificationSubscriptions, ProxyConfig, WebhookAuth, WebhookConfig, WebhookHeader,
+};
 use insight_domain::platform::Platform;
 use insight_domain::recording::{RecordingRun, RecordingSegment};
 use insight_domain::room::{MonitorRoom, MonitorRoomUpdate, NewMonitorRoom};
 use insight_domain::session::LiveSession;
 use insight_domain::snapshot::{RoomSnapshot, ViewerHeat};
+use insight_domain::workflow::{
+    OperationPreset, ProcessorKind, Recipe, RecipeStage, RetryPolicy, SkippedFile, StepProgress,
+    StepRun, StepRunStatus, TaskMetadata, TaskProgress, TaskStatus, TriggerStage,
+    WorkflowDefinition, WorkflowSettings, WorkflowStep, WorkflowTask,
+};
 use insight_shared::config::StorageProvider;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -458,6 +480,21 @@ pub struct DanmakuMessageResponse {
     pub content: String,
     /// When this process received the message.
     pub received_at: DateTime<Utc>,
+    /// Event category (`chat`, `gift`, `superchat`, `guard`, or `enter`).
+    pub kind: String,
+    /// Platform sender identifier or stable hash, when provided.
+    pub sender_id: Option<String>,
+    /// Gift or guard display name.
+    pub gift_name: Option<String>,
+    /// Gift item count or guard count.
+    pub gift_count: Option<u32>,
+    /// Price in milli-yuan (`1000` = 1 CNY).
+    pub price_milli_yuan: Option<i64>,
+    /// Guard tier (`1` Governor, `2` Admiral, `3` Captain).
+    pub guard_level: Option<u32>,
+    /// Platform-specific extras captured during ingestion or XML parsing.
+    #[schema(value_type = Option<Object>)]
+    pub raw_extras: Option<serde_json::Value>,
 }
 
 impl From<DanmakuMessage> for DanmakuMessageResponse {
@@ -469,6 +506,13 @@ impl From<DanmakuMessage> for DanmakuMessageResponse {
             username: message.username,
             content: message.content,
             received_at: message.received_at,
+            kind: message.kind.as_str().to_string(),
+            sender_id: message.sender_id,
+            gift_name: message.gift_name,
+            gift_count: message.gift_count,
+            price_milli_yuan: message.price_milli_yuan,
+            guard_level: message.guard_level,
+            raw_extras: message.raw_extras,
         }
     }
 }
@@ -2752,6 +2796,3559 @@ impl UpdateEndpointDeviceRequest {
         insight_application::endpoint::UpdateDeviceProfileInput {
             name: self.name,
             device_number: self.device_number,
+        }
+    }
+}
+
+/// Recording container format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFormatDto {
+    /// FLV container.
+    #[default]
+    Flv,
+    /// MP4 container.
+    Mp4,
+    /// MPEG-TS container.
+    Ts,
+}
+
+impl From<OutputFormat> for OutputFormatDto {
+    fn from(value: OutputFormat) -> Self {
+        match value {
+            OutputFormat::Flv => Self::Flv,
+            OutputFormat::Mp4 => Self::Mp4,
+            OutputFormat::Ts => Self::Ts,
+        }
+    }
+}
+
+impl From<OutputFormatDto> for OutputFormat {
+    fn from(value: OutputFormatDto) -> Self {
+        match value {
+            OutputFormatDto::Flv => Self::Flv,
+            OutputFormatDto::Mp4 => Self::Mp4,
+            OutputFormatDto::Ts => Self::Ts,
+        }
+    }
+}
+
+/// Output format for recorded danmaku.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DanmakuOutputFormatDto {
+    /// JSON lines.
+    #[default]
+    Json,
+    /// XML document.
+    Xml,
+    /// ASS subtitle.
+    Ass,
+}
+
+impl From<DanmakuOutputFormat> for DanmakuOutputFormatDto {
+    fn from(value: DanmakuOutputFormat) -> Self {
+        match value {
+            DanmakuOutputFormat::Json => Self::Json,
+            DanmakuOutputFormat::Xml => Self::Xml,
+            DanmakuOutputFormat::Ass => Self::Ass,
+        }
+    }
+}
+
+impl From<DanmakuOutputFormatDto> for DanmakuOutputFormat {
+    fn from(value: DanmakuOutputFormatDto) -> Self {
+        match value {
+            DanmakuOutputFormatDto::Json => Self::Json,
+            DanmakuOutputFormatDto::Xml => Self::Xml,
+            DanmakuOutputFormatDto::Ass => Self::Ass,
+        }
+    }
+}
+
+/// Recording engine selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingEngineDto {
+    /// Embedded Mesio downloader.
+    #[default]
+    Mesio,
+    /// Embedded FFmpeg recorder.
+    Ffmpeg,
+}
+
+impl From<RecordingEngine> for RecordingEngineDto {
+    fn from(value: RecordingEngine) -> Self {
+        match value {
+            RecordingEngine::Mesio => Self::Mesio,
+            RecordingEngine::Ffmpeg => Self::Ffmpeg,
+        }
+    }
+}
+
+impl From<RecordingEngineDto> for RecordingEngine {
+    fn from(value: RecordingEngineDto) -> Self {
+        match value {
+            RecordingEngineDto::Mesio => Self::Mesio,
+            RecordingEngineDto::Ffmpeg => Self::Ffmpeg,
+        }
+    }
+}
+
+/// Proxy route selected for a configuration scope or account.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyRouteDto {
+    /// Inherit the route from the next lower configuration layer.
+    #[default]
+    Inherit,
+    /// Connect directly.
+    Direct,
+    /// Use process environment proxy settings.
+    System,
+    /// Use a saved proxy by identifier.
+    Saved(Uuid),
+}
+
+impl From<ProxyRoute> for ProxyRouteDto {
+    fn from(value: ProxyRoute) -> Self {
+        match value {
+            ProxyRoute::Inherit => Self::Inherit,
+            ProxyRoute::Direct => Self::Direct,
+            ProxyRoute::System => Self::System,
+            ProxyRoute::Saved(id) => Self::Saved(id),
+        }
+    }
+}
+
+impl From<ProxyRouteDto> for ProxyRoute {
+    fn from(value: ProxyRouteDto) -> Self {
+        match value {
+            ProxyRouteDto::Inherit => Self::Inherit,
+            ProxyRouteDto::Direct => Self::Direct,
+            ProxyRouteDto::System => Self::System,
+            ProxyRouteDto::Saved(id) => Self::Saved(id),
+        }
+    }
+}
+
+/// Transport scheme of a saved proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxySchemeDto {
+    /// Plain HTTP proxy.
+    Http,
+    /// HTTPS proxy.
+    Https,
+    /// SOCKS5 proxy with local DNS resolution.
+    Socks5,
+    /// SOCKS5 proxy with remote DNS resolution.
+    Socks5h,
+}
+
+impl From<ProxyScheme> for ProxySchemeDto {
+    fn from(value: ProxyScheme) -> Self {
+        match value {
+            ProxyScheme::Http => Self::Http,
+            ProxyScheme::Https => Self::Https,
+            ProxyScheme::Socks5 => Self::Socks5,
+            ProxyScheme::Socks5h => Self::Socks5h,
+        }
+    }
+}
+
+impl From<ProxySchemeDto> for ProxyScheme {
+    fn from(value: ProxySchemeDto) -> Self {
+        match value {
+            ProxySchemeDto::Http => Self::Http,
+            ProxySchemeDto::Https => Self::Https,
+            ProxySchemeDto::Socks5 => Self::Socks5,
+            ProxySchemeDto::Socks5h => Self::Socks5h,
+        }
+    }
+}
+
+/// Operations a platform account may serve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AccountPurposeDto {
+    /// Live-status and stream-URL checks.
+    pub check: bool,
+    /// Recording and playback.
+    pub record: bool,
+    /// Danmaku collection.
+    pub danmaku: bool,
+}
+
+impl Default for AccountPurposeDto {
+    fn default() -> Self {
+        Self {
+            check: true,
+            record: true,
+            danmaku: true,
+        }
+    }
+}
+
+impl From<AccountPurpose> for AccountPurposeDto {
+    fn from(value: AccountPurpose) -> Self {
+        Self {
+            check: value.check,
+            record: value.record,
+            danmaku: value.danmaku,
+        }
+    }
+}
+
+impl From<AccountPurposeDto> for AccountPurpose {
+    fn from(value: AccountPurposeDto) -> Self {
+        Self {
+            check: value.check,
+            record: value.record,
+            danmaku: value.danmaku,
+        }
+    }
+}
+
+/// Strategy applied to an account pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountPoolPolicyDto {
+    /// Always use the single configured account.
+    Fixed,
+    /// Prefer higher-priority accounts in saved order.
+    #[default]
+    PreferOrdered,
+    /// Rotate through accounts in saved order.
+    RoundRobin,
+}
+
+impl From<AccountPoolPolicy> for AccountPoolPolicyDto {
+    fn from(value: AccountPoolPolicy) -> Self {
+        match value {
+            AccountPoolPolicy::Fixed => Self::Fixed,
+            AccountPoolPolicy::PreferOrdered => Self::PreferOrdered,
+            AccountPoolPolicy::RoundRobin => Self::RoundRobin,
+        }
+    }
+}
+
+impl From<AccountPoolPolicyDto> for AccountPoolPolicy {
+    fn from(value: AccountPoolPolicyDto) -> Self {
+        match value {
+            AccountPoolPolicyDto::Fixed => Self::Fixed,
+            AccountPoolPolicyDto::PreferOrdered => Self::PreferOrdered,
+            AccountPoolPolicyDto::RoundRobin => Self::RoundRobin,
+        }
+    }
+}
+
+fn account_pool_failover_default() -> bool {
+    true
+}
+
+fn account_pool_max_attempts_default() -> u8 {
+    3
+}
+
+/// Account selection policy stored in a configuration layer.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AccountSelectionPolicyDto {
+    /// Inherit the lower layer's selection.
+    #[default]
+    Inherit,
+    /// Explicitly use no account.
+    None,
+    /// Use one fixed account without failover.
+    Fixed {
+        /// Account identifier.
+        #[serde(rename = "accountId")]
+        account_id: Uuid,
+        /// Optional purpose override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<AccountPurposeDto>,
+    },
+    /// Use an ordered pool of accounts.
+    Pool {
+        /// Candidate account identifiers in saved order.
+        #[serde(rename = "accountIds")]
+        account_ids: Vec<Uuid>,
+        /// Pool policy.
+        #[serde(default)]
+        policy: AccountPoolPolicyDto,
+        /// Whether a failed attempt may fail over to the next account.
+        #[serde(default = "account_pool_failover_default")]
+        failover: bool,
+        /// Maximum total attempts when failover is enabled.
+        #[serde(rename = "maxAttempts", default = "account_pool_max_attempts_default")]
+        max_attempts: u8,
+        /// Whether checks continue anonymously when no account is usable.
+        #[serde(rename = "anonymousFallback", default)]
+        anonymous_fallback: bool,
+        /// Optional purpose override.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<AccountPurposeDto>,
+    },
+}
+
+impl From<AccountSelectionPolicy> for AccountSelectionPolicyDto {
+    fn from(value: AccountSelectionPolicy) -> Self {
+        match value {
+            AccountSelectionPolicy::Inherit => Self::Inherit,
+            AccountSelectionPolicy::None => Self::None,
+            AccountSelectionPolicy::Fixed {
+                account_id,
+                purpose,
+            } => Self::Fixed {
+                account_id,
+                purpose: purpose.map(AccountPurposeDto::from),
+            },
+            AccountSelectionPolicy::Pool {
+                account_ids,
+                policy,
+                failover,
+                max_attempts,
+                anonymous_fallback,
+                purpose,
+            } => Self::Pool {
+                account_ids,
+                policy: policy.into(),
+                failover,
+                max_attempts,
+                anonymous_fallback,
+                purpose: purpose.map(AccountPurposeDto::from),
+            },
+        }
+    }
+}
+
+impl From<AccountSelectionPolicyDto> for AccountSelectionPolicy {
+    fn from(value: AccountSelectionPolicyDto) -> Self {
+        match value {
+            AccountSelectionPolicyDto::Inherit => Self::Inherit,
+            AccountSelectionPolicyDto::None => Self::None,
+            AccountSelectionPolicyDto::Fixed {
+                account_id,
+                purpose,
+            } => Self::Fixed {
+                account_id,
+                purpose: purpose.map(AccountPurpose::from),
+            },
+            AccountSelectionPolicyDto::Pool {
+                account_ids,
+                policy,
+                failover,
+                max_attempts,
+                anonymous_fallback,
+                purpose,
+            } => Self::Pool {
+                account_ids,
+                policy: policy.into(),
+                failover,
+                max_attempts,
+                anonymous_fallback,
+                purpose: purpose.map(AccountPurpose::from),
+            },
+        }
+    }
+}
+
+/// Partial concurrency overrides used in the configuration hierarchy.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConcurrencyPatchDto {
+    /// Override for the global download limit.
+    pub max_concurrent_downloads: Option<u32>,
+    /// Override for the global post-processor limit.
+    pub max_concurrent_postprocessors: Option<u32>,
+    /// Per-platform overrides merged key by key.
+    #[schema(value_type = Option<Object>)]
+    pub platform_limits: Option<BTreeMap<String, u32>>,
+}
+
+impl From<ConcurrencyPatch> for ConcurrencyPatchDto {
+    fn from(value: ConcurrencyPatch) -> Self {
+        Self {
+            max_concurrent_downloads: value.max_concurrent_downloads,
+            max_concurrent_postprocessors: value.max_concurrent_postprocessors,
+            platform_limits: value.platform_limits,
+        }
+    }
+}
+
+impl From<ConcurrencyPatchDto> for ConcurrencyPatch {
+    fn from(value: ConcurrencyPatchDto) -> Self {
+        Self {
+            max_concurrent_downloads: value.max_concurrent_downloads,
+            max_concurrent_postprocessors: value.max_concurrent_postprocessors,
+            platform_limits: value.platform_limits,
+        }
+    }
+}
+
+/// Fully resolved concurrency settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConcurrencySettingsDto {
+    /// Maximum simultaneous recording downloads.
+    pub max_concurrent_downloads: u32,
+    /// Maximum simultaneous post-processing jobs.
+    pub max_concurrent_postprocessors: u32,
+    /// Optional per-platform download limits.
+    pub platform_limits: BTreeMap<String, u32>,
+}
+
+impl Default for ConcurrencySettingsDto {
+    fn default() -> Self {
+        let defaults = ConcurrencySettings::default();
+        Self {
+            max_concurrent_downloads: defaults.max_concurrent_downloads,
+            max_concurrent_postprocessors: defaults.max_concurrent_postprocessors,
+            platform_limits: defaults.platform_limits,
+        }
+    }
+}
+
+impl From<ConcurrencySettings> for ConcurrencySettingsDto {
+    fn from(value: ConcurrencySettings) -> Self {
+        Self {
+            max_concurrent_downloads: value.max_concurrent_downloads,
+            max_concurrent_postprocessors: value.max_concurrent_postprocessors,
+            platform_limits: value.platform_limits,
+        }
+    }
+}
+
+/// Partial configuration for one layer of the hierarchy. Unset fields inherit.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConfigPatchDto {
+    /// Whether recording is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recording_enabled: Option<bool>,
+    /// Recording engine selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_engine: Option<RecordingEngineDto>,
+    /// Output container format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_format: Option<OutputFormatDto>,
+    /// Maximum segment duration in seconds; zero means unlimited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_segment_duration_secs: Option<u32>,
+    /// Maximum segment size in bytes; zero means unlimited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_segment_size_bytes: Option<u64>,
+    /// Minimum retained segment size in bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_segment_size_bytes: Option<u64>,
+    /// Output directory for recordings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_directory: Option<String>,
+    /// Whether danmaku collection is enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_danmaku: Option<bool>,
+    /// Danmaku output format.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danmaku_output: Option<DanmakuOutputFormatDto>,
+    /// Polling interval in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll_interval_secs: Option<u32>,
+    /// Concurrency overrides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<ConcurrencyPatchDto>,
+    /// Optional recording schedule assignment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule_id: Option<Uuid>,
+    /// Proxy route; `Inherit` leaves the lower layer's route in effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_route: Option<ProxyRouteDto>,
+    /// Account selection policy; `Inherit` leaves the lower layer's policy in effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_selection: Option<AccountSelectionPolicyDto>,
+    /// Whether outbound notifications are enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notifications_enabled: Option<bool>,
+    /// Engine-specific override object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub engine_overrides: Option<serde_json::Value>,
+    /// Platform-specific options merged key by key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub platform_options: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+impl From<ConfigPatch> for ConfigPatchDto {
+    fn from(value: ConfigPatch) -> Self {
+        Self {
+            recording_enabled: value.recording_enabled,
+            download_engine: value.download_engine.map(RecordingEngineDto::from),
+            output_format: value.output_format.map(OutputFormatDto::from),
+            max_segment_duration_secs: value.max_segment_duration_secs,
+            max_segment_size_bytes: value.max_segment_size_bytes,
+            min_segment_size_bytes: value.min_segment_size_bytes,
+            output_directory: value.output_directory,
+            record_danmaku: value.record_danmaku,
+            danmaku_output: value.danmaku_output.map(DanmakuOutputFormatDto::from),
+            poll_interval_secs: value.poll_interval_secs,
+            concurrency: value.concurrency.map(ConcurrencyPatchDto::from),
+            schedule_id: value.schedule_id,
+            proxy_route: value.proxy_route.map(ProxyRouteDto::from),
+            account_selection: value.account_selection.map(AccountSelectionPolicyDto::from),
+            notifications_enabled: value.notifications_enabled,
+            engine_overrides: value.engine_overrides,
+            platform_options: value.platform_options,
+        }
+    }
+}
+
+impl From<ConfigPatchDto> for ConfigPatch {
+    fn from(value: ConfigPatchDto) -> Self {
+        Self {
+            recording_enabled: value.recording_enabled,
+            download_engine: value.download_engine.map(RecordingEngine::from),
+            output_format: value.output_format.map(OutputFormat::from),
+            max_segment_duration_secs: value.max_segment_duration_secs,
+            max_segment_size_bytes: value.max_segment_size_bytes,
+            min_segment_size_bytes: value.min_segment_size_bytes,
+            output_directory: value.output_directory,
+            record_danmaku: value.record_danmaku,
+            danmaku_output: value.danmaku_output.map(DanmakuOutputFormat::from),
+            poll_interval_secs: value.poll_interval_secs,
+            concurrency: value.concurrency.map(ConcurrencyPatch::from),
+            schedule_id: value.schedule_id,
+            proxy_route: value.proxy_route.map(ProxyRoute::from),
+            account_selection: value.account_selection.map(AccountSelectionPolicy::from),
+            notifications_enabled: value.notifications_enabled,
+            engine_overrides: value.engine_overrides,
+            platform_options: value.platform_options,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// Request body for updating the global configuration layer.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalConfigRequest {
+    /// Global configuration patch.
+    pub config: ConfigPatchDto,
+}
+
+/// Stored global configuration layer.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalConfigResponse {
+    /// Global configuration patch.
+    pub config: ConfigPatchDto,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<GlobalConfig> for GlobalConfigResponse {
+    fn from(value: GlobalConfig) -> Self {
+        Self {
+            config: ConfigPatchDto::from(value.config),
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// Request body for creating or updating a configuration template.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigTemplateRequest {
+    /// Display name.
+    pub name: String,
+    /// Optional platform restriction.
+    pub platform: Option<String>,
+    /// Template overrides.
+    pub config: ConfigPatchDto,
+}
+
+impl ConfigTemplateRequest {
+    /// Convert into validated template input.
+    pub fn into_input(self) -> Result<ConfigTemplateInput, String> {
+        let platform = match self.platform {
+            Some(value) if !value.trim().is_empty() => Some(
+                value
+                    .parse::<Platform>()
+                    .map_err(|error| error.to_string())?,
+            ),
+            Some(_) | None => None,
+        };
+        Ok(ConfigTemplateInput {
+            name: self.name,
+            platform,
+            config: self.config.into(),
+        })
+    }
+}
+
+/// Stored configuration template.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigTemplateResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Optional platform restriction.
+    pub platform: Option<String>,
+    /// Template overrides.
+    pub config: ConfigPatchDto,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<ConfigTemplate> for ConfigTemplateResponse {
+    fn from(value: ConfigTemplate) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            platform: value.platform.map(|platform| platform.as_str().to_string()),
+            config: ConfigPatchDto::from(value.config),
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// One page of configuration templates.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigTemplateListResponse {
+    /// Templates on this page.
+    pub items: Vec<ConfigTemplateResponse>,
+    /// Total number of templates.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// Request body for saving a platform configuration override.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformConfigRequest {
+    /// Platform override patch.
+    pub config: ConfigPatchDto,
+}
+
+/// Stored platform configuration override.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformConfigResponse {
+    /// Platform identifier.
+    pub platform: String,
+    /// Platform override patch.
+    pub config: ConfigPatchDto,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<PlatformConfigOverride> for PlatformConfigResponse {
+    fn from(value: PlatformConfigOverride) -> Self {
+        Self {
+            platform: value.platform.as_str().to_string(),
+            config: ConfigPatchDto::from(value.config),
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// Request body for saving a room configuration override and template assignment.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RoomConfigRequest {
+    /// Optional template assigned to the room.
+    pub template_id: Option<Uuid>,
+    /// Room override patch.
+    pub config: ConfigPatchDto,
+}
+
+/// Stored room configuration override.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomConfigResponse {
+    /// Room identifier.
+    pub room_id: Uuid,
+    /// Optional template assigned to the room.
+    pub template_id: Option<Uuid>,
+    /// Room override patch.
+    pub config: ConfigPatchDto,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<RoomConfigOverride> for RoomConfigResponse {
+    fn from(value: RoomConfigOverride) -> Self {
+        Self {
+            room_id: value.room_id,
+            template_id: value.template_id,
+            config: ConfigPatchDto::from(value.config),
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// Day of week used by weekly schedule windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WeekdayDto {
+    /// Monday.
+    Monday,
+    /// Tuesday.
+    Tuesday,
+    /// Wednesday.
+    Wednesday,
+    /// Thursday.
+    Thursday,
+    /// Friday.
+    Friday,
+    /// Saturday.
+    Saturday,
+    /// Sunday.
+    Sunday,
+}
+
+impl From<Weekday> for WeekdayDto {
+    fn from(value: Weekday) -> Self {
+        match value {
+            Weekday::Monday => Self::Monday,
+            Weekday::Tuesday => Self::Tuesday,
+            Weekday::Wednesday => Self::Wednesday,
+            Weekday::Thursday => Self::Thursday,
+            Weekday::Friday => Self::Friday,
+            Weekday::Saturday => Self::Saturday,
+            Weekday::Sunday => Self::Sunday,
+        }
+    }
+}
+
+impl From<WeekdayDto> for Weekday {
+    fn from(value: WeekdayDto) -> Self {
+        match value {
+            WeekdayDto::Monday => Self::Monday,
+            WeekdayDto::Tuesday => Self::Tuesday,
+            WeekdayDto::Wednesday => Self::Wednesday,
+            WeekdayDto::Thursday => Self::Thursday,
+            WeekdayDto::Friday => Self::Friday,
+            WeekdayDto::Saturday => Self::Saturday,
+            WeekdayDto::Sunday => Self::Sunday,
+        }
+    }
+}
+
+/// A weekly local-time schedule window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WeeklyWindowDto {
+    /// Days on which the window starts.
+    pub days_of_week: Vec<WeekdayDto>,
+    /// Start local time (`HH:MM` or `HH:MM:SS`).
+    pub start_time: String,
+    /// End local time (`HH:MM` or `HH:MM:SS`).
+    pub end_time: String,
+    /// Optional IANA timezone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+}
+
+impl From<WeeklyWindow> for WeeklyWindowDto {
+    fn from(value: WeeklyWindow) -> Self {
+        Self {
+            days_of_week: value
+                .days_of_week
+                .into_iter()
+                .map(WeekdayDto::from)
+                .collect(),
+            start_time: value.start_time.format("%H:%M:%S").to_string(),
+            end_time: value.end_time.format("%H:%M:%S").to_string(),
+            timezone: value.timezone,
+        }
+    }
+}
+
+impl WeeklyWindowDto {
+    fn into_window(self) -> Result<WeeklyWindow, String> {
+        WeeklyWindow::from_hhmm(
+            self.days_of_week.into_iter().map(Weekday::from).collect(),
+            &self.start_time,
+            &self.end_time,
+            self.timezone,
+        )
+        .map_err(|error| error.to_string())
+    }
+}
+
+fn recording_schedule_enabled_default() -> bool {
+    true
+}
+
+/// Request body for creating or updating a recording schedule.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecordingScheduleRequest {
+    /// Display name.
+    pub name: String,
+    /// Whether the schedule is active.
+    pub enabled: bool,
+    /// Weekly local-time windows.
+    pub weekly_windows: Vec<WeeklyWindowDto>,
+    /// Optional cron expression filter.
+    pub cron_expression: Option<String>,
+    /// Optional timezone for the cron expression.
+    pub cron_timezone: Option<String>,
+    /// Allowed categories; empty allows any category.
+    pub categories: Vec<String>,
+}
+
+impl Default for RecordingScheduleRequest {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: recording_schedule_enabled_default(),
+            weekly_windows: Vec::new(),
+            cron_expression: None,
+            cron_timezone: None,
+            categories: Vec::new(),
+        }
+    }
+}
+
+impl RecordingScheduleRequest {
+    /// Convert into validated schedule input.
+    pub fn into_input(self) -> Result<RecordingScheduleInput, String> {
+        let weekly_windows = self
+            .weekly_windows
+            .into_iter()
+            .map(WeeklyWindowDto::into_window)
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(RecordingScheduleInput {
+            name: self.name,
+            enabled: self.enabled,
+            weekly_windows,
+            cron_expression: self.cron_expression,
+            cron_timezone: self.cron_timezone,
+            categories: self.categories,
+        })
+    }
+}
+
+/// Stored recording schedule.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingScheduleResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Whether the schedule is active.
+    pub enabled: bool,
+    /// Weekly local-time windows.
+    pub weekly_windows: Vec<WeeklyWindowDto>,
+    /// Optional cron expression filter.
+    pub cron_expression: Option<String>,
+    /// Optional timezone for the cron expression.
+    pub cron_timezone: Option<String>,
+    /// Allowed categories.
+    pub categories: Vec<String>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<RecordingSchedule> for RecordingScheduleResponse {
+    fn from(value: RecordingSchedule) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            enabled: value.enabled,
+            weekly_windows: value
+                .weekly_windows
+                .into_iter()
+                .map(WeeklyWindowDto::from)
+                .collect(),
+            cron_expression: value.cron_expression,
+            cron_timezone: value.cron_timezone,
+            categories: value.categories,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// One page of recording schedules.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingScheduleListResponse {
+    /// Schedules on this page.
+    pub items: Vec<RecordingScheduleResponse>,
+    /// Total number of schedules.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// Request body for creating or updating a saved proxy.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedProxyRequest {
+    /// Display name.
+    pub name: String,
+    /// Proxy transport scheme.
+    pub scheme: ProxySchemeDto,
+    /// Proxy host without scheme or path.
+    pub host: String,
+    /// Proxy port.
+    pub port: u16,
+    /// Optional username.
+    pub username: Option<String>,
+    /// Optional password; omitted or blank on update keeps the stored value.
+    pub password: Option<String>,
+}
+
+impl SavedProxyRequest {
+    /// Convert into proxy input; blank password is treated as omitted.
+    pub fn into_input(self) -> ProxyInput {
+        ProxyInput {
+            name: self.name,
+            scheme: self.scheme.into(),
+            host: self.host,
+            port: self.port,
+            username: self.username,
+            password: self.password.filter(|value| !value.trim().is_empty()),
+        }
+    }
+}
+
+/// Stored saved proxy without credentials.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedProxyResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Display name.
+    pub name: String,
+    /// Proxy transport scheme.
+    pub scheme: ProxySchemeDto,
+    /// Proxy host.
+    pub host: String,
+    /// Proxy port.
+    pub port: u16,
+    /// Optional username.
+    pub username: Option<String>,
+    /// Whether a password is stored.
+    pub has_password: bool,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<SavedProxy> for SavedProxyResponse {
+    fn from(value: SavedProxy) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            scheme: value.scheme.into(),
+            host: value.host,
+            port: value.port,
+            username: value.username,
+            has_password: value.password.is_some(),
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// One page of saved proxies.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedProxyListResponse {
+    /// Proxies on this page.
+    pub items: Vec<SavedProxyResponse>,
+    /// Total number of proxies.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+fn platform_account_enabled_default() -> bool {
+    true
+}
+
+/// Request body for creating or updating a platform account.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccountRequest {
+    /// Account platform.
+    pub platform: String,
+    /// Display name.
+    pub name: String,
+    /// Whether the account may be selected.
+    #[serde(default = "platform_account_enabled_default")]
+    pub enabled: bool,
+    /// Cookie secret; omitted keeps the stored value, blank clears it on update.
+    pub cookie: Option<String>,
+    /// Token secret; omitted keeps the stored value, blank clears it on update.
+    pub token: Option<String>,
+    /// Refresh-token secret; omitted keeps the stored value, blank clears it on update.
+    pub refresh_token: Option<String>,
+    /// Higher priority accounts are preferred by ordered pools.
+    #[serde(default)]
+    pub priority: i32,
+    /// Proxy route for operations performed with this account.
+    #[serde(default)]
+    pub proxy_route: ProxyRouteDto,
+    /// Operations this account may serve.
+    #[serde(default)]
+    pub use_purpose: AccountPurposeDto,
+}
+
+impl PlatformAccountRequest {
+    /// Convert into account input.
+    pub fn into_input(self) -> Result<AccountInput, String> {
+        let platform = self
+            .platform
+            .parse::<Platform>()
+            .map_err(|error| error.to_string())?;
+        Ok(AccountInput {
+            platform,
+            name: self.name,
+            enabled: self.enabled,
+            cookie: self.cookie,
+            token: self.token,
+            refresh_token: self.refresh_token,
+            priority: self.priority,
+            proxy_route: self.proxy_route.into(),
+            use_purpose: self.use_purpose.into(),
+        })
+    }
+}
+
+/// Stored platform account without credentials.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccountResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Account platform.
+    pub platform: String,
+    /// Display name.
+    pub name: String,
+    /// Whether the account may be selected.
+    pub enabled: bool,
+    /// Whether a cookie is stored.
+    pub has_cookie: bool,
+    /// Whether a token is stored.
+    pub has_token: bool,
+    /// Whether a refresh token is stored.
+    pub has_refresh_token: bool,
+    /// Priority.
+    pub priority: i32,
+    /// Proxy route.
+    pub proxy_route: ProxyRouteDto,
+    /// Operations this account may serve.
+    pub use_purpose: AccountPurposeDto,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<PlatformAccount> for PlatformAccountResponse {
+    fn from(value: PlatformAccount) -> Self {
+        Self {
+            id: value.id,
+            platform: value.platform.as_str().to_string(),
+            name: value.name,
+            enabled: value.enabled,
+            has_cookie: value.cookie.is_some(),
+            has_token: value.token.is_some(),
+            has_refresh_token: value.refresh_token.is_some(),
+            priority: value.priority,
+            proxy_route: value.proxy_route.into(),
+            use_purpose: value.use_purpose.into(),
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// One page of platform accounts.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccountListResponse {
+    /// Accounts on this page.
+    pub items: Vec<PlatformAccountResponse>,
+    /// Total number of accounts.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// Query parameters for resolving effective configuration.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveConfigQuery {
+    /// Platform identifier; defaults to `douyin`.
+    pub platform: Option<String>,
+    /// Room identifier whose override layer should be included.
+    pub room_id: Option<Uuid>,
+    /// Template identifier to layer directly instead of the room's assignment.
+    pub template_id: Option<Uuid>,
+}
+
+/// Fully resolved effective configuration.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectiveConfigResponse {
+    /// Whether recording is enabled.
+    pub recording_enabled: bool,
+    /// Selected recording engine.
+    pub download_engine: RecordingEngineDto,
+    /// Selected output format.
+    pub output_format: OutputFormatDto,
+    /// Maximum segment duration in seconds.
+    pub max_segment_duration_secs: u32,
+    /// Maximum segment size in bytes.
+    pub max_segment_size_bytes: u64,
+    /// Minimum retained segment size in bytes.
+    pub min_segment_size_bytes: u64,
+    /// Output directory for recordings.
+    pub output_directory: Option<String>,
+    /// Whether danmaku collection is enabled.
+    pub record_danmaku: bool,
+    /// Danmaku output format.
+    pub danmaku_output: DanmakuOutputFormatDto,
+    /// Polling interval in seconds.
+    pub poll_interval_secs: u32,
+    /// Resolved concurrency settings.
+    pub concurrency: ConcurrencySettingsDto,
+    /// Assigned template identifier.
+    pub template_id: Option<Uuid>,
+    /// Assigned recording schedule identifier.
+    pub schedule_id: Option<Uuid>,
+    /// Resolved proxy route.
+    pub proxy_route: ProxyRouteDto,
+    /// Resolved account selection policy.
+    pub account_selection: AccountSelectionPolicyDto,
+    /// Whether notifications are enabled.
+    pub notifications_enabled: bool,
+    /// Merged engine override object.
+    #[schema(value_type = Object)]
+    pub engine_overrides: serde_json::Value,
+    /// Merged platform options.
+    #[schema(value_type = Object)]
+    pub platform_options: BTreeMap<String, serde_json::Value>,
+}
+
+impl From<EffectiveConfig> for EffectiveConfigResponse {
+    fn from(value: EffectiveConfig) -> Self {
+        Self {
+            recording_enabled: value.recording_enabled,
+            download_engine: value.download_engine.into(),
+            output_format: value.output_format.into(),
+            max_segment_duration_secs: value.max_segment_duration_secs,
+            max_segment_size_bytes: value.max_segment_size_bytes,
+            min_segment_size_bytes: value.min_segment_size_bytes,
+            output_directory: value.output_directory,
+            record_danmaku: value.record_danmaku,
+            danmaku_output: value.danmaku_output.into(),
+            poll_interval_secs: value.poll_interval_secs,
+            concurrency: value.concurrency.into(),
+            template_id: value.template_id,
+            schedule_id: value.schedule_id,
+            proxy_route: value.proxy_route.into(),
+            account_selection: value.account_selection.into(),
+            notifications_enabled: value.notifications_enabled,
+            engine_overrides: value.engine_overrides,
+            platform_options: value.platform_options,
+        }
+    }
+}
+
+/// Proxy route used by notification channels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NotificationProxyConfigDto {
+    /// Follow process/system proxy environment variables.
+    Inherit,
+    /// Connect directly without any proxy.
+    Direct,
+    /// Use an explicit proxy URL.
+    Explicit {
+        /// Proxy URL; omitted or blank on update keeps the stored URL.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+}
+
+impl From<NotificationProxyConfigDto> for ProxyConfig {
+    fn from(value: NotificationProxyConfigDto) -> Self {
+        match value {
+            NotificationProxyConfigDto::Inherit => Self::Inherit,
+            NotificationProxyConfigDto::Direct => Self::Direct,
+            NotificationProxyConfigDto::Explicit { url } => Self::Explicit {
+                url: url.unwrap_or_default(),
+            },
+        }
+    }
+}
+
+/// One custom header for a generic webhook.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookHeaderDto {
+    /// Header name.
+    pub name: String,
+    /// Header value; omitted or blank on update keeps the stored value.
+    pub value: Option<String>,
+}
+
+/// Authentication for a generic webhook.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WebhookAuthDto {
+    /// `Authorization: Bearer <token>`.
+    Bearer {
+        /// Bearer token.
+        #[serde(default)]
+        token: Option<String>,
+    },
+    /// HTTP Basic authentication.
+    Basic {
+        /// Basic username.
+        #[serde(default)]
+        username: Option<String>,
+        /// Basic password.
+        #[serde(default)]
+        password: Option<String>,
+    },
+    /// Arbitrary authentication header.
+    Header {
+        /// Header name.
+        name: String,
+        /// Header value.
+        #[serde(default)]
+        value: Option<String>,
+    },
+}
+
+/// Channel-kind-specific configuration input.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NotificationChannelConfigDto {
+    /// Generic webhook.
+    Webhook {
+        /// Destination URL; omitted or blank on update keeps the stored URL.
+        #[serde(default)]
+        url: Option<String>,
+        /// HTTP method.
+        #[serde(default)]
+        method: Option<String>,
+        /// Extra headers.
+        #[serde(default)]
+        headers: Option<Vec<WebhookHeaderDto>>,
+        /// Optional authentication.
+        #[serde(default)]
+        auth: Option<WebhookAuthDto>,
+        /// Request timeout in seconds.
+        #[serde(default, rename = "timeoutSecs")]
+        timeout_secs: Option<u64>,
+        /// Proxy route.
+        #[serde(default)]
+        proxy: Option<NotificationProxyConfigDto>,
+    },
+    /// SMTP email.
+    Email {
+        /// SMTP host.
+        #[serde(default)]
+        host: Option<String>,
+        /// SMTP port.
+        #[serde(default)]
+        port: Option<u16>,
+        /// Optional SMTP username.
+        #[serde(default)]
+        username: Option<String>,
+        /// Optional SMTP password; omitted or blank on update keeps the stored value.
+        #[serde(default)]
+        password: Option<String>,
+        /// Sender mailbox address.
+        #[serde(default)]
+        from: Option<String>,
+        /// Recipient mailbox addresses.
+        #[serde(default)]
+        to: Option<Vec<String>>,
+        /// TLS mode (`none`, `starttls`, or `tls`).
+        #[serde(default)]
+        tls: Option<String>,
+        /// SMTP timeout in seconds.
+        #[serde(default, rename = "timeoutSecs")]
+        timeout_secs: Option<u64>,
+    },
+    /// Feishu custom-bot webhook.
+    Feishu {
+        /// Feishu webhook URL; omitted or blank on update keeps the stored URL.
+        #[serde(default, rename = "webhookUrl")]
+        webhook_url: Option<String>,
+        /// Optional signing secret; omitted or blank on update keeps the stored value.
+        #[serde(default)]
+        secret: Option<String>,
+        /// Request timeout in seconds.
+        #[serde(default, rename = "timeoutSecs")]
+        timeout_secs: Option<u64>,
+        /// Proxy route.
+        #[serde(default)]
+        proxy: Option<NotificationProxyConfigDto>,
+    },
+    /// DingTalk custom-robot webhook.
+    #[serde(rename = "dingtalk")]
+    DingTalk {
+        /// DingTalk webhook URL; omitted or blank on update keeps the stored URL.
+        #[serde(default, rename = "webhookUrl")]
+        webhook_url: Option<String>,
+        /// Optional HMAC signing secret; omitted or blank on update keeps the stored value.
+        #[serde(default)]
+        secret: Option<String>,
+        /// Message format (`markdown` or `action_card`).
+        #[serde(default)]
+        format: Option<String>,
+        /// Optional security keyword.
+        #[serde(default)]
+        keyword: Option<String>,
+        /// Request timeout in seconds.
+        #[serde(default, rename = "timeoutSecs")]
+        timeout_secs: Option<u64>,
+        /// Proxy route.
+        #[serde(default)]
+        proxy: Option<NotificationProxyConfigDto>,
+    },
+}
+
+/// Custom header name on a channel response.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct WebhookHeaderResponse {
+    /// Header name.
+    pub name: String,
+}
+
+/// Redacted channel-kind-specific configuration response.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NotificationChannelConfigResponse {
+    /// Generic webhook, without URL, header values, or authentication.
+    Webhook {
+        /// Whether a destination URL is configured.
+        #[serde(rename = "urlConfigured")]
+        url_configured: bool,
+        /// HTTP method.
+        method: String,
+        /// Configured header names.
+        headers: Vec<WebhookHeaderResponse>,
+        /// Authentication scheme type, when configured.
+        #[serde(rename = "authType")]
+        auth_type: Option<String>,
+        /// Whether authentication is configured.
+        #[serde(rename = "authConfigured")]
+        auth_configured: bool,
+        /// Request timeout in seconds.
+        #[serde(rename = "timeoutSecs")]
+        timeout_secs: u64,
+        /// Redacted proxy route.
+        proxy: NotificationProxyConfigDto,
+    },
+    /// SMTP email, without password.
+    Email {
+        /// SMTP host.
+        host: String,
+        /// SMTP port.
+        port: u16,
+        /// Optional SMTP username.
+        username: Option<String>,
+        /// Sender mailbox address.
+        from: String,
+        /// Recipient mailbox addresses.
+        to: Vec<String>,
+        /// TLS mode.
+        tls: String,
+        /// SMTP timeout in seconds.
+        #[serde(rename = "timeoutSecs")]
+        timeout_secs: u64,
+        /// Whether a password is stored.
+        #[serde(rename = "passwordConfigured")]
+        password_configured: bool,
+    },
+    /// Feishu webhook, without URL or signing secret.
+    Feishu {
+        /// Whether a webhook URL is configured.
+        #[serde(rename = "webhookUrlConfigured")]
+        webhook_url_configured: bool,
+        /// Whether a signing secret is stored.
+        #[serde(rename = "secretConfigured")]
+        secret_configured: bool,
+        /// Request timeout in seconds.
+        #[serde(rename = "timeoutSecs")]
+        timeout_secs: u64,
+        /// Redacted proxy route.
+        proxy: NotificationProxyConfigDto,
+    },
+    /// DingTalk webhook, without URL or signing secret.
+    #[serde(rename = "dingtalk")]
+    DingTalk {
+        /// Whether a webhook URL is configured.
+        #[serde(rename = "webhookUrlConfigured")]
+        webhook_url_configured: bool,
+        /// Whether a signing secret is stored.
+        #[serde(rename = "secretConfigured")]
+        secret_configured: bool,
+        /// Message format.
+        format: String,
+        /// Optional security keyword.
+        keyword: Option<String>,
+        /// Request timeout in seconds.
+        #[serde(rename = "timeoutSecs")]
+        timeout_secs: u64,
+        /// Redacted proxy route.
+        proxy: NotificationProxyConfigDto,
+    },
+}
+
+/// Event subscriptions for one notification channel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotificationSubscriptionsDto {
+    /// Explicitly subscribed event kinds.
+    pub event_kinds: Vec<String>,
+    /// Explicitly subscribed categories.
+    pub categories: Vec<String>,
+}
+
+impl From<NotificationSubscriptions> for NotificationSubscriptionsDto {
+    fn from(value: NotificationSubscriptions) -> Self {
+        Self {
+            event_kinds: value
+                .event_kinds
+                .into_iter()
+                .map(|kind| kind.as_str().to_string())
+                .collect(),
+            categories: value
+                .categories
+                .into_iter()
+                .map(|category| category.as_str().to_string())
+                .collect(),
+        }
+    }
+}
+
+impl From<NotificationSubscriptionsDto> for NotificationSubscriptions {
+    fn from(value: NotificationSubscriptionsDto) -> Self {
+        Self {
+            event_kinds: value
+                .event_kinds
+                .into_iter()
+                .map(|kind| NotificationEventKind::parse(&kind))
+                .collect(),
+            categories: value
+                .categories
+                .into_iter()
+                .map(|category| NotificationCategory::parse(&category))
+                .collect(),
+        }
+    }
+}
+
+fn notification_channel_enabled_default() -> bool {
+    true
+}
+
+fn notification_channel_priority_default() -> u8 {
+    NotificationPriority::Normal.as_int()
+}
+
+fn notification_channel_language_default() -> String {
+    ChannelLanguage::Auto.as_str().to_string()
+}
+
+/// Request body for creating or updating a notification channel.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationChannelRequest {
+    /// Human-readable channel name.
+    pub name: String,
+    /// Whether regular deliveries are enabled.
+    #[serde(default = "notification_channel_enabled_default")]
+    pub enabled: bool,
+    /// Minimum event priority on the 0-10 scale.
+    #[serde(default = "notification_channel_priority_default")]
+    pub min_priority: u8,
+    /// Rendering language (`auto`, `en`, or `zh-CN`).
+    #[serde(default = "notification_channel_language_default")]
+    pub language: String,
+    /// Kind-specific configuration.
+    pub config: NotificationChannelConfigDto,
+    /// Event subscriptions.
+    #[serde(default)]
+    pub subscriptions: NotificationSubscriptionsDto,
+}
+
+impl NotificationChannelRequest {
+    /// Resolve the channel with secret preservation for updates.
+    pub fn into_channel(
+        self,
+        now: DateTime<Utc>,
+        existing: Option<&NotificationChannel>,
+    ) -> Result<NotificationChannel, String> {
+        let name = self.name.trim().to_string();
+        if name.is_empty() {
+            return Err("notification channel name must not be empty".to_string());
+        }
+        if name.chars().count() > 200 {
+            return Err("notification channel name must be at most 200 characters".to_string());
+        }
+        let min_priority = NotificationPriority::from_int(self.min_priority)
+            .ok_or_else(|| "minPriority must be between 0 and 10".to_string())?;
+        let language = ChannelLanguage::parse(&self.language)
+            .ok_or_else(|| format!("unknown notification language `{}`", self.language))?;
+        let config =
+            resolve_notification_config(self.config, existing.map(|channel| &channel.config))?;
+        if let Some(existing) = existing
+            && existing.kind != config.kind()
+        {
+            return Err("channel kind cannot change on update".to_string());
+        }
+        let subscriptions: NotificationSubscriptions = self.subscriptions.into();
+        let (id, created_at) = match existing {
+            Some(channel) => (channel.id, channel.created_at),
+            None => (Uuid::now_v7(), now),
+        };
+        Ok(NotificationChannel {
+            id,
+            name,
+            kind: config.kind(),
+            enabled: self.enabled,
+            min_priority,
+            language,
+            config,
+            subscriptions,
+            created_at,
+            updated_at: now,
+        })
+    }
+}
+
+fn non_blank_text(value: String) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn non_blank_secret(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
+}
+
+fn resolve_notification_proxy(
+    input: Option<NotificationProxyConfigDto>,
+    existing: Option<&ProxyConfig>,
+) -> Result<ProxyConfig, String> {
+    match input {
+        None => Ok(existing.cloned().unwrap_or(ProxyConfig::Inherit)),
+        Some(NotificationProxyConfigDto::Inherit) => Ok(ProxyConfig::Inherit),
+        Some(NotificationProxyConfigDto::Direct) => Ok(ProxyConfig::Direct),
+        Some(NotificationProxyConfigDto::Explicit { url }) => {
+            let url = non_blank_secret(url).or_else(|| match existing {
+                Some(ProxyConfig::Explicit { url }) => Some(url.clone()),
+                _ => None,
+            });
+            let url = url.ok_or_else(|| "explicit proxy url is required".to_string())?;
+            Ok(ProxyConfig::Explicit { url })
+        }
+    }
+}
+
+fn proxy_config_response(proxy: ProxyConfig) -> NotificationProxyConfigDto {
+    match proxy {
+        ProxyConfig::Inherit => NotificationProxyConfigDto::Inherit,
+        ProxyConfig::Direct => NotificationProxyConfigDto::Direct,
+        ProxyConfig::Explicit { .. } => NotificationProxyConfigDto::Explicit { url: None },
+    }
+}
+
+fn resolve_webhook_headers(
+    input: Option<Vec<WebhookHeaderDto>>,
+    existing: &[WebhookHeader],
+) -> Result<Vec<WebhookHeader>, String> {
+    let Some(headers) = input else {
+        return Ok(existing.to_vec());
+    };
+    let mut resolved = Vec::with_capacity(headers.len());
+    for header in headers {
+        let name = non_blank_text(header.name)
+            .ok_or_else(|| "webhook header name is required".to_string())?;
+        let value = non_blank_secret(header.value)
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|stored| stored.name.eq_ignore_ascii_case(&name))
+                    .map(|stored| stored.value.clone())
+            })
+            .unwrap_or_default();
+        resolved.push(WebhookHeader { name, value });
+    }
+    Ok(resolved)
+}
+
+fn resolve_webhook_auth(
+    input: WebhookAuthDto,
+    existing: Option<&WebhookAuth>,
+) -> Result<WebhookAuth, String> {
+    match input {
+        WebhookAuthDto::Bearer { token } => {
+            let token = non_blank_secret(token)
+                .or_else(|| match existing {
+                    Some(WebhookAuth::Bearer { token }) => Some(token.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| "bearer token is required".to_string())?;
+            Ok(WebhookAuth::Bearer { token })
+        }
+        WebhookAuthDto::Basic { username, password } => {
+            let username = username
+                .and_then(non_blank_text)
+                .or_else(|| match existing {
+                    Some(WebhookAuth::Basic { username, .. }) => Some(username.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| "basic auth username is required".to_string())?;
+            let password = non_blank_secret(password)
+                .or_else(|| match existing {
+                    Some(WebhookAuth::Basic { password, .. }) => Some(password.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| "basic auth password is required".to_string())?;
+            Ok(WebhookAuth::Basic { username, password })
+        }
+        WebhookAuthDto::Header { name, value } => {
+            let name =
+                non_blank_text(name).ok_or_else(|| "auth header name is required".to_string())?;
+            let value = non_blank_secret(value)
+                .or_else(|| match existing {
+                    Some(WebhookAuth::Header {
+                        name: existing_name,
+                        value,
+                    }) if existing_name.eq_ignore_ascii_case(&name) => Some(value.clone()),
+                    _ => None,
+                })
+                .ok_or_else(|| "auth header value is required".to_string())?;
+            Ok(WebhookAuth::Header { name, value })
+        }
+    }
+}
+
+fn parse_email_tls(value: &str) -> Result<EmailTlsMode, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "none" | "plain" => Ok(EmailTlsMode::None),
+        "starttls" | "start_tls" => Ok(EmailTlsMode::StartTls),
+        "tls" | "ssl" | "implicit" => Ok(EmailTlsMode::Tls),
+        _ => Err(format!("unknown email TLS mode `{value}`")),
+    }
+}
+
+fn parse_dingtalk_format(value: &str) -> Result<DingTalkFormat, String> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "markdown" => Ok(DingTalkFormat::Markdown),
+        "action_card" | "actioncard" => Ok(DingTalkFormat::ActionCard),
+        _ => Err(format!("unknown DingTalk format `{value}`")),
+    }
+}
+
+fn positive_timeout(value: u64, field: &str) -> Result<u64, String> {
+    if value == 0 {
+        Err(format!("{field} must be greater than zero"))
+    } else {
+        Ok(value)
+    }
+}
+
+fn resolve_notification_config(
+    input: NotificationChannelConfigDto,
+    existing: Option<&NotificationChannelConfig>,
+) -> Result<NotificationChannelConfig, String> {
+    match input {
+        NotificationChannelConfigDto::Webhook {
+            url,
+            method,
+            headers,
+            auth,
+            timeout_secs,
+            proxy,
+        } => {
+            if let Some(NotificationChannelConfig::Webhook(existing)) = existing {
+                let url = non_blank_secret(url).unwrap_or_else(|| existing.url.clone());
+                if url.trim().is_empty() {
+                    return Err("webhook url is required".to_string());
+                }
+                let method = method
+                    .and_then(non_blank_text)
+                    .unwrap_or_else(|| existing.method.clone());
+                let headers = resolve_webhook_headers(headers, &existing.headers)?;
+                let auth = match auth {
+                    Some(auth) => Some(resolve_webhook_auth(auth, existing.auth.as_ref())?),
+                    None => existing.auth.clone(),
+                };
+                let timeout_secs =
+                    positive_timeout(timeout_secs.unwrap_or(existing.timeout_secs), "timeoutSecs")?;
+                let proxy = resolve_notification_proxy(proxy, Some(&existing.proxy))?;
+                Ok(NotificationChannelConfig::Webhook(WebhookConfig {
+                    url,
+                    method,
+                    headers,
+                    auth,
+                    timeout_secs,
+                    proxy,
+                }))
+            } else {
+                let url =
+                    non_blank_secret(url).ok_or_else(|| "webhook url is required".to_string())?;
+                let method = method
+                    .and_then(non_blank_text)
+                    .unwrap_or_else(|| "POST".to_string());
+                let headers = resolve_webhook_headers(headers, &[])?;
+                let auth = auth
+                    .map(|auth| resolve_webhook_auth(auth, None))
+                    .transpose()?;
+                let timeout_secs = positive_timeout(timeout_secs.unwrap_or(30), "timeoutSecs")?;
+                let proxy = resolve_notification_proxy(proxy, None)?;
+                Ok(NotificationChannelConfig::Webhook(WebhookConfig {
+                    url,
+                    method,
+                    headers,
+                    auth,
+                    timeout_secs,
+                    proxy,
+                }))
+            }
+        }
+        NotificationChannelConfigDto::Email {
+            host,
+            port,
+            username,
+            password,
+            from,
+            to,
+            tls,
+            timeout_secs,
+        } => {
+            if let Some(NotificationChannelConfig::Email(existing)) = existing {
+                let host = host
+                    .and_then(non_blank_text)
+                    .unwrap_or_else(|| existing.host.clone());
+                if host.is_empty() {
+                    return Err("email host is required".to_string());
+                }
+                let port = port.unwrap_or(existing.port);
+                if port == 0 {
+                    return Err("email port must be between 1 and 65535".to_string());
+                }
+                let username = match username {
+                    Some(value) => non_blank_text(value),
+                    None => existing.username.clone(),
+                };
+                let password = non_blank_secret(password).or_else(|| existing.password.clone());
+                let from = from
+                    .and_then(non_blank_text)
+                    .unwrap_or_else(|| existing.from.clone());
+                if from.is_empty() {
+                    return Err("email from address is required".to_string());
+                }
+                let to = match to {
+                    Some(list) => list
+                        .into_iter()
+                        .filter_map(non_blank_text)
+                        .collect::<Vec<_>>(),
+                    None => existing.to.clone(),
+                };
+                if to.is_empty() {
+                    return Err("email recipient list is required".to_string());
+                }
+                let tls = match tls {
+                    Some(value) => parse_email_tls(&value)?,
+                    None => existing.tls,
+                };
+                let timeout_secs =
+                    positive_timeout(timeout_secs.unwrap_or(existing.timeout_secs), "timeoutSecs")?;
+                Ok(NotificationChannelConfig::Email(EmailConfig {
+                    host,
+                    port,
+                    username,
+                    password,
+                    from,
+                    to,
+                    tls,
+                    timeout_secs,
+                }))
+            } else {
+                let host = host
+                    .and_then(non_blank_text)
+                    .ok_or_else(|| "email host is required".to_string())?;
+                let port = port.unwrap_or(587);
+                if port == 0 {
+                    return Err("email port must be between 1 and 65535".to_string());
+                }
+                let username = username.and_then(non_blank_text);
+                let password = non_blank_secret(password);
+                let from = from
+                    .and_then(non_blank_text)
+                    .ok_or_else(|| "email from address is required".to_string())?;
+                let to = to
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(non_blank_text)
+                    .collect::<Vec<_>>();
+                if to.is_empty() {
+                    return Err("email recipient list is required".to_string());
+                }
+                let tls = match tls {
+                    Some(value) => parse_email_tls(&value)?,
+                    None => EmailTlsMode::StartTls,
+                };
+                let timeout_secs = positive_timeout(timeout_secs.unwrap_or(30), "timeoutSecs")?;
+                Ok(NotificationChannelConfig::Email(EmailConfig {
+                    host,
+                    port,
+                    username,
+                    password,
+                    from,
+                    to,
+                    tls,
+                    timeout_secs,
+                }))
+            }
+        }
+        NotificationChannelConfigDto::Feishu {
+            webhook_url,
+            secret,
+            timeout_secs,
+            proxy,
+        } => {
+            if let Some(NotificationChannelConfig::Feishu(existing)) = existing {
+                let webhook_url =
+                    non_blank_secret(webhook_url).unwrap_or_else(|| existing.webhook_url.clone());
+                if webhook_url.trim().is_empty() {
+                    return Err("feishu webhookUrl is required".to_string());
+                }
+                let secret = non_blank_secret(secret).or_else(|| existing.secret.clone());
+                let timeout_secs =
+                    positive_timeout(timeout_secs.unwrap_or(existing.timeout_secs), "timeoutSecs")?;
+                let proxy = resolve_notification_proxy(proxy, Some(&existing.proxy))?;
+                Ok(NotificationChannelConfig::Feishu(FeishuConfig {
+                    webhook_url,
+                    secret,
+                    timeout_secs,
+                    proxy,
+                }))
+            } else {
+                let webhook_url = non_blank_secret(webhook_url)
+                    .ok_or_else(|| "feishu webhookUrl is required".to_string())?;
+                let secret = non_blank_secret(secret);
+                let timeout_secs = positive_timeout(timeout_secs.unwrap_or(30), "timeoutSecs")?;
+                let proxy = resolve_notification_proxy(proxy, None)?;
+                Ok(NotificationChannelConfig::Feishu(FeishuConfig {
+                    webhook_url,
+                    secret,
+                    timeout_secs,
+                    proxy,
+                }))
+            }
+        }
+        NotificationChannelConfigDto::DingTalk {
+            webhook_url,
+            secret,
+            format,
+            keyword,
+            timeout_secs,
+            proxy,
+        } => {
+            if let Some(NotificationChannelConfig::DingTalk(existing)) = existing {
+                let webhook_url =
+                    non_blank_secret(webhook_url).unwrap_or_else(|| existing.webhook_url.clone());
+                if webhook_url.trim().is_empty() {
+                    return Err("dingtalk webhookUrl is required".to_string());
+                }
+                let secret = non_blank_secret(secret).or_else(|| existing.secret.clone());
+                let format = match format {
+                    Some(value) => parse_dingtalk_format(&value)?,
+                    None => existing.format,
+                };
+                let keyword = match keyword {
+                    Some(value) => non_blank_text(value),
+                    None => existing.keyword.clone(),
+                };
+                let timeout_secs =
+                    positive_timeout(timeout_secs.unwrap_or(existing.timeout_secs), "timeoutSecs")?;
+                let proxy = resolve_notification_proxy(proxy, Some(&existing.proxy))?;
+                Ok(NotificationChannelConfig::DingTalk(DingTalkConfig {
+                    webhook_url,
+                    secret,
+                    format,
+                    keyword,
+                    timeout_secs,
+                    proxy,
+                }))
+            } else {
+                let webhook_url = non_blank_secret(webhook_url)
+                    .ok_or_else(|| "dingtalk webhookUrl is required".to_string())?;
+                let secret = non_blank_secret(secret);
+                let format = match format {
+                    Some(value) => parse_dingtalk_format(&value)?,
+                    None => DingTalkFormat::Markdown,
+                };
+                let keyword = keyword.and_then(non_blank_text);
+                let timeout_secs = positive_timeout(timeout_secs.unwrap_or(30), "timeoutSecs")?;
+                let proxy = resolve_notification_proxy(proxy, None)?;
+                Ok(NotificationChannelConfig::DingTalk(DingTalkConfig {
+                    webhook_url,
+                    secret,
+                    format,
+                    keyword,
+                    timeout_secs,
+                    proxy,
+                }))
+            }
+        }
+    }
+}
+
+/// Configured notification channel with redacted secrets.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationChannelResponse {
+    /// Channel identifier.
+    pub id: Uuid,
+    /// Human-readable channel name.
+    pub name: String,
+    /// Channel kind.
+    pub kind: String,
+    /// Whether regular deliveries are enabled.
+    pub enabled: bool,
+    /// Minimum event priority on the 0-10 scale.
+    pub min_priority: u8,
+    /// Rendering language.
+    pub language: String,
+    /// Redacted kind-specific configuration.
+    pub config: NotificationChannelConfigResponse,
+    /// Event subscriptions.
+    pub subscriptions: NotificationSubscriptionsDto,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<NotificationChannel> for NotificationChannelResponse {
+    fn from(channel: NotificationChannel) -> Self {
+        let config = match channel.config {
+            NotificationChannelConfig::Webhook(config) => {
+                let auth_type = config.auth.as_ref().map(|auth| match auth {
+                    WebhookAuth::Bearer { .. } => "bearer".to_string(),
+                    WebhookAuth::Basic { .. } => "basic".to_string(),
+                    WebhookAuth::Header { .. } => "header".to_string(),
+                });
+                NotificationChannelConfigResponse::Webhook {
+                    url_configured: !config.url.trim().is_empty(),
+                    method: config.method,
+                    headers: config
+                        .headers
+                        .into_iter()
+                        .map(|header| WebhookHeaderResponse { name: header.name })
+                        .collect(),
+                    auth_type,
+                    auth_configured: config.auth.is_some(),
+                    timeout_secs: config.timeout_secs,
+                    proxy: proxy_config_response(config.proxy),
+                }
+            }
+            NotificationChannelConfig::Email(config) => NotificationChannelConfigResponse::Email {
+                host: config.host,
+                port: config.port,
+                username: config.username,
+                from: config.from,
+                to: config.to,
+                tls: config.tls.as_str().to_string(),
+                timeout_secs: config.timeout_secs,
+                password_configured: config.password.is_some(),
+            },
+            NotificationChannelConfig::Feishu(config) => {
+                NotificationChannelConfigResponse::Feishu {
+                    webhook_url_configured: !config.webhook_url.trim().is_empty(),
+                    secret_configured: config.secret.is_some(),
+                    timeout_secs: config.timeout_secs,
+                    proxy: proxy_config_response(config.proxy),
+                }
+            }
+            NotificationChannelConfig::DingTalk(config) => {
+                NotificationChannelConfigResponse::DingTalk {
+                    webhook_url_configured: !config.webhook_url.trim().is_empty(),
+                    secret_configured: config.secret.is_some(),
+                    format: config.format.as_str().to_string(),
+                    keyword: config.keyword,
+                    timeout_secs: config.timeout_secs,
+                    proxy: proxy_config_response(config.proxy),
+                }
+            }
+        };
+        Self {
+            id: channel.id,
+            name: channel.name,
+            kind: channel.kind.as_str().to_string(),
+            enabled: channel.enabled,
+            min_priority: channel.min_priority.as_int(),
+            language: channel.language.as_str().to_string(),
+            config,
+            subscriptions: channel.subscriptions.into(),
+            created_at: channel.created_at,
+            updated_at: channel.updated_at,
+        }
+    }
+}
+
+/// One page of notification channels.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationChannelListResponse {
+    /// Channels on this page.
+    pub items: Vec<NotificationChannelResponse>,
+    /// Total number of channels.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// One logged notification event.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationEventResponse {
+    /// Event identifier.
+    pub id: Uuid,
+    /// Event kind.
+    pub kind: String,
+    /// Priority on the 0-10 scale.
+    pub priority: u8,
+    /// Routing category.
+    pub category: String,
+    /// Short title.
+    pub title: String,
+    /// Human-readable body.
+    pub body: String,
+    /// Event language.
+    pub language: String,
+    /// Occurrence timestamp.
+    pub occurred_at: DateTime<Utc>,
+    /// Structured payload.
+    #[schema(value_type = Object)]
+    pub data: serde_json::Value,
+}
+
+impl From<NotificationEvent> for NotificationEventResponse {
+    fn from(event: NotificationEvent) -> Self {
+        Self {
+            id: event.id,
+            kind: event.kind.as_str().to_string(),
+            priority: event.priority.as_int(),
+            category: event.category.as_str().to_string(),
+            title: event.title,
+            body: event.body,
+            language: event.language.as_str().to_string(),
+            occurred_at: event.occurred_at,
+            data: event.data,
+        }
+    }
+}
+
+/// One page of notification events.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationEventListResponse {
+    /// Events on this page, newest first.
+    pub items: Vec<NotificationEventResponse>,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+    /// Whether another page may exist.
+    pub has_more: bool,
+}
+
+/// One notification channel delivery attempt.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeliveryResponse {
+    /// Delivery identifier.
+    pub id: Uuid,
+    /// Event being delivered.
+    pub event_id: Uuid,
+    /// Target channel.
+    pub channel_id: Uuid,
+    /// Delivery status.
+    pub status: String,
+    /// Number of send attempts.
+    pub attempts: u32,
+    /// Safe last error summary.
+    pub last_error: Option<String>,
+    /// Next scheduled attempt time.
+    pub next_attempt_at: Option<DateTime<Utc>>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+    /// Successful delivery timestamp.
+    pub delivered_at: Option<DateTime<Utc>>,
+}
+
+impl From<DeliveryAttempt> for NotificationDeliveryResponse {
+    fn from(value: DeliveryAttempt) -> Self {
+        Self {
+            id: value.id,
+            event_id: value.event_id,
+            channel_id: value.channel_id,
+            status: value.status.as_str().to_string(),
+            attempts: value.attempts,
+            last_error: value.last_error,
+            next_attempt_at: value.next_attempt_at,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+            delivered_at: value.delivered_at,
+        }
+    }
+}
+
+/// One page of notification deliveries.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeliveryListResponse {
+    /// Deliveries on this page, newest first.
+    pub items: Vec<NotificationDeliveryResponse>,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+    /// Whether another page may exist.
+    pub has_more: bool,
+}
+
+/// Query parameters for paginated notification deliveries.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeliveryQuery {
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+    /// Restrict deliveries to one event.
+    pub event_id: Option<Uuid>,
+}
+
+/// Aggregate notification counters.
+#[derive(Debug, Clone, Copy, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationStatsResponse {
+    /// Events accepted into the notification log.
+    pub queued: u64,
+    /// Channel deliveries that succeeded.
+    pub delivered: u64,
+    /// Channel deliveries that failed permanently.
+    pub failed: u64,
+    /// Events with no matching channel plus dropped deliveries.
+    pub dropped: u64,
+}
+
+impl From<NotificationStats> for NotificationStatsResponse {
+    fn from(value: NotificationStats) -> Self {
+        Self {
+            queued: value.queued,
+            delivered: value.delivered,
+            failed: value.failed,
+            dropped: value.dropped,
+        }
+    }
+}
+
+/// Stage at which a workflow is triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TriggerStageDto {
+    /// One file finished arriving for a segment.
+    #[default]
+    Segment,
+    /// Both video and danmaku for a segment are ready.
+    PairedSegment,
+    /// The live session ended.
+    SessionComplete,
+}
+
+impl From<TriggerStage> for TriggerStageDto {
+    fn from(value: TriggerStage) -> Self {
+        match value {
+            TriggerStage::Segment => Self::Segment,
+            TriggerStage::PairedSegment => Self::PairedSegment,
+            TriggerStage::SessionComplete => Self::SessionComplete,
+        }
+    }
+}
+
+impl From<TriggerStageDto> for TriggerStage {
+    fn from(value: TriggerStageDto) -> Self {
+        match value {
+            TriggerStageDto::Segment => Self::Segment,
+            TriggerStageDto::PairedSegment => Self::PairedSegment,
+            TriggerStageDto::SessionComplete => Self::SessionComplete,
+        }
+    }
+}
+
+/// Post-processing operation executed by one workflow step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessorKindDto {
+    /// Remux or transcode.
+    #[default]
+    Remux,
+    /// Concatenate or merge videos.
+    #[serde(alias = "concat", alias = "join")]
+    Merge,
+    /// Extract a thumbnail.
+    Thumbnail,
+    /// Extract audio.
+    AudioExtract,
+    /// Create an archive.
+    #[serde(alias = "compression", alias = "compress")]
+    Archive,
+    /// Write metadata.
+    Metadata,
+    /// Convert danmaku XML to ASS.
+    #[serde(alias = "danmaku_factory", alias = "danmu_to_ass")]
+    DanmakuToAss,
+    /// Burn ASS subtitles into video.
+    #[serde(alias = "burn_ass", alias = "burn_subtitles")]
+    AssBurnin,
+    /// Copy or move files.
+    CopyMove,
+    /// Write STRM files.
+    Strm,
+    /// Delete files.
+    Delete,
+    /// Execute a command.
+    #[serde(alias = "command")]
+    Execute,
+}
+
+impl From<ProcessorKind> for ProcessorKindDto {
+    fn from(value: ProcessorKind) -> Self {
+        match value {
+            ProcessorKind::Remux => Self::Remux,
+            ProcessorKind::Merge => Self::Merge,
+            ProcessorKind::Thumbnail => Self::Thumbnail,
+            ProcessorKind::AudioExtract => Self::AudioExtract,
+            ProcessorKind::Archive => Self::Archive,
+            ProcessorKind::Metadata => Self::Metadata,
+            ProcessorKind::DanmakuToAss => Self::DanmakuToAss,
+            ProcessorKind::AssBurnin => Self::AssBurnin,
+            ProcessorKind::CopyMove => Self::CopyMove,
+            ProcessorKind::Strm => Self::Strm,
+            ProcessorKind::Delete => Self::Delete,
+            ProcessorKind::Execute => Self::Execute,
+        }
+    }
+}
+
+impl From<ProcessorKindDto> for ProcessorKind {
+    fn from(value: ProcessorKindDto) -> Self {
+        match value {
+            ProcessorKindDto::Remux => Self::Remux,
+            ProcessorKindDto::Merge => Self::Merge,
+            ProcessorKindDto::Thumbnail => Self::Thumbnail,
+            ProcessorKindDto::AudioExtract => Self::AudioExtract,
+            ProcessorKindDto::Archive => Self::Archive,
+            ProcessorKindDto::Metadata => Self::Metadata,
+            ProcessorKindDto::DanmakuToAss => Self::DanmakuToAss,
+            ProcessorKindDto::AssBurnin => Self::AssBurnin,
+            ProcessorKindDto::CopyMove => Self::CopyMove,
+            ProcessorKindDto::Strm => Self::Strm,
+            ProcessorKindDto::Delete => Self::Delete,
+            ProcessorKindDto::Execute => Self::Execute,
+        }
+    }
+}
+
+/// Lifecycle state of a workflow task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusDto {
+    /// Waiting to run.
+    Pending,
+    /// Executing.
+    Running,
+    /// Finished successfully.
+    Succeeded,
+    /// Finished with failure.
+    Failed,
+    /// Cancelled before completion.
+    Cancelled,
+}
+
+impl From<TaskStatus> for TaskStatusDto {
+    fn from(value: TaskStatus) -> Self {
+        match value {
+            TaskStatus::Pending => Self::Pending,
+            TaskStatus::Running => Self::Running,
+            TaskStatus::Succeeded => Self::Succeeded,
+            TaskStatus::Failed => Self::Failed,
+            TaskStatus::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+/// Lifecycle state of a single step run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StepRunStatusDto {
+    /// Waiting to run.
+    Pending,
+    /// Executing.
+    Running,
+    /// Finished successfully.
+    Succeeded,
+    /// Finished with failure.
+    Failed,
+    /// Cancelled.
+    Cancelled,
+    /// Skipped.
+    Skipped,
+}
+
+impl From<StepRunStatus> for StepRunStatusDto {
+    fn from(value: StepRunStatus) -> Self {
+        match value {
+            StepRunStatus::Pending => Self::Pending,
+            StepRunStatus::Running => Self::Running,
+            StepRunStatus::Succeeded => Self::Succeeded,
+            StepRunStatus::Failed => Self::Failed,
+            StepRunStatus::Cancelled => Self::Cancelled,
+            StepRunStatus::Skipped => Self::Skipped,
+        }
+    }
+}
+
+/// Bounded exponential retry policy for a workflow or a single step.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RetryPolicyDto {
+    /// Total attempts including the first one.
+    pub max_attempts: u32,
+    /// Delay before the second attempt in milliseconds.
+    pub initial_delay_ms: u64,
+    /// Upper bound for any retry delay in milliseconds.
+    pub max_delay_ms: u64,
+    /// Exponential multiplier for subsequent attempts.
+    pub multiplier: f64,
+}
+
+impl Default for RetryPolicyDto {
+    fn default() -> Self {
+        let defaults = RetryPolicy::default();
+        Self {
+            max_attempts: defaults.max_attempts,
+            initial_delay_ms: defaults.initial_delay_ms,
+            max_delay_ms: defaults.max_delay_ms,
+            multiplier: defaults.multiplier,
+        }
+    }
+}
+
+impl From<RetryPolicy> for RetryPolicyDto {
+    fn from(value: RetryPolicy) -> Self {
+        Self {
+            max_attempts: value.max_attempts,
+            initial_delay_ms: value.initial_delay_ms,
+            max_delay_ms: value.max_delay_ms,
+            multiplier: value.multiplier,
+        }
+    }
+}
+
+impl From<RetryPolicyDto> for RetryPolicy {
+    fn from(value: RetryPolicyDto) -> Self {
+        Self {
+            max_attempts: value.max_attempts,
+            initial_delay_ms: value.initial_delay_ms,
+            max_delay_ms: value.max_delay_ms,
+            multiplier: value.multiplier,
+        }
+    }
+}
+
+fn workflow_max_concurrency_default() -> u16 {
+    WorkflowSettings::default().max_concurrency
+}
+
+/// Workflow-level concurrency, retry, and timeout settings.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowSettingsDto {
+    /// Maximum number of steps that may run concurrently.
+    pub max_concurrency: u16,
+    /// Default retry policy for steps without their own policy.
+    pub retry: RetryPolicyDto,
+    /// Default timeout in seconds for each step attempt.
+    pub timeout_secs: Option<u64>,
+}
+
+impl Default for WorkflowSettingsDto {
+    fn default() -> Self {
+        let defaults = WorkflowSettings::default();
+        Self {
+            max_concurrency: workflow_max_concurrency_default(),
+            retry: RetryPolicyDto::from(defaults.retry),
+            timeout_secs: defaults.timeout_secs,
+        }
+    }
+}
+
+impl From<WorkflowSettings> for WorkflowSettingsDto {
+    fn from(value: WorkflowSettings) -> Self {
+        Self {
+            max_concurrency: value.max_concurrency,
+            retry: value.retry.into(),
+            timeout_secs: value.timeout_secs,
+        }
+    }
+}
+
+impl From<WorkflowSettingsDto> for WorkflowSettings {
+    fn from(value: WorkflowSettingsDto) -> Self {
+        Self {
+            max_concurrency: value.max_concurrency,
+            retry: value.retry.into(),
+            timeout_secs: value.timeout_secs,
+        }
+    }
+}
+
+/// One step in a workflow DAG.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowStepDto {
+    /// Unique step identifier within the workflow.
+    pub id: String,
+    /// Optional display name.
+    pub name: Option<String>,
+    /// Processor executed by this step.
+    pub processor: ProcessorKindDto,
+    /// Processor configuration object.
+    #[schema(value_type = Object)]
+    pub config: serde_json::Value,
+    /// Direct dependencies whose outputs become this step's inputs.
+    pub depends_on: Vec<String>,
+    /// Step-level retry override.
+    pub retry: Option<RetryPolicyDto>,
+    /// Step-level timeout override in seconds.
+    pub timeout_secs: Option<u64>,
+    /// Whether outputs also forward to the next stage.
+    pub forward_to_next_stage: bool,
+}
+
+impl From<WorkflowStep> for WorkflowStepDto {
+    fn from(value: WorkflowStep) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            processor: value.processor.into(),
+            config: value.config,
+            depends_on: value.depends_on,
+            retry: value.retry.map(RetryPolicyDto::from),
+            timeout_secs: value.timeout_secs,
+            forward_to_next_stage: value.forward_to_next_stage,
+        }
+    }
+}
+
+impl From<WorkflowStepDto> for WorkflowStep {
+    fn from(value: WorkflowStepDto) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            processor: value.processor.into(),
+            config: value.config,
+            depends_on: value.depends_on,
+            retry: value.retry.map(RetryPolicy::from),
+            timeout_secs: value.timeout_secs,
+            forward_to_next_stage: value.forward_to_next_stage,
+        }
+    }
+}
+
+/// Request body for creating, updating, or validating a workflow definition.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowRequest {
+    /// Workflow display name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Stage at which the workflow is triggered.
+    pub trigger_stage: TriggerStageDto,
+    /// Ordered workflow steps.
+    pub steps: Vec<WorkflowStepDto>,
+    /// Workflow-level settings.
+    pub settings: WorkflowSettingsDto,
+}
+
+impl WorkflowRequest {
+    /// Build a workflow definition with the supplied identifier.
+    pub fn into_definition(self, id: Uuid) -> WorkflowDefinition {
+        WorkflowDefinition {
+            id,
+            name: self.name,
+            description: self.description,
+            trigger_stage: self.trigger_stage.into(),
+            steps: self.steps.into_iter().map(WorkflowStep::from).collect(),
+            settings: self.settings.into(),
+        }
+    }
+}
+
+/// Stored workflow definition.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Workflow display name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Trigger stage.
+    pub trigger_stage: TriggerStageDto,
+    /// Ordered workflow steps.
+    pub steps: Vec<WorkflowStepDto>,
+    /// Workflow-level settings.
+    pub settings: WorkflowSettingsDto,
+}
+
+impl From<WorkflowDefinition> for WorkflowResponse {
+    fn from(value: WorkflowDefinition) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            description: value.description,
+            trigger_stage: value.trigger_stage.into(),
+            steps: value.steps.into_iter().map(WorkflowStepDto::from).collect(),
+            settings: value.settings.into(),
+        }
+    }
+}
+
+/// One page of workflow definitions.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowListResponse {
+    /// Workflows on this page.
+    pub items: Vec<WorkflowResponse>,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+    /// Whether another page may exist.
+    pub has_more: bool,
+}
+
+/// Result of validating a workflow definition.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowValidateResponse {
+    /// Whether the definition is valid.
+    pub valid: bool,
+}
+
+/// Request body for creating or updating an operation preset.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OperationPresetRequest {
+    /// Preset display name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Processor configured by the preset.
+    pub processor: ProcessorKindDto,
+    /// Processor configuration object.
+    #[schema(value_type = Object)]
+    pub config: serde_json::Value,
+}
+
+impl OperationPresetRequest {
+    /// Build a custom preset with the supplied identifier.
+    pub fn into_preset(self, id: Uuid) -> OperationPreset {
+        let mut preset = OperationPreset::new(self.name, self.processor.into(), self.config);
+        preset.id = id;
+        preset.description = self.description;
+        preset
+    }
+
+    /// Build an updated preset while preserving creation metadata and built-in status.
+    pub fn into_preset_update(self, existing: &OperationPreset) -> OperationPreset {
+        let mut preset = self.into_preset(existing.id);
+        preset.built_in = existing.built_in;
+        preset.created_at = existing.created_at;
+        preset.updated_at = Utc::now();
+        preset
+    }
+}
+
+/// Stored operation preset.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationPresetResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Preset display name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Processor configured by the preset.
+    pub processor: ProcessorKindDto,
+    /// Processor configuration object.
+    #[schema(value_type = Object)]
+    pub config: serde_json::Value,
+    /// Whether the preset is bundled with the application.
+    pub built_in: bool,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<OperationPreset> for OperationPresetResponse {
+    fn from(value: OperationPreset) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            description: value.description,
+            processor: value.processor.into(),
+            config: value.config,
+            built_in: value.built_in,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// One page of operation presets.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationPresetListResponse {
+    /// Presets on this page.
+    pub items: Vec<OperationPresetResponse>,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+    /// Whether another page may exist.
+    pub has_more: bool,
+}
+
+/// One workflow stage inside a recipe request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecipeStageRequest {
+    /// Stage at which the workflow runs.
+    pub stage: TriggerStageDto,
+    /// Workflow definition executed for this stage.
+    pub workflow: WorkflowRequest,
+}
+
+/// One workflow stage inside a stored recipe.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeStageResponse {
+    /// Stage at which the workflow runs.
+    pub stage: TriggerStageDto,
+    /// Workflow definition executed for this stage.
+    pub workflow: WorkflowResponse,
+}
+
+impl From<RecipeStage> for RecipeStageResponse {
+    fn from(value: RecipeStage) -> Self {
+        Self {
+            stage: value.stage.into(),
+            workflow: value.workflow.into(),
+        }
+    }
+}
+
+/// Request body for creating or updating a workflow recipe.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecipeRequest {
+    /// Recipe display name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Workflows bound to trigger stages.
+    pub stages: Vec<RecipeStageRequest>,
+}
+
+impl RecipeRequest {
+    /// Build a recipe with the supplied identifier and fresh stage workflow identifiers.
+    pub fn into_recipe(self, id: Uuid) -> Recipe {
+        let stages = self
+            .stages
+            .into_iter()
+            .map(|entry| RecipeStage {
+                stage: entry.stage.into(),
+                workflow: entry.workflow.into_definition(Uuid::now_v7()),
+            })
+            .collect();
+        let mut recipe = Recipe::new(self.name, stages);
+        recipe.id = id;
+        recipe.description = self.description;
+        recipe
+    }
+
+    /// Build an updated recipe while preserving creation metadata and stage workflow identifiers.
+    pub fn into_recipe_update(self, existing: &Recipe) -> Recipe {
+        let stages = self
+            .stages
+            .into_iter()
+            .map(|entry| {
+                let stage: TriggerStage = entry.stage.into();
+                let workflow_id = existing
+                    .stages
+                    .iter()
+                    .find(|stored| stored.stage == stage)
+                    .map(|stored| stored.workflow.id)
+                    .unwrap_or_else(Uuid::now_v7);
+                RecipeStage {
+                    stage,
+                    workflow: entry.workflow.into_definition(workflow_id),
+                }
+            })
+            .collect();
+        Recipe {
+            id: existing.id,
+            name: self.name,
+            description: self.description,
+            stages,
+            built_in: existing.built_in,
+            created_at: existing.created_at,
+            updated_at: Utc::now(),
+        }
+    }
+}
+
+/// Stored workflow recipe.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeResponse {
+    /// Stable identifier.
+    pub id: Uuid,
+    /// Recipe display name.
+    pub name: String,
+    /// Optional description.
+    pub description: Option<String>,
+    /// Workflows bound to trigger stages.
+    pub stages: Vec<RecipeStageResponse>,
+    /// Whether the recipe is bundled with the application.
+    pub built_in: bool,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Last update timestamp.
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<Recipe> for RecipeResponse {
+    fn from(value: Recipe) -> Self {
+        Self {
+            id: value.id,
+            name: value.name,
+            description: value.description,
+            stages: value
+                .stages
+                .into_iter()
+                .map(RecipeStageResponse::from)
+                .collect(),
+            built_in: value.built_in,
+            created_at: value.created_at,
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+/// One page of workflow recipes.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeListResponse {
+    /// Recipes on this page.
+    pub items: Vec<RecipeResponse>,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+    /// Whether another page may exist.
+    pub has_more: bool,
+}
+
+/// Task context metadata available to processors.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TaskMetadataDto {
+    /// Streamer identifier.
+    pub streamer_id: Option<String>,
+    /// Streamer display name.
+    pub streamer_name: Option<String>,
+    /// Live session identifier.
+    pub session_id: Option<String>,
+    /// Live session title.
+    pub session_title: Option<String>,
+    /// Platform identifier.
+    pub platform: Option<String>,
+    /// Live session start time.
+    pub session_start: Option<DateTime<Utc>>,
+    /// Recipe identifier.
+    pub recipe_id: Option<Uuid>,
+    /// Optional session pairing manifest.
+    #[schema(value_type = Option<Object>)]
+    pub manifest: Option<serde_json::Value>,
+    /// Paths generated by the paired-segment stage.
+    pub paired_outputs: Vec<String>,
+}
+
+impl From<TaskMetadata> for TaskMetadataDto {
+    fn from(value: TaskMetadata) -> Self {
+        Self {
+            streamer_id: value.streamer_id,
+            streamer_name: value.streamer_name,
+            session_id: value.session_id,
+            session_title: value.session_title,
+            platform: value.platform,
+            session_start: value.session_start,
+            recipe_id: value.recipe_id,
+            manifest: value.manifest,
+            paired_outputs: value.paired_outputs,
+        }
+    }
+}
+
+impl From<TaskMetadataDto> for TaskMetadata {
+    fn from(value: TaskMetadataDto) -> Self {
+        Self {
+            streamer_id: value.streamer_id,
+            streamer_name: value.streamer_name,
+            session_id: value.session_id,
+            session_title: value.session_title,
+            platform: value.platform,
+            session_start: value.session_start,
+            recipe_id: value.recipe_id,
+            manifest: value.manifest,
+            paired_outputs: value.paired_outputs,
+        }
+    }
+}
+
+/// Request body for creating and queueing a workflow task.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateWorkflowTaskRequest {
+    /// Workflow definition to execute.
+    pub workflow_id: Uuid,
+    /// Input file paths.
+    #[serde(default)]
+    pub inputs: Vec<String>,
+    /// Task context metadata.
+    #[serde(default)]
+    pub metadata: TaskMetadataDto,
+    /// Optional room identifier associated with the task.
+    pub room_id: Option<Uuid>,
+    /// Optional live session identifier associated with the task.
+    pub live_session_id: Option<Uuid>,
+    /// Optional recording segment identifier associated with the task.
+    pub recording_segment_id: Option<Uuid>,
+}
+
+/// Progress snapshot for an entire task.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProgressDto {
+    /// Total step count.
+    pub total_steps: u32,
+    /// Completed steps.
+    pub completed_steps: u32,
+    /// Failed or cancelled steps.
+    pub failed_steps: u32,
+    /// Skipped steps.
+    pub skipped_steps: u32,
+    /// Running steps.
+    pub running_steps: u32,
+    /// Pending steps.
+    pub pending_steps: u32,
+    /// Completed terminal steps as a percentage.
+    pub percent: f32,
+    /// Current running step identifier.
+    pub current_step_id: Option<String>,
+}
+
+impl From<TaskProgress> for TaskProgressDto {
+    fn from(value: TaskProgress) -> Self {
+        Self {
+            total_steps: value.total_steps,
+            completed_steps: value.completed_steps,
+            failed_steps: value.failed_steps,
+            skipped_steps: value.skipped_steps,
+            running_steps: value.running_steps,
+            pending_steps: value.pending_steps,
+            percent: value.percent,
+            current_step_id: value.current_step_id,
+        }
+    }
+}
+
+/// Progress snapshot reported by a running processor.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StepProgressDto {
+    /// Percentage in `0.0..=100.0`.
+    pub percent: Option<f32>,
+    /// Bytes processed.
+    pub bytes_done: Option<u64>,
+    /// Total bytes.
+    pub bytes_total: Option<u64>,
+    /// Files processed.
+    pub files_done: Option<u64>,
+    /// Total files.
+    pub files_total: Option<u64>,
+    /// Optional progress message.
+    pub message: Option<String>,
+}
+
+impl From<StepProgress> for StepProgressDto {
+    fn from(value: StepProgress) -> Self {
+        Self {
+            percent: value.percent,
+            bytes_done: value.bytes_done,
+            bytes_total: value.bytes_total,
+            files_done: value.files_done,
+            files_total: value.files_total,
+            message: value.message,
+        }
+    }
+}
+
+/// One file a processor skipped during a step.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedFileDto {
+    /// Path of the skipped file.
+    pub path: String,
+    /// Skip reason.
+    pub reason: String,
+    /// Whether the file passed through to downstream steps.
+    pub passed_through: bool,
+}
+
+impl From<SkippedFile> for SkippedFileDto {
+    fn from(value: SkippedFile) -> Self {
+        Self {
+            path: value.path,
+            reason: value.reason,
+            passed_through: value.passed_through,
+        }
+    }
+}
+
+/// Persisted execution record for one workflow step.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct StepRunResponse {
+    /// Step run identifier.
+    pub id: Uuid,
+    /// Task identifier.
+    pub task_id: Uuid,
+    /// Step identifier within the workflow.
+    pub step_id: String,
+    /// Processor kind.
+    pub processor: ProcessorKindDto,
+    /// Step status.
+    pub status: StepRunStatusDto,
+    /// Current or last attempt number.
+    pub attempt: u32,
+    /// Input paths.
+    pub inputs: Vec<String>,
+    /// Output paths passed downstream.
+    pub outputs: Vec<String>,
+    /// Newly produced paths.
+    pub produced: Vec<String>,
+    /// Removed paths.
+    pub removed: Vec<String>,
+    /// Skipped files.
+    pub skipped: Vec<SkippedFileDto>,
+    /// Step progress.
+    pub progress: StepProgressDto,
+    /// Captured log output.
+    pub logs: String,
+    /// Optional processor metadata.
+    #[schema(value_type = Option<Object>)]
+    pub metadata: Option<serde_json::Value>,
+    /// Failure message.
+    pub failure: Option<String>,
+    /// Skip or cancellation reason.
+    pub reason: Option<String>,
+    /// Start timestamp.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Completion timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<StepRun> for StepRunResponse {
+    fn from(value: StepRun) -> Self {
+        Self {
+            id: value.id,
+            task_id: value.task_id,
+            step_id: value.step_id,
+            processor: value.processor.into(),
+            status: value.status.into(),
+            attempt: value.attempt,
+            inputs: value.inputs,
+            outputs: value.outputs,
+            produced: value.produced,
+            removed: value.removed,
+            skipped: value
+                .skipped
+                .into_iter()
+                .map(SkippedFileDto::from)
+                .collect(),
+            progress: value.progress.into(),
+            logs: value.logs,
+            metadata: value.metadata,
+            failure: value.failure,
+            reason: value.reason,
+            started_at: value.started_at,
+            completed_at: value.completed_at,
+            created_at: value.created_at,
+        }
+    }
+}
+
+/// Persisted workflow task.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTaskResponse {
+    /// Task identifier.
+    pub id: Uuid,
+    /// Source workflow identifier.
+    pub workflow_id: Option<Uuid>,
+    /// Source workflow name.
+    pub workflow_name: String,
+    /// Trigger stage.
+    pub stage: TriggerStageDto,
+    /// Task status.
+    pub status: TaskStatusDto,
+    /// Optional room identifier.
+    pub room_id: Option<Uuid>,
+    /// Optional live session identifier.
+    pub live_session_id: Option<Uuid>,
+    /// Optional recording segment identifier.
+    pub recording_segment_id: Option<Uuid>,
+    /// Workflow snapshot captured when the task was created.
+    pub workflow: WorkflowResponse,
+    /// Input paths.
+    pub inputs: Vec<String>,
+    /// Output paths.
+    pub outputs: Vec<String>,
+    /// Task progress.
+    pub progress: TaskProgressDto,
+    /// Failure summary.
+    pub failure: Option<String>,
+    /// Task context metadata.
+    pub metadata: TaskMetadataDto,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+    /// Start timestamp.
+    pub started_at: Option<DateTime<Utc>>,
+    /// Completion timestamp.
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl From<WorkflowTask> for WorkflowTaskResponse {
+    fn from(value: WorkflowTask) -> Self {
+        Self {
+            id: value.id,
+            workflow_id: value.workflow_id,
+            workflow_name: value.workflow_name,
+            stage: value.stage.into(),
+            status: value.status.into(),
+            room_id: value.room_id,
+            live_session_id: value.live_session_id,
+            recording_segment_id: value.recording_segment_id,
+            workflow: value.workflow.into(),
+            inputs: value.inputs,
+            outputs: value.outputs,
+            progress: value.progress.into(),
+            failure: value.failure,
+            metadata: value.metadata.into(),
+            created_at: value.created_at,
+            started_at: value.started_at,
+            completed_at: value.completed_at,
+        }
+    }
+}
+
+/// Workflow task with its step runs.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTaskDetailResponse {
+    /// Task state.
+    pub task: WorkflowTaskResponse,
+    /// Step runs in creation order.
+    pub steps: Vec<StepRunResponse>,
+}
+
+/// One page of workflow tasks.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTaskListResponse {
+    /// Tasks on this page, newest first.
+    pub items: Vec<WorkflowTaskResponse>,
+    /// Total number of matching tasks.
+    pub total: u64,
+    /// One-based page number.
+    pub page: u32,
+    /// Requested page size.
+    pub size: u32,
+}
+
+/// Query parameters for listing workflow tasks.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTaskListQuery {
+    /// One-based page number.
+    pub page: Option<u32>,
+    /// Page size, at most 100.
+    pub size: Option<u32>,
+    /// Restrict to tasks created from this workflow.
+    pub workflow_id: Option<Uuid>,
+    /// Restrict to one task status.
+    pub status: Option<String>,
+    /// Restrict to one trigger stage.
+    pub stage: Option<String>,
+}
+
+/// Result of requesting cancellation of a running workflow task.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTaskCancelResponse {
+    /// Task identifier.
+    pub task_id: Uuid,
+    /// Whether cancellation was requested.
+    pub cancellation_requested: bool,
+}
+
+/// Query parameters for exporting stored danmaku as XML.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuExportQuery {
+    /// Restrict export to one live session.
+    pub live_session_id: Option<Uuid>,
+    /// Timeline origin; defaults to the earliest stored message.
+    pub origin: Option<DateTime<Utc>>,
+}
+
+/// Configurable parameters for ASS danmaku conversion.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DanmakuAssOptionsDto {
+    /// Canvas width in pixels.
+    pub width: u32,
+    /// Canvas height in pixels.
+    pub height: u32,
+    /// Font family name.
+    pub font_name: String,
+    /// Baseline font pixel size.
+    pub font_size: u32,
+    /// Text opacity in `1..=255`.
+    pub opacity: u8,
+    /// Scrolling traversal duration in seconds.
+    pub scroll_time_secs: f64,
+    /// Fixed top/bottom danmaku duration in seconds.
+    pub fix_time_secs: f64,
+    /// Scrolling speed policy (`bilibili_smooth` or `constant_duration`).
+    pub scroll_speed: String,
+    /// Density mode: `-1` no overlap, `0` unlimited, `> 0` max active.
+    pub density: i32,
+    /// Fraction of canvas height used by normal danmaku.
+    pub display_area: f64,
+    /// Fraction of canvas height used by scrolling danmaku.
+    pub scroll_area: f64,
+    /// Prefix normal danmaku with sender names.
+    pub show_usernames: bool,
+    /// Render gift, SuperChat, and guard message cards.
+    pub show_msgbox: bool,
+    /// Minimum message-card value in yuan.
+    pub gift_min_price: f64,
+    /// Block right-to-left scrolling danmaku.
+    pub block_r2l: bool,
+    /// Block left-to-right scrolling danmaku.
+    pub block_l2r: bool,
+    /// Block top-fixed danmaku.
+    pub block_top: bool,
+    /// Block bottom-fixed danmaku.
+    pub block_bottom: bool,
+    /// Block Mode-7 special danmaku.
+    pub block_special: bool,
+    /// Block non-white colored danmaku.
+    pub block_color: bool,
+    /// Block duplicate active danmaku.
+    pub block_repeat: bool,
+    /// Blacklist rules.
+    pub blacklist_rules: Vec<String>,
+    /// Interpret blacklist rules as regular expressions.
+    pub blacklist_regex: bool,
+    /// Emit blocked danmaku as comment lines.
+    pub save_blocked: bool,
+    /// Prepend a UTF-8 BOM.
+    pub write_utf8_bom: bool,
+}
+
+impl Default for DanmakuAssOptionsDto {
+    fn default() -> Self {
+        let defaults = DanmakuAssOptions::default();
+        Self {
+            width: defaults.width,
+            height: defaults.height,
+            font_name: defaults.font_name,
+            font_size: defaults.font_size,
+            opacity: defaults.opacity,
+            scroll_time_secs: defaults.scroll_time_secs,
+            fix_time_secs: defaults.fix_time_secs,
+            scroll_speed: match defaults.scroll_speed {
+                DanmakuScrollSpeedMode::BilibiliSmooth => "bilibili_smooth".to_string(),
+                DanmakuScrollSpeedMode::ConstantDuration => "constant_duration".to_string(),
+            },
+            density: defaults.density,
+            display_area: defaults.display_area,
+            scroll_area: defaults.scroll_area,
+            show_usernames: defaults.show_usernames,
+            show_msgbox: defaults.show_msgbox,
+            gift_min_price: defaults.gift_min_price,
+            block_r2l: defaults.block_r2l,
+            block_l2r: defaults.block_l2r,
+            block_top: defaults.block_top,
+            block_bottom: defaults.block_bottom,
+            block_special: defaults.block_special,
+            block_color: defaults.block_color,
+            block_repeat: defaults.block_repeat,
+            blacklist_rules: defaults.blacklist_rules,
+            blacklist_regex: defaults.blacklist_regex,
+            save_blocked: defaults.save_blocked,
+            write_utf8_bom: defaults.write_utf8_bom,
+        }
+    }
+}
+
+impl DanmakuAssOptionsDto {
+    /// Convert into validated ASS conversion options.
+    pub fn into_options(self) -> Result<DanmakuAssOptions, String> {
+        let scroll_speed = match self.scroll_speed.trim().to_ascii_lowercase().as_str() {
+            "bilibili_smooth" => DanmakuScrollSpeedMode::BilibiliSmooth,
+            "constant_duration" => DanmakuScrollSpeedMode::ConstantDuration,
+            other => {
+                return Err(format!("unknown scroll speed mode `{other}`"));
+            }
+        };
+        Ok(DanmakuAssOptions {
+            width: self.width,
+            height: self.height,
+            font_name: self.font_name,
+            font_size: self.font_size,
+            opacity: self.opacity,
+            scroll_time_secs: self.scroll_time_secs,
+            fix_time_secs: self.fix_time_secs,
+            scroll_speed,
+            density: self.density,
+            display_area: self.display_area,
+            scroll_area: self.scroll_area,
+            show_usernames: self.show_usernames,
+            show_msgbox: self.show_msgbox,
+            gift_min_price: self.gift_min_price,
+            block_r2l: self.block_r2l,
+            block_l2r: self.block_l2r,
+            block_top: self.block_top,
+            block_bottom: self.block_bottom,
+            block_special: self.block_special,
+            block_color: self.block_color,
+            block_repeat: self.block_repeat,
+            blacklist_rules: self.blacklist_rules,
+            blacklist_regex: self.blacklist_regex,
+            save_blocked: self.save_blocked,
+            write_utf8_bom: self.write_utf8_bom,
+        })
+    }
+}
+
+/// Request body for converting stored or provided danmaku to ASS.
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DanmakuAssRequest {
+    /// Restrict stored messages to one live session.
+    pub live_session_id: Option<Uuid>,
+    /// Timeline origin; defaults to the earliest stored message.
+    pub origin: Option<DateTime<Utc>>,
+    /// Optional Bilibili-compatible XML to convert instead of stored messages.
+    pub xml: Option<String>,
+    /// ASS output options.
+    pub options: DanmakuAssOptionsDto,
+}
+
+/// Converted ASS subtitle document.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuAssResponse {
+    /// Output format identifier, always `ass`.
+    pub format: String,
+    /// ASS subtitle content.
+    pub content: String,
+}
+
+/// Query parameters for danmaku statistics.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuStatisticsQuery {
+    /// Restrict statistics to one live session.
+    pub live_session_id: Option<Uuid>,
+    /// Number of top words returned.
+    pub top_words: Option<usize>,
+    /// Number of top gifts returned.
+    pub top_gifts: Option<usize>,
+    /// Maximum number of high-energy moments returned.
+    pub max_highlights: Option<usize>,
+    /// Rolling window used to estimate peak active viewers.
+    pub active_window_secs: Option<u64>,
+}
+
+impl DanmakuStatisticsQuery {
+    /// Build statistics options from query parameters and defaults.
+    pub fn into_options(self) -> DanmakuStatisticsOptions {
+        let defaults = DanmakuStatisticsOptions::default();
+        DanmakuStatisticsOptions {
+            top_words: self.top_words.unwrap_or(defaults.top_words),
+            top_gifts: self.top_gifts.unwrap_or(defaults.top_gifts),
+            max_highlights: self.max_highlights.unwrap_or(defaults.max_highlights),
+            active_window_secs: self
+                .active_window_secs
+                .unwrap_or(defaults.active_window_secs),
+        }
+    }
+}
+
+/// Counts for one UTC minute of danmaku.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuMinuteBucketResponse {
+    /// Start of the UTC minute.
+    pub minute_start: DateTime<Utc>,
+    /// Total messages in the minute.
+    pub total_count: u64,
+    /// Chat messages in the minute.
+    pub chat_count: u64,
+    /// Gift notifications in the minute.
+    pub gift_count: u64,
+    /// SuperChat messages in the minute.
+    pub super_chat_count: u64,
+    /// Guard notifications in the minute.
+    pub guard_count: u64,
+    /// Enter notifications in the minute.
+    pub enter_count: u64,
+    /// Distinct senders in the minute.
+    pub unique_senders: u64,
+}
+
+impl From<DanmakuMinuteBucket> for DanmakuMinuteBucketResponse {
+    fn from(value: DanmakuMinuteBucket) -> Self {
+        Self {
+            minute_start: value.minute_start,
+            total_count: value.total_count,
+            chat_count: value.chat_count,
+            gift_count: value.gift_count,
+            super_chat_count: value.super_chat_count,
+            guard_count: value.guard_count,
+            enter_count: value.enter_count,
+            unique_senders: value.unique_senders,
+        }
+    }
+}
+
+/// One token frequency entry.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuWordCountResponse {
+    /// Token text.
+    pub word: String,
+    /// Observed occurrences.
+    pub count: u64,
+}
+
+impl From<DanmakuWordCount> for DanmakuWordCountResponse {
+    fn from(value: DanmakuWordCount) -> Self {
+        Self {
+            word: value.word,
+            count: value.count,
+        }
+    }
+}
+
+/// One gift or guard aggregation entry.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuGiftSummaryResponse {
+    /// Gift or guard display name.
+    pub name: String,
+    /// Total item count.
+    pub count: u64,
+    /// Total value in milli-yuan.
+    pub total_value_milli_yuan: i64,
+}
+
+impl From<DanmakuGiftSummary> for DanmakuGiftSummaryResponse {
+    fn from(value: DanmakuGiftSummary) -> Self {
+        Self {
+            name: value.name,
+            count: value.count,
+            total_value_milli_yuan: value.total_value_milli_yuan,
+        }
+    }
+}
+
+/// A high-activity minute.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuHighlightResponse {
+    /// Minute containing the activity peak.
+    pub minute_start: DateTime<Utc>,
+    /// Total messages in the minute.
+    pub message_count: u64,
+    /// Distinct senders in the minute.
+    pub unique_senders: u64,
+}
+
+impl From<DanmakuHighlight> for DanmakuHighlightResponse {
+    fn from(value: DanmakuHighlight) -> Self {
+        Self {
+            minute_start: value.minute_start,
+            message_count: value.message_count,
+            unique_senders: value.unique_senders,
+        }
+    }
+}
+
+/// Aggregated danmaku statistics for a room or live session.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuStatisticsResponse {
+    /// Total messages across every category.
+    pub total_count: u64,
+    /// Chat messages.
+    pub chat_count: u64,
+    /// Gift notifications.
+    pub gift_count: u64,
+    /// SuperChat messages.
+    pub super_chat_count: u64,
+    /// Guard purchase notifications.
+    pub guard_count: u64,
+    /// Viewer enter notifications.
+    pub enter_count: u64,
+    /// Exact number of distinct senders.
+    pub unique_senders: u64,
+    /// Peak distinct senders observed within the active window.
+    pub active_viewer_estimate: u64,
+    /// Total value of gifts and guards in milli-yuan.
+    pub total_gift_value_milli_yuan: i64,
+    /// Total SuperChat value in milli-yuan.
+    pub total_super_chat_value_milli_yuan: i64,
+    /// Per-minute buckets ordered chronologically.
+    pub timeline: Vec<DanmakuMinuteBucketResponse>,
+    /// Most frequent tokens across chat and SuperChat content.
+    pub top_words: Vec<DanmakuWordCountResponse>,
+    /// Gifts and guards aggregated by name.
+    pub top_gifts: Vec<DanmakuGiftSummaryResponse>,
+    /// Highest-volume minutes ordered chronologically.
+    pub high_energy_moments: Vec<DanmakuHighlightResponse>,
+    /// Earliest message timestamp.
+    pub start_time: Option<DateTime<Utc>>,
+    /// Latest message timestamp.
+    pub end_time: Option<DateTime<Utc>>,
+    /// Time between start and end in seconds.
+    pub duration_secs: u64,
+}
+
+impl From<DanmakuStatistics> for DanmakuStatisticsResponse {
+    fn from(value: DanmakuStatistics) -> Self {
+        Self {
+            total_count: value.total_count,
+            chat_count: value.chat_count,
+            gift_count: value.gift_count,
+            super_chat_count: value.super_chat_count,
+            guard_count: value.guard_count,
+            enter_count: value.enter_count,
+            unique_senders: value.unique_senders,
+            active_viewer_estimate: value.active_viewer_estimate,
+            total_gift_value_milli_yuan: value.total_gift_value_milli_yuan,
+            total_super_chat_value_milli_yuan: value.total_super_chat_value_milli_yuan,
+            timeline: value
+                .timeline
+                .into_iter()
+                .map(DanmakuMinuteBucketResponse::from)
+                .collect(),
+            top_words: value
+                .top_words
+                .into_iter()
+                .map(DanmakuWordCountResponse::from)
+                .collect(),
+            top_gifts: value
+                .top_gifts
+                .into_iter()
+                .map(DanmakuGiftSummaryResponse::from)
+                .collect(),
+            high_energy_moments: value
+                .high_energy_moments
+                .into_iter()
+                .map(DanmakuHighlightResponse::from)
+                .collect(),
+            start_time: value.start_time,
+            end_time: value.end_time,
+            duration_secs: value.duration_secs,
         }
     }
 }

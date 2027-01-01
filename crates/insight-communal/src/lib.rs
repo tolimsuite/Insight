@@ -12,3 +12,4 @@ pub mod persistence;
 pub mod platform;
 pub mod recording;
 pub mod startup;
+pub mod workflow;

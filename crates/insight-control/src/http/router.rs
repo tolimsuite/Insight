@@ -18,6 +18,29 @@ use utoipa::openapi::{Components, Info, OpenApi, Server};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::http::configuration_handlers::{
+    __path_create_account, __path_create_config_template, __path_create_proxy,
+    __path_create_schedule, __path_delete_account, __path_delete_config_template,
+    __path_delete_platform_config, __path_delete_proxy, __path_delete_room_config,
+    __path_delete_schedule, __path_get_account, __path_get_config_template,
+    __path_get_effective_config, __path_get_global_config, __path_get_platform_config,
+    __path_get_proxy, __path_get_room_config, __path_get_schedule, __path_list_accounts,
+    __path_list_config_templates, __path_list_proxies, __path_list_schedules,
+    __path_update_account, __path_update_config_template, __path_update_global_config,
+    __path_update_platform_config, __path_update_proxy, __path_update_room_config,
+    __path_update_schedule, create_account, create_config_template, create_proxy, create_schedule,
+    delete_account, delete_config_template, delete_platform_config, delete_proxy,
+    delete_room_config, delete_schedule, get_account, get_config_template, get_effective_config,
+    get_global_config, get_platform_config, get_proxy, get_room_config, get_schedule,
+    list_accounts, list_config_templates, list_proxies, list_schedules, update_account,
+    update_config_template, update_global_config, update_platform_config, update_proxy,
+    update_room_config, update_schedule,
+};
+use crate::http::danmaku_handlers::{
+    __path_convert_room_danmaku_to_ass, __path_export_room_danmaku,
+    __path_get_room_danmaku_statistics, convert_room_danmaku_to_ass, export_room_danmaku,
+    get_room_danmaku_statistics,
+};
 use crate::http::endpoint_handlers::{
     __path_agent_control, __path_agent_heartbeat, __path_agent_report_command_result,
     __path_agent_upload_events, __path_agent_upload_screenshot, __path_bind_endpoint_device,
@@ -30,6 +53,15 @@ use crate::http::endpoint_handlers::{
     get_endpoint_device, get_endpoint_screenshot_content, get_endpoint_summary, list_employees,
     list_endpoint_commands, list_endpoint_devices, list_endpoint_events, list_endpoint_screenshots,
     register_agent_device, update_endpoint_device, update_endpoint_policy,
+};
+use crate::http::engine_handlers::{
+    __path_cancel_direct_download, __path_create_direct_download, __path_create_engine_config,
+    __path_delete_engine_config, __path_get_direct_download, __path_get_engine_config,
+    __path_list_direct_downloads, __path_list_engine_configs, __path_resolve_engine_config,
+    __path_retry_direct_download, __path_update_engine_config, cancel_direct_download,
+    create_direct_download, create_engine_config, delete_engine_config, get_direct_download,
+    get_engine_config, list_direct_downloads, list_engine_configs, resolve_engine_config,
+    retry_direct_download, update_engine_config,
 };
 use crate::http::error::attach_request_context;
 use crate::http::handlers::{
@@ -57,7 +89,31 @@ use crate::http::handlers::{
     test_object_storage_connection, update_object_storage_settings, update_room,
 };
 use crate::http::middleware::{require_admin, require_device, require_user};
+use crate::http::notification_handlers::{
+    __path_create_notification_channel, __path_delete_notification_channel,
+    __path_get_notification_event, __path_get_notification_stats,
+    __path_list_notification_channels, __path_list_notification_deliveries,
+    __path_list_notification_events, __path_test_notification_channel,
+    __path_update_notification_channel, create_notification_channel, delete_notification_channel,
+    get_notification_event, get_notification_stats, list_notification_channels,
+    list_notification_deliveries, list_notification_events, test_notification_channel,
+    update_notification_channel,
+};
 use crate::http::state::AppState;
+use crate::http::workflow_handlers::{
+    __path_cancel_workflow_task, __path_create_workflow, __path_create_workflow_preset,
+    __path_create_workflow_recipe, __path_create_workflow_task, __path_delete_workflow,
+    __path_delete_workflow_preset, __path_delete_workflow_recipe, __path_get_workflow,
+    __path_get_workflow_preset, __path_get_workflow_recipe, __path_get_workflow_task,
+    __path_list_workflow_presets, __path_list_workflow_recipes, __path_list_workflow_tasks,
+    __path_list_workflows, __path_update_workflow, __path_update_workflow_preset,
+    __path_update_workflow_recipe, __path_validate_workflow, cancel_workflow_task, create_workflow,
+    create_workflow_preset, create_workflow_recipe, create_workflow_task, delete_workflow,
+    delete_workflow_preset, delete_workflow_recipe, get_workflow, get_workflow_preset,
+    get_workflow_recipe, get_workflow_task, list_workflow_presets, list_workflow_recipes,
+    list_workflow_tasks, list_workflows, update_workflow, update_workflow_preset,
+    update_workflow_recipe, validate_workflow,
+};
 use crate::http::ws::{__path_stream_danmaku, stream_danmaku};
 
 /// Every business route lives below this prefix.
@@ -171,6 +227,78 @@ fn configured_routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_endpoint_screenshot_content))
         .routes(routes!(create_endpoint_command))
         .routes(routes!(list_endpoint_commands))
+        .routes(routes!(get_global_config))
+        .routes(routes!(update_global_config))
+        .routes(routes!(list_config_templates))
+        .routes(routes!(create_config_template))
+        .routes(routes!(get_config_template))
+        .routes(routes!(update_config_template))
+        .routes(routes!(delete_config_template))
+        .routes(routes!(get_platform_config))
+        .routes(routes!(update_platform_config))
+        .routes(routes!(delete_platform_config))
+        .routes(routes!(get_room_config))
+        .routes(routes!(update_room_config))
+        .routes(routes!(delete_room_config))
+        .routes(routes!(list_schedules))
+        .routes(routes!(create_schedule))
+        .routes(routes!(get_schedule))
+        .routes(routes!(update_schedule))
+        .routes(routes!(delete_schedule))
+        .routes(routes!(list_proxies))
+        .routes(routes!(create_proxy))
+        .routes(routes!(get_proxy))
+        .routes(routes!(update_proxy))
+        .routes(routes!(delete_proxy))
+        .routes(routes!(list_accounts))
+        .routes(routes!(create_account))
+        .routes(routes!(get_account))
+        .routes(routes!(update_account))
+        .routes(routes!(delete_account))
+        .routes(routes!(get_effective_config))
+        .routes(routes!(list_notification_channels))
+        .routes(routes!(create_notification_channel))
+        .routes(routes!(update_notification_channel))
+        .routes(routes!(delete_notification_channel))
+        .routes(routes!(test_notification_channel))
+        .routes(routes!(list_notification_events))
+        .routes(routes!(get_notification_event))
+        .routes(routes!(list_notification_deliveries))
+        .routes(routes!(get_notification_stats))
+        .routes(routes!(list_workflows))
+        .routes(routes!(create_workflow))
+        .routes(routes!(validate_workflow))
+        .routes(routes!(get_workflow))
+        .routes(routes!(update_workflow))
+        .routes(routes!(delete_workflow))
+        .routes(routes!(list_workflow_presets))
+        .routes(routes!(create_workflow_preset))
+        .routes(routes!(get_workflow_preset))
+        .routes(routes!(update_workflow_preset))
+        .routes(routes!(delete_workflow_preset))
+        .routes(routes!(list_workflow_recipes))
+        .routes(routes!(create_workflow_recipe))
+        .routes(routes!(get_workflow_recipe))
+        .routes(routes!(update_workflow_recipe))
+        .routes(routes!(delete_workflow_recipe))
+        .routes(routes!(list_workflow_tasks))
+        .routes(routes!(create_workflow_task))
+        .routes(routes!(get_workflow_task))
+        .routes(routes!(list_engine_configs))
+        .routes(routes!(create_engine_config))
+        .routes(routes!(get_engine_config))
+        .routes(routes!(update_engine_config))
+        .routes(routes!(delete_engine_config))
+        .routes(routes!(resolve_engine_config))
+        .routes(routes!(list_direct_downloads))
+        .routes(routes!(create_direct_download))
+        .routes(routes!(get_direct_download))
+        .routes(routes!(cancel_direct_download))
+        .routes(routes!(retry_direct_download))
+        .routes(routes!(cancel_workflow_task))
+        .routes(routes!(export_room_danmaku))
+        .routes(routes!(convert_room_danmaku_to_ass))
+        .routes(routes!(get_room_danmaku_statistics))
         .route_layer(middleware::from_fn(require_admin));
     let agent_device = OpenApiRouter::new()
         .routes(routes!(agent_heartbeat))
@@ -335,9 +463,18 @@ mod tests {
         RawVisualDetection, ReferenceFace, SampledFrame, VideoAnalysisOptions,
         VideoAnalysisService, VisionEngine, VisionModels,
     };
-    use insight_application::danmaku::DanmakuHub;
+    use insight_application::configuration::{ConfigurationRepository, ConfigurationService};
+    use insight_application::danmaku::{DanmakuHub, DanmakuStatisticsService, DanmakuXmlExporter};
     use insight_application::endpoint::EndpointService;
+    use insight_application::engine::{
+        DirectDownloadExecutionError, DirectDownloadExecutor, DirectDownloadProbe,
+        DirectDownloadProbeRequest, DirectDownloadProbeResult, DirectDownloadService,
+        DirectDownloadServiceConfig, DirectDownloadTask, EngineConfigService,
+    };
     use insight_application::live_stream::LiveStreamService;
+    use insight_application::notification::{
+        ChannelSender, NotificationDispatchConfig, NotificationRepository, NotificationService,
+    };
     use insight_application::operations::{
         DeadLetterOperations, DeadLetterView, EventOperationsError, EventOperationsRepository,
         EventOperationsService, InboxRecord, InboxStats, OutboxRecord, OutboxStats, ReplayReport,
@@ -351,12 +488,20 @@ mod tests {
         StorageSettingsService,
     };
     use insight_application::targets::RoomService;
+    use insight_application::workflow::{
+        ProcessContext, ProcessError, ProcessOutcome, ProcessRequest, StepProcessor,
+        TaskListFilter, TaskQueue, WorkflowRepository, WorkflowService,
+    };
     use insight_domain::alert::{
         HostLiveAlert, HostLiveAlertKind, HostLiveState, HostPresenceState,
     };
     use insight_domain::analytics::{
         AnalysisDetection, AnalysisSegmentState, AnalysisStatus, HostFaceProfile, NormalizedBox,
         VideoAnalysis,
+    };
+    use insight_domain::configuration::{
+        ConfigTemplate, GlobalConfig, PlatformAccount, PlatformConfigOverride, RecordingSchedule,
+        RoomConfigOverride, SavedProxy,
     };
     use insight_domain::danmaku::DanmakuMessage;
     use insight_domain::endpoint::{
@@ -366,6 +511,15 @@ mod tests {
         EndpointRepository, EndpointRepositoryError, EndpointSummary, RoomSummary,
         ScreenshotContent, ScreenshotFilter, ScreenshotMetadata, ScreenshotRecord,
     };
+    use insight_domain::engine::{
+        DirectDownloadJob, DirectDownloadRepository, EngineConfig, EngineConfigRecord,
+        EngineConfigRepository, EngineKind, EngineScope, Protocol,
+    };
+    use insight_domain::notification::{
+        DeliveryAttempt, NotificationChannel, NotificationEvent, NotificationLanguage,
+        NotificationStats,
+    };
+    use insight_domain::platform::Platform;
     use insight_domain::ports::{
         AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
         LiveStatusProbeError, LiveStreamProvider, MonitoringReadRepository, MonitoringRepository,
@@ -379,6 +533,9 @@ mod tests {
     use insight_domain::session::{LiveSession, LiveStatus};
     use insight_domain::snapshot::{
         RoomSnapshot, ViewerCountBucket, ViewerHeat, host_presence_intervals,
+    };
+    use insight_domain::workflow::{
+        OperationPreset, Recipe, StepRun, WorkflowDefinition, WorkflowTask,
     };
     use insight_shared::config::{EndpointSettings, SessionSettings, StorageSettings};
     use uuid::Uuid;
@@ -1547,6 +1704,954 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct FakeConfigurationRepository {
+        state: Mutex<FakeConfigurationState>,
+    }
+
+    #[derive(Default)]
+    struct FakeConfigurationState {
+        global: Option<GlobalConfig>,
+        templates: Vec<ConfigTemplate>,
+        platforms: Vec<PlatformConfigOverride>,
+        rooms: Vec<RoomConfigOverride>,
+        schedules: Vec<RecordingSchedule>,
+        proxies: Vec<SavedProxy>,
+        accounts: Vec<PlatformAccount>,
+    }
+
+    #[async_trait]
+    impl ConfigurationRepository for FakeConfigurationRepository {
+        async fn get_global_config(&self) -> Result<Option<GlobalConfig>, RepositoryError> {
+            Ok(self.state.lock().unwrap().global.clone())
+        }
+
+        async fn save_global_config(&self, config: &GlobalConfig) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().global = Some(config.clone());
+            Ok(())
+        }
+
+        async fn list_templates(&self) -> Result<Vec<ConfigTemplate>, RepositoryError> {
+            Ok(self.state.lock().unwrap().templates.clone())
+        }
+
+        async fn find_template(&self, id: Uuid) -> Result<Option<ConfigTemplate>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .templates
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn insert_template(&self, template: &ConfigTemplate) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if state
+                .templates
+                .iter()
+                .any(|item| item.name == template.name)
+            {
+                return Err(RepositoryError::AlreadyExists);
+            }
+            state.templates.push(template.clone());
+            Ok(())
+        }
+
+        async fn update_template(
+            &self,
+            template: &ConfigTemplate,
+        ) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state
+                .templates
+                .iter_mut()
+                .find(|item| item.id == template.id)
+            else {
+                return Ok(false);
+            };
+            *stored = template.clone();
+            Ok(true)
+        }
+
+        async fn delete_template(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.templates.len();
+            state.templates.retain(|item| item.id != id);
+            Ok(state.templates.len() != before)
+        }
+
+        async fn list_platform_configs(
+            &self,
+        ) -> Result<Vec<PlatformConfigOverride>, RepositoryError> {
+            Ok(self.state.lock().unwrap().platforms.clone())
+        }
+
+        async fn find_platform_config(
+            &self,
+            platform: Platform,
+        ) -> Result<Option<PlatformConfigOverride>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .platforms
+                .iter()
+                .find(|item| item.platform == platform)
+                .cloned())
+        }
+
+        async fn save_platform_config(
+            &self,
+            config: &PlatformConfigOverride,
+        ) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(stored) = state
+                .platforms
+                .iter_mut()
+                .find(|item| item.platform == config.platform)
+            {
+                *stored = config.clone();
+            } else {
+                state.platforms.push(config.clone());
+            }
+            Ok(())
+        }
+
+        async fn delete_platform_config(
+            &self,
+            platform: Platform,
+        ) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.platforms.len();
+            state.platforms.retain(|item| item.platform != platform);
+            Ok(state.platforms.len() != before)
+        }
+
+        async fn list_room_configs(&self) -> Result<Vec<RoomConfigOverride>, RepositoryError> {
+            Ok(self.state.lock().unwrap().rooms.clone())
+        }
+
+        async fn find_room_config(
+            &self,
+            room_id: Uuid,
+        ) -> Result<Option<RoomConfigOverride>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .rooms
+                .iter()
+                .find(|item| item.room_id == room_id)
+                .cloned())
+        }
+
+        async fn save_room_config(
+            &self,
+            config: &RoomConfigOverride,
+        ) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(stored) = state
+                .rooms
+                .iter_mut()
+                .find(|item| item.room_id == config.room_id)
+            {
+                *stored = config.clone();
+            } else {
+                state.rooms.push(config.clone());
+            }
+            Ok(())
+        }
+
+        async fn delete_room_config(&self, room_id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.rooms.len();
+            state.rooms.retain(|item| item.room_id != room_id);
+            Ok(state.rooms.len() != before)
+        }
+
+        async fn list_schedules(&self) -> Result<Vec<RecordingSchedule>, RepositoryError> {
+            Ok(self.state.lock().unwrap().schedules.clone())
+        }
+
+        async fn find_schedule(
+            &self,
+            id: Uuid,
+        ) -> Result<Option<RecordingSchedule>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .schedules
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn insert_schedule(
+            &self,
+            schedule: &RecordingSchedule,
+        ) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().schedules.push(schedule.clone());
+            Ok(())
+        }
+
+        async fn update_schedule(
+            &self,
+            schedule: &RecordingSchedule,
+        ) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state
+                .schedules
+                .iter_mut()
+                .find(|item| item.id == schedule.id)
+            else {
+                return Ok(false);
+            };
+            *stored = schedule.clone();
+            Ok(true)
+        }
+
+        async fn delete_schedule(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.schedules.len();
+            state.schedules.retain(|item| item.id != id);
+            Ok(state.schedules.len() != before)
+        }
+
+        async fn list_proxies(&self) -> Result<Vec<SavedProxy>, RepositoryError> {
+            Ok(self.state.lock().unwrap().proxies.clone())
+        }
+
+        async fn find_proxy(&self, id: Uuid) -> Result<Option<SavedProxy>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .proxies
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn insert_proxy(&self, proxy: &SavedProxy) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if state.proxies.iter().any(|item| item.name == proxy.name) {
+                return Err(RepositoryError::AlreadyExists);
+            }
+            state.proxies.push(proxy.clone());
+            Ok(())
+        }
+
+        async fn update_proxy(&self, proxy: &SavedProxy) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.proxies.iter_mut().find(|item| item.id == proxy.id) else {
+                return Ok(false);
+            };
+            *stored = proxy.clone();
+            Ok(true)
+        }
+
+        async fn delete_proxy(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.proxies.len();
+            state.proxies.retain(|item| item.id != id);
+            Ok(state.proxies.len() != before)
+        }
+
+        async fn list_accounts(&self) -> Result<Vec<PlatformAccount>, RepositoryError> {
+            Ok(self.state.lock().unwrap().accounts.clone())
+        }
+
+        async fn list_accounts_for_platform(
+            &self,
+            platform: Platform,
+        ) -> Result<Vec<PlatformAccount>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .accounts
+                .iter()
+                .filter(|item| item.platform == platform)
+                .cloned()
+                .collect())
+        }
+
+        async fn find_account(&self, id: Uuid) -> Result<Option<PlatformAccount>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .accounts
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn insert_account(&self, account: &PlatformAccount) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().accounts.push(account.clone());
+            Ok(())
+        }
+
+        async fn update_account(&self, account: &PlatformAccount) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.accounts.iter_mut().find(|item| item.id == account.id) else {
+                return Ok(false);
+            };
+            *stored = account.clone();
+            Ok(true)
+        }
+
+        async fn delete_account(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.accounts.len();
+            state.accounts.retain(|item| item.id != id);
+            Ok(state.accounts.len() != before)
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeNotificationRepository {
+        state: Mutex<FakeNotificationState>,
+    }
+
+    #[derive(Default)]
+    struct FakeNotificationState {
+        channels: Vec<NotificationChannel>,
+        events: Vec<NotificationEvent>,
+        deliveries: Vec<DeliveryAttempt>,
+        stats: NotificationStats,
+    }
+
+    #[async_trait]
+    impl NotificationRepository for FakeNotificationRepository {
+        async fn list_channels(&self) -> Result<Vec<NotificationChannel>, RepositoryError> {
+            Ok(self.state.lock().unwrap().channels.clone())
+        }
+
+        async fn find_channel(
+            &self,
+            id: Uuid,
+        ) -> Result<Option<NotificationChannel>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .channels
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn upsert_channel(
+            &self,
+            channel: &NotificationChannel,
+        ) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(stored) = state.channels.iter_mut().find(|item| item.id == channel.id) {
+                *stored = channel.clone();
+            } else {
+                state.channels.push(channel.clone());
+            }
+            Ok(())
+        }
+
+        async fn delete_channel(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.channels.len();
+            state.channels.retain(|item| item.id != id);
+            Ok(state.channels.len() != before)
+        }
+
+        async fn insert_event(&self, event: &NotificationEvent) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().events.push(event.clone());
+            Ok(())
+        }
+
+        async fn find_event(&self, id: Uuid) -> Result<Option<NotificationEvent>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .events
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn list_events(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<NotificationEvent>, RepositoryError> {
+            let mut events = self.state.lock().unwrap().events.clone();
+            events.sort_by_key(|event| std::cmp::Reverse((event.occurred_at, event.id)));
+            Ok(events
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_events(&self) -> Result<u64, RepositoryError> {
+            Ok(self.state.lock().unwrap().events.len() as u64)
+        }
+
+        async fn insert_delivery(&self, delivery: &DeliveryAttempt) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().deliveries.push(delivery.clone());
+            Ok(())
+        }
+
+        async fn update_delivery(&self, delivery: &DeliveryAttempt) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state
+                .deliveries
+                .iter_mut()
+                .find(|item| item.id == delivery.id)
+            else {
+                return Err(RepositoryError::InvalidData(
+                    "notification delivery does not exist".to_string(),
+                ));
+            };
+            *stored = delivery.clone();
+            Ok(())
+        }
+
+        async fn list_due_deliveries(
+            &self,
+            now: chrono::DateTime<chrono::Utc>,
+            limit: u32,
+        ) -> Result<Vec<DeliveryAttempt>, RepositoryError> {
+            let state = self.state.lock().unwrap();
+            Ok(state
+                .deliveries
+                .iter()
+                .filter(|delivery| {
+                    delivery.status == insight_domain::notification::DeliveryStatus::Pending
+                        && delivery.next_attempt_at.is_some_and(|next| next <= now)
+                })
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn list_deliveries(
+            &self,
+            event_id: Option<Uuid>,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<DeliveryAttempt>, RepositoryError> {
+            let mut deliveries: Vec<DeliveryAttempt> = self
+                .state
+                .lock()
+                .unwrap()
+                .deliveries
+                .iter()
+                .filter(|delivery| event_id.is_none_or(|id| delivery.event_id == id))
+                .cloned()
+                .collect();
+            deliveries
+                .sort_by_key(|delivery| std::cmp::Reverse((delivery.created_at, delivery.id)));
+            Ok(deliveries
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_deliveries(&self, event_id: Option<Uuid>) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .deliveries
+                .iter()
+                .filter(|delivery| event_id.is_none_or(|id| delivery.event_id == id))
+                .count() as u64)
+        }
+
+        async fn load_stats(&self) -> Result<NotificationStats, RepositoryError> {
+            Ok(self.state.lock().unwrap().stats)
+        }
+
+        async fn add_stats(&self, delta: &NotificationStats) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().stats.accumulate(delta);
+            Ok(())
+        }
+    }
+
+    struct NoopChannelSender;
+
+    #[async_trait]
+    impl ChannelSender for NoopChannelSender {
+        async fn send(
+            &self,
+            _channel: &NotificationChannel,
+            _event: &NotificationEvent,
+            _language: NotificationLanguage,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeWorkflowRepository {
+        state: Mutex<FakeWorkflowState>,
+    }
+
+    #[derive(Default)]
+    struct FakeEngineConfigRepository {
+        records: std::sync::Mutex<Vec<EngineConfigRecord>>,
+    }
+
+    #[async_trait]
+    impl EngineConfigRepository for FakeEngineConfigRepository {
+        async fn insert(&self, record: &EngineConfigRecord) -> Result<(), RepositoryError> {
+            let mut records = self.records.lock().unwrap();
+            if records.iter().any(|item| item.scope == record.scope) {
+                return Err(RepositoryError::AlreadyExists);
+            }
+            records.push(record.clone());
+            Ok(())
+        }
+
+        async fn update(&self, record: &EngineConfigRecord) -> Result<bool, RepositoryError> {
+            let mut records = self.records.lock().unwrap();
+            let Some(existing) = records.iter_mut().find(|item| item.id == record.id) else {
+                return Ok(false);
+            };
+            *existing = record.clone();
+            Ok(true)
+        }
+
+        async fn delete(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut records = self.records.lock().unwrap();
+            let before = records.len();
+            records.retain(|item| item.id != id);
+            Ok(records.len() != before)
+        }
+
+        async fn find(&self, id: Uuid) -> Result<Option<EngineConfigRecord>, RepositoryError> {
+            Ok(self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn find_by_scope(
+            &self,
+            scope: &EngineScope,
+        ) -> Result<Option<EngineConfigRecord>, RepositoryError> {
+            Ok(self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|item| &item.scope == scope)
+                .cloned())
+        }
+
+        async fn list(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<EngineConfigRecord>, RepositoryError> {
+            Ok(self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeDirectDownloadRepository {
+        jobs: std::sync::Mutex<Vec<DirectDownloadJob>>,
+    }
+
+    #[async_trait]
+    impl DirectDownloadRepository for FakeDirectDownloadRepository {
+        async fn insert(&self, job: &DirectDownloadJob) -> Result<(), RepositoryError> {
+            self.jobs.lock().unwrap().push(job.clone());
+            Ok(())
+        }
+
+        async fn update(&self, job: &DirectDownloadJob) -> Result<bool, RepositoryError> {
+            let mut jobs = self.jobs.lock().unwrap();
+            let Some(existing) = jobs.iter_mut().find(|item| item.id == job.id) else {
+                return Ok(false);
+            };
+            *existing = job.clone();
+            Ok(true)
+        }
+
+        async fn find(&self, id: Uuid) -> Result<Option<DirectDownloadJob>, RepositoryError> {
+            Ok(self
+                .jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn list(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<DirectDownloadJob>, RepositoryError> {
+            Ok(self
+                .jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn list_queued(&self, limit: u32) -> Result<Vec<DirectDownloadJob>, RepositoryError> {
+            Ok(self
+                .jobs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|item| item.status.is_queued())
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn count(&self) -> Result<u64, RepositoryError> {
+            Ok(self.jobs.lock().unwrap().len() as u64)
+        }
+    }
+
+    struct FakeDirectDownloadProbe;
+
+    #[async_trait]
+    impl DirectDownloadProbe for FakeDirectDownloadProbe {
+        async fn probe(
+            &self,
+            request: &DirectDownloadProbeRequest,
+        ) -> Result<DirectDownloadProbeResult, insight_application::engine::DirectDownloadProbeError>
+        {
+            Ok(DirectDownloadProbeResult {
+                protocol: if request.protocol == Protocol::Auto {
+                    Protocol::Hls
+                } else {
+                    request.protocol
+                },
+                final_url: request.url.clone(),
+                content_type: None,
+                content_length: None,
+                title: None,
+            })
+        }
+    }
+
+    struct FakeDirectDownloadExecutor;
+
+    #[async_trait]
+    impl DirectDownloadExecutor for FakeDirectDownloadExecutor {
+        fn supports(&self, engine: EngineKind) -> bool {
+            matches!(engine, EngineKind::Mesio | EngineKind::Ffmpeg)
+        }
+
+        async fn execute(
+            &self,
+            _task: DirectDownloadTask,
+            _progress: insight_application::engine::DirectDownloadProgressSink,
+        ) -> Result<insight_application::engine::DirectDownloadResult, DirectDownloadExecutionError>
+        {
+            Ok(insight_application::engine::DirectDownloadResult::default())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeWorkflowState {
+        workflows: Vec<WorkflowDefinition>,
+        presets: Vec<OperationPreset>,
+        recipes: Vec<Recipe>,
+        tasks: Vec<WorkflowTask>,
+        step_runs: Vec<StepRun>,
+    }
+
+    #[async_trait]
+    impl WorkflowRepository for FakeWorkflowRepository {
+        async fn save_workflow(
+            &self,
+            workflow: &WorkflowDefinition,
+            _now: chrono::DateTime<chrono::Utc>,
+        ) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(stored) = state
+                .workflows
+                .iter_mut()
+                .find(|item| item.id == workflow.id)
+            {
+                *stored = workflow.clone();
+            } else {
+                state.workflows.push(workflow.clone());
+            }
+            Ok(())
+        }
+
+        async fn find_workflow(
+            &self,
+            id: Uuid,
+        ) -> Result<Option<WorkflowDefinition>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .workflows
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn list_workflows(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<WorkflowDefinition>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .workflows
+                .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn delete_workflow(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.workflows.len();
+            state.workflows.retain(|item| item.id != id);
+            Ok(state.workflows.len() != before)
+        }
+
+        async fn save_preset(&self, preset: &OperationPreset) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(stored) = state.presets.iter_mut().find(|item| item.id == preset.id) {
+                *stored = preset.clone();
+            } else {
+                state.presets.push(preset.clone());
+            }
+            Ok(())
+        }
+
+        async fn find_preset(&self, id: Uuid) -> Result<Option<OperationPreset>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .presets
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn list_presets(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<OperationPreset>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .presets
+                .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn delete_preset(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.presets.len();
+            state.presets.retain(|item| item.id != id);
+            Ok(state.presets.len() != before)
+        }
+
+        async fn save_recipe(&self, recipe: &Recipe) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            if let Some(stored) = state.recipes.iter_mut().find(|item| item.id == recipe.id) {
+                *stored = recipe.clone();
+            } else {
+                state.recipes.push(recipe.clone());
+            }
+            Ok(())
+        }
+
+        async fn find_recipe(&self, id: Uuid) -> Result<Option<Recipe>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .recipes
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn list_recipes(
+            &self,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<Recipe>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .recipes
+                .iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .cloned()
+                .collect())
+        }
+
+        async fn delete_recipe(&self, id: Uuid) -> Result<bool, RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let before = state.recipes.len();
+            state.recipes.retain(|item| item.id != id);
+            Ok(state.recipes.len() != before)
+        }
+
+        async fn insert_task(&self, task: &WorkflowTask) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().tasks.push(task.clone());
+            Ok(())
+        }
+
+        async fn update_task(&self, task: &WorkflowTask) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.tasks.iter_mut().find(|item| item.id == task.id) else {
+                return Err(RepositoryError::InvalidData(
+                    "workflow task does not exist".to_string(),
+                ));
+            };
+            *stored = task.clone();
+            Ok(())
+        }
+
+        async fn find_task(&self, id: Uuid) -> Result<Option<WorkflowTask>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .tasks
+                .iter()
+                .find(|item| item.id == id)
+                .cloned())
+        }
+
+        async fn list_tasks(
+            &self,
+            filter: TaskListFilter,
+            limit: u32,
+            offset: u64,
+        ) -> Result<Vec<WorkflowTask>, RepositoryError> {
+            let mut tasks: Vec<WorkflowTask> = self
+                .state
+                .lock()
+                .unwrap()
+                .tasks
+                .iter()
+                .filter(|task| {
+                    filter
+                        .workflow_id
+                        .is_none_or(|id| task.workflow_id == Some(id))
+                })
+                .filter(|task| filter.status.is_none_or(|status| task.status == status))
+                .filter(|task| filter.stage.is_none_or(|stage| task.stage == stage))
+                .cloned()
+                .collect();
+            tasks.sort_by_key(|task| std::cmp::Reverse((task.created_at, task.id)));
+            Ok(tasks
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect())
+        }
+
+        async fn count_tasks(&self, filter: TaskListFilter) -> Result<u64, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .tasks
+                .iter()
+                .filter(|task| {
+                    filter
+                        .workflow_id
+                        .is_none_or(|id| task.workflow_id == Some(id))
+                })
+                .filter(|task| filter.status.is_none_or(|status| task.status == status))
+                .filter(|task| filter.stage.is_none_or(|stage| task.stage == stage))
+                .count() as u64)
+        }
+
+        async fn insert_step_run(&self, run: &StepRun) -> Result<(), RepositoryError> {
+            self.state.lock().unwrap().step_runs.push(run.clone());
+            Ok(())
+        }
+
+        async fn update_step_run(&self, run: &StepRun) -> Result<(), RepositoryError> {
+            let mut state = self.state.lock().unwrap();
+            let Some(stored) = state.step_runs.iter_mut().find(|item| item.id == run.id) else {
+                return Err(RepositoryError::InvalidData(
+                    "workflow step run does not exist".to_string(),
+                ));
+            };
+            *stored = run.clone();
+            Ok(())
+        }
+
+        async fn list_step_runs(&self, task_id: Uuid) -> Result<Vec<StepRun>, RepositoryError> {
+            Ok(self
+                .state
+                .lock()
+                .unwrap()
+                .step_runs
+                .iter()
+                .filter(|run| run.task_id == task_id)
+                .cloned()
+                .collect())
+        }
+    }
+
+    struct NoopStepProcessor;
+
+    #[async_trait]
+    impl StepProcessor for NoopStepProcessor {
+        async fn process(
+            &self,
+            request: &ProcessRequest,
+            _context: &ProcessContext,
+        ) -> Result<ProcessOutcome, ProcessError> {
+            Ok(ProcessOutcome::passthrough(&request.inputs))
+        }
+    }
+
     fn test_app() -> Router {
         test_app_with_services().0
     }
@@ -1615,6 +2720,8 @@ mod tests {
         ));
         let danmaku_store = Arc::new(FakeDanmakuRepository::default());
         let danmaku_read: Arc<dyn DanmakuReadRepository> = danmaku_store.clone();
+        let danmaku_export = Arc::new(DanmakuXmlExporter::new(danmaku_read.clone()));
+        let danmaku_statistics = Arc::new(DanmakuStatisticsService::new(danmaku_read.clone()));
         let danmaku_queries = Arc::new(DanmakuQueryService::new(rooms.clone(), danmaku_read));
         let danmaku_hub = Arc::new(DanmakuHub::new(32));
         let analytics_store = with_analytics.then(|| Arc::new(FakeAnalyticsRepository::default()));
@@ -1650,6 +2757,28 @@ mod tests {
             Arc::new(FakeEmployeeDirectory),
             EndpointSettings::default(),
         ));
+        let configuration = Arc::new(ConfigurationService::new(Arc::new(
+            FakeConfigurationRepository::default(),
+        )));
+        let notifications = Arc::new(NotificationService::new(
+            Arc::new(FakeNotificationRepository::default()),
+            Arc::new(NoopChannelSender),
+            NotificationDispatchConfig::default(),
+        ));
+        let workflows = Arc::new(WorkflowService::new(
+            Arc::new(FakeWorkflowRepository::default()),
+            Arc::new(NoopStepProcessor),
+        ));
+        let workflow_queue = Arc::new(TaskQueue::new(workflows.clone(), 2));
+        let engine_configs = Arc::new(EngineConfigService::new(Arc::new(
+            FakeEngineConfigRepository::default(),
+        )));
+        let direct_downloads = Arc::new(DirectDownloadService::new(
+            Arc::new(FakeDirectDownloadRepository::default()),
+            Arc::new(FakeDirectDownloadProbe),
+            Arc::new(FakeDirectDownloadExecutor),
+            DirectDownloadServiceConfig::new(spool_root.clone(), EngineConfig::default()),
+        ));
         let state = AppState {
             rooms,
             monitoring,
@@ -1663,6 +2792,14 @@ mod tests {
             operations,
             storage_settings,
             endpoint,
+            configuration,
+            notifications,
+            workflows,
+            workflow_queue,
+            danmaku_export,
+            danmaku_statistics,
+            engine_configs,
+            direct_downloads,
         };
         let session_routes = Router::new()
             .route("/__test/session/user", axum::routing::get(login_as_user))
@@ -4345,5 +5482,980 @@ mod tests {
         assert_eq!(body["total"], 0);
         assert_eq!(body["page"], 1);
         assert_eq!(body["size"], 20);
+    }
+    #[tokio::test]
+    async fn configuration_routes_manage_layers_and_redact_secrets() {
+        let app = test_app();
+        let real_path = format!("{API_PREFIX}/config/global");
+        let anonymous = send(&app, room_request(Method::GET, &real_path, "", None)).await;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        let user_cookie = login_cookie(&app, "user").await;
+        let forbidden = send(
+            &app,
+            room_request(Method::GET, &real_path, &user_cookie, None),
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let cookie = login_cookie(&app, "admin").await;
+        let updated = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &real_path,
+                &cookie,
+                Some(json!({"config": {"pollIntervalSecs": 30}})),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let body = response_json(updated).await;
+        assert_eq!(body["config"]["pollIntervalSecs"], 30);
+
+        let template = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/config/templates"),
+                &cookie,
+                Some(json!({
+                    "name": "Default",
+                    "platform": "douyin",
+                    "config": {"downloadEngine": "ffmpeg"}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(template.status(), StatusCode::CREATED);
+        let template = response_json(template).await;
+        let template_id = template["id"].as_str().unwrap().to_string();
+        assert_eq!(template["platform"], "douyin");
+
+        let templates = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/config/templates"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(templates.status(), StatusCode::OK);
+        let templates = response_json(templates).await;
+        assert_eq!(templates["total"], 1);
+        assert_eq!(templates["items"][0]["name"], "Default");
+
+        let platform = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/config/platforms/douyin"),
+                &cookie,
+                Some(json!({"config": {"pollIntervalSecs": 45}})),
+            ),
+        )
+        .await;
+        assert_eq!(platform.status(), StatusCode::OK);
+
+        let proxy = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/config/proxies"),
+                &cookie,
+                Some(json!({
+                    "name": "Tokyo",
+                    "scheme": "socks5h",
+                    "host": "proxy.example",
+                    "port": 1080,
+                    "username": "alice",
+                    "password": "proxy-super-secret"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(proxy.status(), StatusCode::CREATED);
+        let proxy = response_json(proxy).await;
+        assert_eq!(proxy["hasPassword"], true);
+        assert!(proxy.get("password").is_none());
+        assert!(!proxy.to_string().contains("proxy-super-secret"));
+        let proxy_id = proxy["id"].as_str().unwrap().to_string();
+
+        let proxy_update = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/config/proxies/{proxy_id}"),
+                &cookie,
+                Some(json!({
+                    "name": "Tokyo",
+                    "scheme": "socks5h",
+                    "host": "proxy.example",
+                    "port": 1080,
+                    "username": "alice"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(proxy_update.status(), StatusCode::OK);
+        let proxy_update = response_json(proxy_update).await;
+        assert_eq!(proxy_update["hasPassword"], true);
+
+        let account = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/config/accounts"),
+                &cookie,
+                Some(json!({
+                    "platform": "douyin",
+                    "name": "main",
+                    "enabled": true,
+                    "cookie": "account-cookie-secret",
+                    "token": "account-token-secret",
+                    "refreshToken": "account-refresh-secret",
+                    "priority": 5,
+                    "proxyRoute": "inherit",
+                    "usePurpose": {"check": true, "record": true, "danmaku": true}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(account.status(), StatusCode::CREATED);
+        let account = response_json(account).await;
+        assert_eq!(account["hasCookie"], true);
+        assert_eq!(account["hasToken"], true);
+        assert_eq!(account["hasRefreshToken"], true);
+        let account_text = account.to_string();
+        assert!(!account_text.contains("account-cookie-secret"));
+        assert!(!account_text.contains("account-token-secret"));
+        assert!(!account_text.contains("account-refresh-secret"));
+        let account_id = account["id"].as_str().unwrap().to_string();
+
+        let account_update = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/config/accounts/{account_id}"),
+                &cookie,
+                Some(json!({
+                    "platform": "douyin",
+                    "name": "main",
+                    "enabled": true,
+                    "priority": 6,
+                    "proxyRoute": "direct",
+                    "usePurpose": {"check": true, "record": true, "danmaku": true}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(account_update.status(), StatusCode::OK);
+        let account_update = response_json(account_update).await;
+        assert_eq!(account_update["hasCookie"], true);
+        assert_eq!(account_update["proxyRoute"], "direct");
+
+        let schedule = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/config/schedules"),
+                &cookie,
+                Some(json!({
+                    "name": "night",
+                    "enabled": true,
+                    "weeklyWindows": [{
+                        "daysOfWeek": ["monday"],
+                        "startTime": "22:00",
+                        "endTime": "02:00"
+                    }],
+                    "categories": ["gaming"]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(schedule.status(), StatusCode::CREATED);
+        let schedule = response_json(schedule).await;
+        assert_eq!(schedule["weeklyWindows"][0]["startTime"], "22:00:00");
+
+        let room_id = Uuid::now_v7();
+        let room_config = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/config/rooms/{room_id}"),
+                &cookie,
+                Some(json!({
+                    "templateId": template_id,
+                    "config": {"pollIntervalSecs": 5}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(room_config.status(), StatusCode::OK);
+
+        let effective = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/config/effective?platform=douyin&roomId={room_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(effective.status(), StatusCode::OK);
+        let effective = response_json(effective).await;
+        assert_eq!(effective["pollIntervalSecs"], 5);
+        assert_eq!(effective["downloadEngine"], "ffmpeg");
+        assert_eq!(effective["templateId"], template_id);
+
+        let deleted = send(
+            &app,
+            room_request(
+                Method::DELETE,
+                &format!("{API_PREFIX}/config/templates/{template_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn notification_routes_redact_secrets_and_preserve_on_update() {
+        let app = test_app();
+        let cookie = login_cookie(&app, "admin").await;
+        let created = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/notifications/channels"),
+                &cookie,
+                Some(json!({
+                    "name": "hooks",
+                    "enabled": true,
+                    "minPriority": 5,
+                    "language": "en",
+                    "config": {
+                        "type": "webhook",
+                        "url": "https://example.test/hook?token=secret-url",
+                        "method": "POST",
+                        "headers": [{"name": "Authorization", "value": "secret-header"}],
+                        "auth": {"type": "bearer", "token": "secret-token"},
+                        "timeoutSecs": 10,
+                        "proxy": {"kind": "direct"}
+                    },
+                    "subscriptions": {"eventKinds": ["test"], "categories": []}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = response_json(created).await;
+        let id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["config"]["type"], "webhook");
+        assert_eq!(created["config"]["urlConfigured"], true);
+        assert_eq!(created["config"]["authConfigured"], true);
+        assert_eq!(created["config"]["authType"], "bearer");
+        assert!(created["config"].get("url").is_none());
+        assert!(created["config"]["headers"][0].get("value").is_none());
+        let text = created.to_string();
+        assert!(!text.contains("secret-url"));
+        assert!(!text.contains("secret-header"));
+        assert!(!text.contains("secret-token"));
+
+        let updated = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/notifications/channels/{id}"),
+                &cookie,
+                Some(json!({
+                    "name": "hooks-renamed",
+                    "enabled": true,
+                    "minPriority": 5,
+                    "language": "en",
+                    "config": {
+                        "type": "webhook",
+                        "method": "PUT",
+                        "headers": [{"name": "X-Test"}],
+                        "timeoutSecs": 20
+                    },
+                    "subscriptions": {"eventKinds": ["test"], "categories": []}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = response_json(updated).await;
+        assert_eq!(updated["name"], "hooks-renamed");
+        assert_eq!(updated["config"]["method"], "PUT");
+        assert_eq!(updated["config"]["urlConfigured"], true);
+        assert_eq!(updated["config"]["authConfigured"], true);
+        assert_eq!(updated["config"]["headers"][0]["name"], "X-Test");
+        assert_eq!(updated["config"]["timeoutSecs"], 20);
+
+        let tested = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/notifications/channels/{id}/test"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(tested.status(), StatusCode::OK);
+        let tested = response_json(tested).await;
+        assert_eq!(tested["status"], "delivered");
+
+        let stats = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/notifications/stats"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(stats.status(), StatusCode::OK);
+        let stats = response_json(stats).await;
+        assert_eq!(stats["queued"], 1);
+        assert_eq!(stats["delivered"], 1);
+
+        let events = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/notifications/events"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(events.status(), StatusCode::OK);
+        let events = response_json(events).await;
+        assert_eq!(events["items"].as_array().unwrap().len(), 1);
+        assert_eq!(events["hasMore"], false);
+
+        let deliveries = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!(
+                    "{API_PREFIX}/notifications/deliveries?eventId={}",
+                    tested["eventId"].as_str().unwrap()
+                ),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(deliveries.status(), StatusCode::OK);
+        let deliveries = response_json(deliveries).await;
+        assert_eq!(deliveries["items"].as_array().unwrap().len(), 1);
+
+        let deleted = send(
+            &app,
+            room_request(
+                Method::DELETE,
+                &format!("{API_PREFIX}/notifications/channels/{id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn workflow_routes_validate_crud_and_execute_tasks() {
+        let app = test_app();
+        let cookie = login_cookie(&app, "admin").await;
+        let workflow = json!({
+            "name": "remux",
+            "triggerStage": "segment",
+            "steps": [{
+                "id": "step1",
+                "processor": "remux",
+                "config": {},
+                "dependsOn": []
+            }],
+            "settings": {}
+        });
+        let valid = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflows/validate"),
+                &cookie,
+                Some(workflow.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(valid.status(), StatusCode::OK);
+        assert_eq!(response_json(valid).await["valid"], true);
+
+        let mut invalid = workflow.clone();
+        invalid["name"] = json!("");
+        let invalid = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflows/validate"),
+                &cookie,
+                Some(invalid),
+            ),
+        )
+        .await;
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(invalid).await["code"], "WORKFLOW_NAME_EMPTY");
+
+        let created = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflows"),
+                &cookie,
+                Some(workflow.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let created = response_json(created).await;
+        let workflow_id = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["name"], "remux");
+
+        let task = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflow-tasks"),
+                &cookie,
+                Some(json!({
+                    "workflowId": workflow_id,
+                    "inputs": ["/tmp/example.flv"],
+                    "metadata": {"streamerName": "Alice"}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(task.status(), StatusCode::CREATED);
+        let task = response_json(task).await;
+        let task_id = task["id"].as_str().unwrap().to_string();
+        assert_eq!(task["metadata"]["streamerName"], "Alice");
+
+        let mut detail = Value::Null;
+        for _ in 0..100 {
+            let response = send(
+                &app,
+                room_request(
+                    Method::GET,
+                    &format!("{API_PREFIX}/workflow-tasks/{task_id}"),
+                    &cookie,
+                    None,
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            detail = response_json(response).await;
+            let status = detail["task"]["status"].as_str().unwrap();
+            if status != "pending" && status != "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(detail["task"]["status"], "succeeded");
+        assert_eq!(detail["steps"][0]["status"], "succeeded");
+        assert_eq!(detail["steps"][0]["processor"], "remux");
+
+        let tasks = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-tasks"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(tasks.status(), StatusCode::OK);
+        let tasks = response_json(tasks).await;
+        assert_eq!(tasks["total"], 1);
+        assert_eq!(tasks["items"].as_array().unwrap().len(), 1);
+
+        let cancel = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflow-tasks/{task_id}/cancel"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(cancel.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            response_json(cancel).await["code"],
+            "WORKFLOW_TASK_NOT_ACTIVE"
+        );
+
+        let deleted = send(
+            &app,
+            room_request(
+                Method::DELETE,
+                &format!("{API_PREFIX}/workflows/{workflow_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn workflow_preset_and_recipe_routes_support_crud() {
+        let app = test_app();
+        let cookie = login_cookie(&app, "admin").await;
+
+        let preset = json!({
+            "name": "zip archive",
+            "description": "compress output",
+            "processor": "archive",
+            "config": { "compression_level": 3 }
+        });
+        let invalid_preset = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflow-presets"),
+                &cookie,
+                Some(json!({
+                    "name": "",
+                    "processor": "archive",
+                    "config": { "compression_level": 3 }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(invalid_preset.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid_preset).await["code"],
+            "OPERATION_PRESET_NAME_EMPTY"
+        );
+
+        let created = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflow-presets"),
+                &cookie,
+                Some(preset),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let preset_id = {
+            let location = created
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let created = response_json(created).await;
+            let id = created["id"].as_str().unwrap().to_string();
+            assert_eq!(location, format!("{API_PREFIX}/workflow-presets/{id}"));
+            assert_eq!(created["name"], "zip archive");
+            assert_eq!(created["processor"], "archive");
+            assert_eq!(created["builtIn"], false);
+            assert!(created["createdAt"].is_string());
+            assert!(created["updatedAt"].is_string());
+            let created_at = created["createdAt"].as_str().unwrap().to_string();
+            (id, created_at)
+        };
+        let (preset_id, preset_created_at) = preset_id;
+
+        let listed = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-presets?page=1&size=10"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed = response_json(listed).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["page"], 1);
+        assert_eq!(listed["size"], 10);
+        assert_eq!(listed["hasMore"], false);
+
+        let updated = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/workflow-presets/{preset_id}"),
+                &cookie,
+                Some(json!({
+                    "name": "updated archive",
+                    "processor": "archive",
+                    "config": { "compression_level": 5 }
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = response_json(updated).await;
+        assert_eq!(updated["id"].as_str().unwrap(), preset_id);
+        assert_eq!(updated["name"], "updated archive");
+        assert_eq!(updated["description"], Value::Null);
+        assert_eq!(updated["builtIn"], false);
+        assert_eq!(updated["createdAt"].as_str().unwrap(), preset_created_at);
+
+        let fetched = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-presets/{preset_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(fetched.status(), StatusCode::OK);
+        assert_eq!(response_json(fetched).await["name"], "updated archive");
+
+        let deleted = send(
+            &app,
+            room_request(
+                Method::DELETE,
+                &format!("{API_PREFIX}/workflow-presets/{preset_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let missing = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-presets/{preset_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response_json(missing).await["code"],
+            "OPERATION_PRESET_NOT_FOUND"
+        );
+
+        let invalid_recipe = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflow-recipes"),
+                &cookie,
+                Some(json!({ "name": "empty recipe", "stages": [] })),
+            ),
+        )
+        .await;
+        assert_eq!(invalid_recipe.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response_json(invalid_recipe).await["code"],
+            "RECIPE_STAGES_EMPTY"
+        );
+
+        let recipe = json!({
+            "name": "segment recipe",
+            "description": "remux segments",
+            "stages": [{
+                "stage": "segment",
+                "workflow": {
+                    "name": "remux stage",
+                    "triggerStage": "segment",
+                    "steps": [{
+                        "id": "step1",
+                        "processor": "remux",
+                        "config": {},
+                        "dependsOn": []
+                    }],
+                    "settings": {}
+                }
+            }]
+        });
+        let created = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/workflow-recipes"),
+                &cookie,
+                Some(recipe),
+            ),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let (recipe_id, stage_workflow_id, recipe_created_at) = {
+            let location = created
+                .headers()
+                .get(header::LOCATION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string();
+            let created = response_json(created).await;
+            let id = created["id"].as_str().unwrap().to_string();
+            assert_eq!(location, format!("{API_PREFIX}/workflow-recipes/{id}"));
+            assert_eq!(created["name"], "segment recipe");
+            assert_eq!(created["builtIn"], false);
+            let stage_workflow_id = created["stages"][0]["workflow"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let created_at = created["createdAt"].as_str().unwrap().to_string();
+            (id, stage_workflow_id, created_at)
+        };
+
+        let listed = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-recipes?page=1&size=10"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed = response_json(listed).await;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["hasMore"], false);
+
+        let updated = send(
+            &app,
+            room_request(
+                Method::PUT,
+                &format!("{API_PREFIX}/workflow-recipes/{recipe_id}"),
+                &cookie,
+                Some(json!({
+                    "name": "updated recipe",
+                    "description": "remux and thumbnail",
+                    "stages": [{
+                        "stage": "segment",
+                        "workflow": {
+                            "name": "updated stage",
+                            "triggerStage": "segment",
+                            "steps": [{
+                                "id": "step1",
+                                "processor": "thumbnail",
+                                "config": {},
+                                "dependsOn": []
+                            }],
+                            "settings": {}
+                        }
+                    }]
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(updated.status(), StatusCode::OK);
+        let updated = response_json(updated).await;
+        assert_eq!(updated["id"].as_str().unwrap(), recipe_id);
+        assert_eq!(updated["name"], "updated recipe");
+        assert_eq!(
+            updated["stages"][0]["workflow"]["id"].as_str().unwrap(),
+            stage_workflow_id
+        );
+        assert_eq!(updated["createdAt"].as_str().unwrap(), recipe_created_at);
+
+        let fetched = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-recipes/{recipe_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(fetched.status(), StatusCode::OK);
+        assert_eq!(response_json(fetched).await["name"], "updated recipe");
+
+        let deleted = send(
+            &app,
+            room_request(
+                Method::DELETE,
+                &format!("{API_PREFIX}/workflow-recipes/{recipe_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        let missing = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/workflow-recipes/{recipe_id}"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response_json(missing).await["code"], "RECIPE_NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn danmaku_export_ass_and_statistics_routes_include_metadata() {
+        let (app, handles) = test_app_with_services();
+        let cookie = login_cookie(&app, "admin").await;
+        let (id, room_id) = create_test_room(&app, &cookie, "danmaku-routes").await;
+        let base = chrono::DateTime::from_timestamp(1_790_000_000, 0).unwrap();
+        let chat = DanmakuMessage::new(
+            room_id,
+            None,
+            Some("m1".to_string()),
+            Some("Alice".to_string()),
+            "hello".to_string(),
+            base,
+        )
+        .unwrap()
+        .with_sender_id(Some("42".to_string()))
+        .unwrap();
+        let gift = DanmakuMessage::new_event(
+            room_id,
+            None,
+            None,
+            Some("Bob".to_string()),
+            String::new(),
+            base + chrono::Duration::seconds(2),
+            insight_domain::danmaku::DanmakuKind::Gift,
+        )
+        .unwrap()
+        .with_gift(Some("Rocket".to_string()), Some(2), Some(5000))
+        .unwrap();
+        handles.danmaku.insert(&chat).await.unwrap();
+        handles.danmaku.insert(&gift).await.unwrap();
+
+        let messages = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/danmaku/messages"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(messages.status(), StatusCode::OK);
+        let messages = response_json(messages).await;
+        let items = messages["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let gift_item = items
+            .iter()
+            .find(|item| item["kind"] == "gift")
+            .expect("gift message is present");
+        assert_eq!(gift_item["giftName"], "Rocket");
+        assert_eq!(gift_item["giftCount"], 2);
+        assert_eq!(gift_item["priceMilliYuan"], 5000);
+        let chat_item = items
+            .iter()
+            .find(|item| item["kind"] == "chat")
+            .expect("chat message is present");
+        assert_eq!(chat_item["senderId"], "42");
+
+        let exported = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/danmaku/export"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(exported.status(), StatusCode::OK);
+        assert!(
+            exported
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("application/xml")
+        );
+        let xml = String::from_utf8(
+            to_bytes(exported.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(xml.contains("<i>"));
+        assert!(xml.contains("hello"));
+        assert!(xml.contains("Rocket"));
+
+        let ass = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/rooms/{id}/danmaku/ass"),
+                &cookie,
+                Some(json!({
+                    "options": {"width": 1280, "height": 720, "fontName": "Arial", "fontSize": 32}
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(ass.status(), StatusCode::OK);
+        let ass = response_json(ass).await;
+        assert_eq!(ass["format"], "ass");
+        let content = ass["content"].as_str().unwrap();
+        assert!(content.contains("[Script Info]"));
+        assert!(content.contains("PlayResX: 1280"));
+        assert!(content.contains("Arial"));
+
+        let ass_from_xml = send(
+            &app,
+            room_request(
+                Method::POST,
+                &format!("{API_PREFIX}/rooms/{id}/danmaku/ass"),
+                &cookie,
+                Some(json!({
+                    "xml": "<i><d p=\"1.000,1,25,16777215,1700000001000,0,a1,1\" user=\"A\">hey</d></i>"
+                })),
+            ),
+        )
+        .await;
+        assert_eq!(ass_from_xml.status(), StatusCode::OK);
+        let ass_from_xml = response_json(ass_from_xml).await;
+        assert!(ass_from_xml["content"].as_str().unwrap().contains("hey"));
+
+        let stats = send(
+            &app,
+            room_request(
+                Method::GET,
+                &format!("{API_PREFIX}/rooms/{id}/danmaku/statistics"),
+                &cookie,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(stats.status(), StatusCode::OK);
+        let stats = response_json(stats).await;
+        assert_eq!(stats["totalCount"], 2);
+        assert_eq!(stats["chatCount"], 1);
+        assert_eq!(stats["giftCount"], 1);
+        assert_eq!(stats["totalGiftValueMilliYuan"], 10000);
+        assert_eq!(stats["topGifts"][0]["name"], "Rocket");
     }
 }
