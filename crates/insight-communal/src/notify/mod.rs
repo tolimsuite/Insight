@@ -1,5 +1,15 @@
 //! Notification delivery adapters.
 
+mod dingtalk;
+mod email;
+mod feishu;
+mod http;
+mod sender;
+mod signing;
+mod webhook;
+
+pub use sender::NotificationSender;
+
 use async_trait::async_trait;
 use insight_application::alerts::AlertNotifier;
 use insight_domain::alert::{HostLiveAlert, HostLiveAlertKind};

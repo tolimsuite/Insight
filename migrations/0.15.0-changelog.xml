@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.15.0-notification-system" author="Insight">
+        <createTable tableName="insight_notification_channel">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_notification_channel"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="kind" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="enabled" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="min_priority" type="SMALLINT" defaultValueNumeric="5">
+                <constraints nullable="false"/>
+            </column>
+            <column name="language" type="TEXT" defaultValue="auto">
+                <constraints nullable="false"/>
+            </column>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="subscriptions" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_notification_channel ADD CONSTRAINT ck_insight_notification_channel_min_priority CHECK (min_priority BETWEEN 0 AND 10);</sql>
+        <sql>CREATE INDEX idx_insight_notification_channel_enabled ON insight_notification_channel (enabled);</sql>
+
+        <createTable tableName="insight_notification_event">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_notification_event"/>
+            </column>
+            <column name="kind" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="priority" type="SMALLINT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="category" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="title" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="body" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="language" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="occurred_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="data" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="now()">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_notification_event ADD CONSTRAINT ck_insight_notification_event_priority CHECK (priority BETWEEN 0 AND 10);</sql>
+        <sql>CREATE INDEX idx_insight_notification_event_occurred ON insight_notification_event (occurred_at DESC, id DESC);</sql>
+        <sql>CREATE INDEX idx_insight_notification_event_kind_occurred ON insight_notification_event (kind, occurred_at DESC);</sql>
+
+        <createTable tableName="insight_notification_delivery">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_notification_delivery"/>
+            </column>
+            <column name="event_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="channel_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="TEXT" defaultValue="pending">
+                <constraints nullable="false"/>
+            </column>
+            <column name="attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="last_error" type="TEXT"/>
+            <column name="next_attempt_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="delivered_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_notification_delivery"
+                                 baseColumnNames="event_id"
+                                 constraintName="fk_insight_notification_delivery_event"
+                                 referencedTableName="insight_notification_event"
+                                 referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_notification_delivery"
+                                 baseColumnNames="channel_id"
+                                 constraintName="fk_insight_notification_delivery_channel"
+                                 referencedTableName="insight_notification_channel"
+                                 referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <sql>ALTER TABLE insight_notification_delivery ADD CONSTRAINT ck_insight_notification_delivery_attempts CHECK (attempts &gt;= 0);</sql>
+        <sql>CREATE INDEX idx_insight_notification_delivery_event ON insight_notification_delivery (event_id, created_at DESC);</sql>
+        <sql>CREATE INDEX idx_insight_notification_delivery_channel ON insight_notification_delivery (channel_id, created_at DESC);</sql>
+        <sql>CREATE INDEX idx_insight_notification_delivery_due ON insight_notification_delivery (next_attempt_at) WHERE status = 'pending';</sql>
+
+        <createTable tableName="insight_notification_stats">
+            <column name="id" type="SMALLINT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_notification_stats"/>
+            </column>
+            <column name="queued" type="BIGINT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="delivered" type="BIGINT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="failed" type="BIGINT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="dropped" type="BIGINT" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="now()">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_notification_stats ADD CONSTRAINT ck_insight_notification_stats_singleton CHECK (id = 1);</sql>
+        <sql>INSERT INTO insight_notification_stats (id, queued, delivered, failed, dropped, updated_at) VALUES (1, 0, 0, 0, 0, now());</sql>
+    </changeSet>
+</databaseChangeLog>
