@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.18.0-recording-engines-direct-downloads" author="Insight">
+        <createTable tableName="insight_engine_config">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_engine_config"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="scope_kind" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="scope_ref" type="TEXT" defaultValue="">
+                <constraints nullable="false"/>
+            </column>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_engine_config" columnNames="scope_kind, scope_ref"
+                             constraintName="uq_insight_engine_config_scope"/>
+
+        <createTable tableName="insight_direct_download">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_direct_download"/>
+            </column>
+            <column name="request" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="resolved_protocol" type="TEXT"/>
+            <column name="engine" type="TEXT"/>
+            <column name="progress" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="output_path" type="TEXT"/>
+            <column name="attempts" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="error_code" type="TEXT"/>
+            <column name="error" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="finished_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <createIndex tableName="insight_direct_download" indexName="idx_insight_direct_download_status_created">
+            <column name="status"/>
+            <column name="created_at"/>
+        </createIndex>
+        <sql>ALTER TABLE insight_direct_download ADD CONSTRAINT ck_insight_direct_download_attempts CHECK (attempts &gt;= 0);</sql>
+    </changeSet>
+</databaseChangeLog>

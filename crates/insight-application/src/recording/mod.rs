@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use insight_domain::engine::{EngineConfig, EngineKind, EngineQuery, EngineSelectionConfig};
 use insight_domain::ports::{
     LiveStreamProvider, RecordingRepository, RecordingStorage, RecordingStorageError,
     RepositoryError,
@@ -23,6 +24,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::engine::EngineConfigService;
 use crate::storage_settings::StorageRegistry;
 
 /// Errors returned by recording orchestration or its adapters.
@@ -54,6 +56,8 @@ pub struct RecorderPlan {
     pub stream_url: String,
     /// Requested segment duration in seconds.
     pub segment_seconds: u32,
+    /// Resolved engine configuration for this recording session.
+    pub engine_config: Option<EngineConfig>,
 }
 
 impl fmt::Debug for RecorderPlan {
@@ -65,6 +69,10 @@ impl fmt::Debug for RecorderPlan {
             .field("live_session_id", &self.live_session_id)
             .field("stream_url", &"<redacted>")
             .field("segment_seconds", &self.segment_seconds)
+            .field(
+                "engine_config_kind",
+                &self.engine_config.as_ref().map(|config| config.kind),
+            )
             .finish()
     }
 }
@@ -86,6 +94,42 @@ pub struct FinalizedSegment {
     pub started_at: DateTime<Utc>,
     /// Segment end time.
     pub ended_at: DateTime<Utc>,
+}
+
+impl FinalizedSegment {
+    /// Lowercase filename extension of the finalized segment (defaults to `ts`).
+    pub fn extension(&self) -> String {
+        self.path
+            .extension()
+            .and_then(|value| value.to_str())
+            .map(|value| value.trim_start_matches('.').to_ascii_lowercase())
+            .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_alphanumeric()))
+            .unwrap_or_else(|| "ts".to_string())
+    }
+
+    /// MIME type matching the finalized segment extension.
+    pub fn content_type(&self) -> &'static str {
+        content_type_for_extension(&self.extension())
+    }
+}
+
+/// MIME type for a finalized media segment extension.
+pub fn content_type_for_extension(extension: &str) -> &'static str {
+    match extension
+        .trim_start_matches('.')
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "flv" => "video/x-flv",
+        "ts" => "video/mp2t",
+        "mp4" => "video/mp4",
+        "m4s" => "video/iso.segment",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        _ => "application/octet-stream",
+    }
 }
 
 /// Result of a recorder process after its output was closed.
@@ -128,9 +172,87 @@ pub fn spool_run_dir(spool_root: &Path, run_id: Uuid) -> PathBuf {
     spool_root.join(run_id.to_string())
 }
 
-/// Deterministic spool path of a finalized segment.
+/// Deterministic spool path of a finalized MPEG-TS segment.
 pub fn spool_segment_path(spool_root: &Path, run_id: Uuid, sequence: u32) -> PathBuf {
-    spool_run_dir(spool_root, run_id).join(format!("{run_id}_{sequence:06}.ts"))
+    spool_segment_path_with_extension(spool_root, run_id, sequence, "ts")
+}
+
+/// Deterministic spool path of a finalized segment with an explicit extension.
+pub fn spool_segment_path_with_extension(
+    spool_root: &Path,
+    run_id: Uuid,
+    sequence: u32,
+    extension: &str,
+) -> PathBuf {
+    let extension = extension.trim_start_matches('.');
+    let extension =
+        if !extension.is_empty() && extension.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+            extension.to_ascii_lowercase()
+        } else {
+            "ts".to_string()
+        };
+    spool_run_dir(spool_root, run_id).join(format!("{run_id}_{sequence:06}.{extension}"))
+}
+
+/// Registry and scope-based selector for recording engine adapters.
+#[derive(Clone)]
+pub struct RecordingEngineRegistry {
+    default_engine: EngineKind,
+    default_recorder: Arc<dyn LiveRecorder>,
+    recorders: HashMap<EngineKind, Arc<dyn LiveRecorder>>,
+    selection: EngineSelectionConfig,
+}
+
+impl RecordingEngineRegistry {
+    /// Create a registry whose fallback recorder is used when no scoped engine
+    /// override or specific recorder is available.
+    pub fn new(default_engine: EngineKind, default_recorder: Arc<dyn LiveRecorder>) -> Self {
+        let mut recorders = HashMap::new();
+        recorders.insert(default_engine, Arc::clone(&default_recorder));
+        Self {
+            default_engine,
+            default_recorder,
+            recorders,
+            selection: EngineSelectionConfig::default(),
+        }
+    }
+
+    /// Register a recorder for a specific engine kind.
+    pub fn with_recorder(mut self, kind: EngineKind, recorder: Arc<dyn LiveRecorder>) -> Self {
+        self.recorders.insert(kind, recorder);
+        self
+    }
+
+    /// Attach layered engine selection (room/platform/template/global).
+    pub fn with_selection(mut self, selection: EngineSelectionConfig) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    /// Resolve the engine kind and recorder for a room.
+    pub fn resolve_recorder(&self, room: &MonitorRoom) -> (EngineKind, Arc<dyn LiveRecorder>) {
+        let config: EngineConfig = self.selection.resolve(&EngineQuery {
+            platform: Some(room.platform.as_str().to_string()),
+            room_id: Some(room.id),
+            template: None,
+            direct_download: false,
+        });
+        self.recorder_for_kind(config.kind)
+    }
+
+    /// Select the recorder registered for `kind`, falling back to the default
+    /// recorder when the requested engine is not registered.
+    pub fn recorder_for_kind(&self, kind: EngineKind) -> (EngineKind, Arc<dyn LiveRecorder>) {
+        if let Some(recorder) = self.recorders.get(&kind) {
+            return (kind, Arc::clone(recorder));
+        }
+        tracing::warn!(
+            requested_engine = %kind,
+            fallback_engine = %self.default_engine,
+            "selected recording engine has no registered recorder; using fallback"
+        );
+        (self.default_engine, Arc::clone(&self.default_recorder))
+    }
 }
 
 /// Supervises one background recorder task per live session.
@@ -142,6 +264,8 @@ pub struct RecordingService {
     streams: Arc<dyn LiveStreamProvider>,
     segment_seconds: u32,
     upload_attempts: u32,
+    engine_registry: Option<Arc<RecordingEngineRegistry>>,
+    engine_config_service: Option<Arc<EngineConfigService>>,
     active: Arc<Mutex<HashMap<Uuid, ActiveRecording>>>,
 }
 
@@ -163,7 +287,95 @@ impl RecordingService {
             streams,
             segment_seconds,
             upload_attempts,
+            engine_registry: None,
+            engine_config_service: None,
             active: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// Attach engine selection and multiple recorder adapters.
+    pub fn with_engine_registry(mut self, registry: Arc<RecordingEngineRegistry>) -> Self {
+        self.engine_registry = Some(registry);
+        self
+    }
+
+    /// Attach persisted engine configuration profiles resolved at recording start.
+    pub fn with_engine_config_service(mut self, service: Arc<EngineConfigService>) -> Self {
+        self.engine_config_service = Some(service);
+        self
+    }
+
+    /// Create a service with an engine registry in one call.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_engine_registry(
+        repository: Arc<dyn RecordingRepository>,
+        storage: Arc<StorageRegistry>,
+        streams: Arc<dyn LiveStreamProvider>,
+        segment_seconds: u32,
+        upload_attempts: u32,
+        registry: Arc<RecordingEngineRegistry>,
+    ) -> Self {
+        let fallback = Arc::clone(&registry.default_recorder);
+        Self::new(
+            repository,
+            storage,
+            fallback,
+            streams,
+            segment_seconds,
+            upload_attempts,
+        )
+        .with_engine_registry(registry)
+    }
+
+    /// Select the recorder for a room, honoring any attached engine registry.
+    fn recorder_for_room(&self, room: &MonitorRoom) -> Arc<dyn LiveRecorder> {
+        match &self.engine_registry {
+            Some(registry) => {
+                let (kind, recorder) = registry.resolve_recorder(room);
+                tracing::debug!(engine = %kind, room_id = %room.id, "selected recording engine");
+                recorder
+            }
+            None => Arc::clone(&self.recorder),
+        }
+    }
+
+    async fn resolve_session_engine(
+        &self,
+        room: &MonitorRoom,
+    ) -> (Arc<dyn LiveRecorder>, Option<EngineConfig>) {
+        let Some(service) = &self.engine_config_service else {
+            return (self.recorder_for_room(room), None);
+        };
+        let query = EngineQuery {
+            platform: Some(room.platform.as_str().to_string()),
+            room_id: Some(room.id),
+            template: None,
+            direct_download: false,
+        };
+        match service.resolve(&query).await {
+            Ok(config) => {
+                let recorder = match &self.engine_registry {
+                    Some(registry) => {
+                        let (kind, recorder) = registry.recorder_for_kind(config.kind);
+                        tracing::debug!(
+                            engine = %kind,
+                            room_id = %room.id,
+                            "selected recording engine from persisted configuration"
+                        );
+                        recorder
+                    }
+                    None => Arc::clone(&self.recorder),
+                };
+                (recorder, Some(config))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    room_id = %room.id,
+                    "failed to resolve persisted recording engine configuration; using fallback"
+                );
+                (self.recorder_for_room(room), None)
+            }
         }
     }
 
@@ -273,14 +485,16 @@ impl RecordingService {
             run_id: run.id,
             upload_attempts: self.upload_attempts,
         });
+        let (recorder, engine_config) = self.resolve_session_engine(&room).await;
         let plan = RecorderPlan {
             run_id: run.id,
             room_id: room.id,
             live_session_id,
             stream_url,
             segment_seconds: self.segment_seconds,
+            engine_config,
         };
-        let exit = self.recorder.record(plan, cancellation, sink).await;
+        let exit = recorder.record(plan, cancellation, sink).await;
         match exit {
             Ok(exit) => {
                 self.finish_run(&mut run, exit.success, exit.exit_code, exit.failure)
@@ -326,16 +540,21 @@ struct PersistentSegmentSink {
 impl PersistentSegmentSink {
     async fn store(&self, finalized: FinalizedSegment) -> Result<(), RecordingError> {
         let target = self.storage.current().await?;
+        let extension = finalized.extension();
         let object_key = format!(
-            "recordings/{}/{}/{}/{:06}.ts",
-            finalized.room_id, finalized.live_session_id, finalized.run_id, finalized.sequence
+            "recordings/{}/{}/{}/{:06}.{}",
+            finalized.room_id,
+            finalized.live_session_id,
+            finalized.run_id,
+            finalized.sequence,
+            extension
         );
         let mut segment = RecordingSegment::pending(
             self.run_id,
             finalized.sequence,
             object_key.clone(),
             target.bucket,
-            "video/mp2t".to_string(),
+            finalized.content_type().to_string(),
             finalized.started_at,
             finalized.ended_at,
         );
@@ -444,6 +663,7 @@ fn hex_sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use insight_domain::engine::{EngineConfigRecord, EngineConfigRepository, EngineScope};
     use insight_domain::platform::Platform;
     use insight_domain::ports::{
         LiveStatusProbeError, RecordingReadRepository, RecordingStorageError, RepositoryError,
@@ -737,11 +957,11 @@ mod tests {
         let session_id = Uuid::now_v7();
 
         service.ensure_recording(&room, session_id).await;
-        for _ in 0..100 {
+        for _ in 0..2_000 {
             if !storage.objects.lock().unwrap().is_empty() {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
         assert_eq!(storage.objects.lock().unwrap().len(), 1);
         service.stop_recording(session_id).await;
@@ -858,6 +1078,319 @@ mod tests {
         assert_eq!(stored.status, RecordingSegmentStatus::Failed);
         assert_eq!(stored.attempts, 2);
         assert_eq!(storage.objects.lock().unwrap().len(), 2);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    struct StubRecorder;
+
+    #[async_trait]
+    impl LiveRecorder for StubRecorder {
+        async fn record(
+            &self,
+            _plan: RecorderPlan,
+            _cancellation: CancellationToken,
+            _sink: Arc<dyn SegmentSink>,
+        ) -> Result<RecordingExit, RecordingError> {
+            Ok(RecordingExit {
+                success: true,
+                exit_code: Some(0),
+                failure: None,
+            })
+        }
+    }
+
+    #[test]
+    fn finalized_segment_helpers_and_spool_paths_support_extensions() {
+        let run_id = Uuid::now_v7();
+        let root = Path::new("/tmp/spool");
+        assert_eq!(
+            spool_segment_path_with_extension(root, run_id, 2, "flv"),
+            spool_run_dir(root, run_id).join(format!("{run_id}_{:06}.flv", 2))
+        );
+        assert_eq!(
+            spool_segment_path_with_extension(root, run_id, 3, ".MP4"),
+            spool_run_dir(root, run_id).join(format!("{run_id}_{:06}.mp4", 3))
+        );
+        assert_eq!(
+            spool_segment_path_with_extension(root, run_id, 4, "../bad"),
+            spool_run_dir(root, run_id).join(format!("{run_id}_{:06}.ts", 4))
+        );
+        let now = Utc::now();
+        let segment = FinalizedSegment {
+            run_id,
+            room_id: Uuid::now_v7(),
+            live_session_id: Uuid::now_v7(),
+            sequence: 0,
+            path: PathBuf::from("segment.flv"),
+            started_at: now,
+            ended_at: now,
+        };
+        assert_eq!(segment.extension(), "flv");
+        assert_eq!(segment.content_type(), "video/x-flv");
+        let segment = FinalizedSegment {
+            path: PathBuf::from("segment.m4s"),
+            ..segment
+        };
+        assert_eq!(segment.extension(), "m4s");
+        assert_eq!(segment.content_type(), "video/iso.segment");
+        assert_eq!(content_type_for_extension("ts"), "video/mp2t");
+        assert_eq!(
+            content_type_for_extension("unknown"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn engine_registry_resolves_room_platform_and_fallback() {
+        let room =
+            MonitorRoom::create(NewMonitorRoom::new(Platform::Douyin, "123", 30), Utc::now())
+                .unwrap();
+        let default: Arc<dyn LiveRecorder> = Arc::new(StubRecorder);
+        let ffmpeg: Arc<dyn LiveRecorder> = Arc::new(StubRecorder);
+        let mut selection = EngineSelectionConfig::default();
+        let room_config = EngineConfig {
+            kind: EngineKind::Ffmpeg,
+            ..EngineConfig::default()
+        };
+        selection.rooms.insert(room.id, room_config);
+        let registry = RecordingEngineRegistry::new(EngineKind::Mesio, default)
+            .with_recorder(EngineKind::Ffmpeg, ffmpeg)
+            .with_selection(selection);
+        let (kind, _) = registry.resolve_recorder(&room);
+        assert_eq!(kind, EngineKind::Ffmpeg);
+
+        let empty = RecordingEngineRegistry::new(EngineKind::Mesio, Arc::new(StubRecorder));
+        let (kind, _) = empty.resolve_recorder(&room);
+        assert_eq!(kind, EngineKind::Mesio);
+        let (kind, _) = registry.recorder_for_kind(EngineKind::Ffmpeg);
+        assert_eq!(kind, EngineKind::Ffmpeg);
+        let (kind, _) = empty.recorder_for_kind(EngineKind::Ffmpeg);
+        assert_eq!(kind, EngineKind::Mesio);
+    }
+
+    #[derive(Default)]
+    struct CapturingRecorder {
+        plans: Mutex<Vec<Option<EngineConfig>>>,
+    }
+
+    #[async_trait]
+    impl LiveRecorder for CapturingRecorder {
+        async fn record(
+            &self,
+            plan: RecorderPlan,
+            _cancellation: CancellationToken,
+            _sink: Arc<dyn SegmentSink>,
+        ) -> Result<RecordingExit, RecordingError> {
+            self.plans.lock().unwrap().push(plan.engine_config);
+            Ok(RecordingExit {
+                success: true,
+                exit_code: Some(0),
+                failure: None,
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeEngineConfigRepository {
+        records: Mutex<Vec<EngineConfigRecord>>,
+        fail: AtomicBool,
+    }
+
+    #[async_trait]
+    impl EngineConfigRepository for FakeEngineConfigRepository {
+        async fn insert(&self, record: &EngineConfigRecord) -> Result<(), RepositoryError> {
+            self.records.lock().unwrap().push(record.clone());
+            Ok(())
+        }
+
+        async fn update(&self, _: &EngineConfigRecord) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn delete(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn find(&self, _: Uuid) -> Result<Option<EngineConfigRecord>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn find_by_scope(
+            &self,
+            _: &EngineScope,
+        ) -> Result<Option<EngineConfigRecord>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn list(&self, _: u32, _: u64) -> Result<Vec<EngineConfigRecord>, RepositoryError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(RepositoryError::Unavailable(Box::new(
+                    std::io::Error::other("simulated engine config failure"),
+                )));
+            }
+            Ok(self.records.lock().unwrap().clone())
+        }
+    }
+
+    fn capturing_service(
+        engine_repository: Arc<FakeEngineConfigRepository>,
+        selection: EngineSelectionConfig,
+    ) -> (
+        RecordingService,
+        Arc<CapturingRecorder>,
+        Arc<CapturingRecorder>,
+    ) {
+        let repository = Arc::new(FakeRepository::default());
+        let storage = Arc::new(FakeStorage::default());
+        let registry_storage = Arc::new(StorageRegistry::fixed(storage, "test"));
+        let mesio = Arc::new(CapturingRecorder::default());
+        let ffmpeg = Arc::new(CapturingRecorder::default());
+        let default_recorder: Arc<dyn LiveRecorder> = mesio.clone();
+        let ffmpeg_recorder: Arc<dyn LiveRecorder> = ffmpeg.clone();
+        let registry = Arc::new(
+            RecordingEngineRegistry::new(EngineKind::Mesio, default_recorder)
+                .with_recorder(EngineKind::Ffmpeg, ffmpeg_recorder)
+                .with_selection(selection),
+        );
+        let service = RecordingService::new(
+            repository,
+            registry_storage,
+            Arc::new(StubRecorder),
+            Arc::new(FakeStreams),
+            60,
+            2,
+        )
+        .with_engine_registry(registry)
+        .with_engine_config_service(Arc::new(EngineConfigService::new(engine_repository)));
+        (service, mesio, ffmpeg)
+    }
+
+    #[tokio::test]
+    async fn persisted_engine_config_selects_recorder_and_passes_config_to_plan() {
+        let room =
+            MonitorRoom::create(NewMonitorRoom::new(Platform::Douyin, "789", 30), Utc::now())
+                .unwrap();
+        let mut config = EngineConfig {
+            kind: EngineKind::Ffmpeg,
+            raw_mode: true,
+            ..EngineConfig::default()
+        };
+        config.split.max_file_size_bytes = 777;
+        let engine_repository = Arc::new(FakeEngineConfigRepository::default());
+        engine_repository
+            .records
+            .lock()
+            .unwrap()
+            .push(EngineConfigRecord::new(
+                "room",
+                EngineScope::Room(room.id),
+                config.clone(),
+                Utc::now(),
+            ));
+        let (service, mesio, ffmpeg) =
+            capturing_service(engine_repository, EngineSelectionConfig::default());
+        service
+            .run_session(room, Uuid::now_v7(), CancellationToken::new())
+            .await;
+        assert!(mesio.plans.lock().unwrap().is_empty());
+        let plans = ffmpeg.plans.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        let resolved = plans[0].as_ref().expect("config passed to recorder");
+        assert_eq!(resolved.kind, EngineKind::Ffmpeg);
+        assert!(resolved.raw_mode);
+        assert_eq!(resolved.split.max_file_size_bytes, 777);
+    }
+
+    #[tokio::test]
+    async fn engine_config_resolution_failure_falls_back_to_registry_selection() {
+        let room =
+            MonitorRoom::create(NewMonitorRoom::new(Platform::Douyin, "790", 30), Utc::now())
+                .unwrap();
+        let engine_repository = Arc::new(FakeEngineConfigRepository::default());
+        engine_repository.fail.store(true, Ordering::SeqCst);
+        let mut selection = EngineSelectionConfig::default();
+        selection.rooms.insert(
+            room.id,
+            EngineConfig {
+                kind: EngineKind::Ffmpeg,
+                ..EngineConfig::default()
+            },
+        );
+        let (service, mesio, ffmpeg) = capturing_service(engine_repository, selection);
+        service
+            .run_session(room, Uuid::now_v7(), CancellationToken::new())
+            .await;
+        assert!(mesio.plans.lock().unwrap().is_empty());
+        let plans = ffmpeg.plans.lock().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert!(plans[0].is_none());
+    }
+
+    #[tokio::test]
+    async fn flv_segment_uses_extension_content_type_and_object_key() {
+        struct FlvRecorder {
+            file: PathBuf,
+        }
+        #[async_trait]
+        impl LiveRecorder for FlvRecorder {
+            async fn record(
+                &self,
+                plan: RecorderPlan,
+                cancellation: CancellationToken,
+                sink: Arc<dyn SegmentSink>,
+            ) -> Result<RecordingExit, RecordingError> {
+                tokio::fs::write(&self.file, b"flv").await?;
+                let now = Utc::now();
+                sink.finalize(FinalizedSegment {
+                    run_id: plan.run_id,
+                    room_id: plan.room_id,
+                    live_session_id: plan.live_session_id,
+                    sequence: 0,
+                    path: self.file.clone(),
+                    started_at: now,
+                    ended_at: now + chrono::Duration::seconds(1),
+                })
+                .await?;
+                cancellation.cancelled().await;
+                Ok(RecordingExit {
+                    success: true,
+                    exit_code: Some(0),
+                    failure: None,
+                })
+            }
+        }
+        let root = std::env::temp_dir().join(format!("insight-recording-flv-{}", Uuid::now_v7()));
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let file = root.join("segment.flv");
+        let repository = Arc::new(FakeRepository::default());
+        let storage = Arc::new(FakeStorage::default());
+        let registry = Arc::new(StorageRegistry::fixed(storage.clone(), "test"));
+        let service = RecordingService::new(
+            repository.clone(),
+            registry,
+            Arc::new(FlvRecorder { file }),
+            Arc::new(FakeStreams),
+            60,
+            2,
+        );
+        let room =
+            MonitorRoom::create(NewMonitorRoom::new(Platform::Douyin, "456", 30), Utc::now())
+                .unwrap();
+        let session_id = Uuid::now_v7();
+        service.ensure_recording(&room, session_id).await;
+        for _ in 0..2_000 {
+            if !storage.objects.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        service.stop_recording(session_id).await;
+        {
+            let segments = repository.segments.lock().unwrap();
+            assert_eq!(segments.len(), 1);
+            assert!(segments[0].object_key.ends_with(".flv"));
+            assert_eq!(segments[0].content_type, "video/x-flv");
+        }
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }
