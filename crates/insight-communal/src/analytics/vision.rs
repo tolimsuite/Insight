@@ -73,7 +73,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
     result
 }
 
-fn ort_environment() -> Result<&'static Environment, AnalyticsError> {
+pub(crate) fn ort_environment() -> Result<&'static Environment, AnalyticsError> {
     if let Some(environment) = ORT_ENVIRONMENT.get() {
         return Ok(environment);
     }

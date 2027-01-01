@@ -2,10 +2,10 @@
 
 mod frame_extractor;
 mod live_frames;
-mod opencv_face_detector;
 mod vision;
+mod yunet_face_detector;
 
 pub use frame_extractor::FfmpegFrameExtractor;
 pub use live_frames::FfmpegLiveFrameSampler;
-pub use opencv_face_detector::OpenCvFaceDetector;
 pub use vision::OrtVisionEngine;
+pub use yunet_face_detector::YuNetFaceDetector;
