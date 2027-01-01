@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.17.0-workflow" author="Insight">
+        <createTable tableName="insight_workflow">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_workflow"/>
+            </column>
+            <column name="kind" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="description" type="TEXT"/>
+            <column name="trigger_stage" type="TEXT"/>
+            <column name="definition" type="JSONB">
+                <constraints nullable="false"/>
+            </column>
+            <column name="built_in" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_workflow ADD CONSTRAINT ck_insight_workflow_kind CHECK (kind IN ('workflow','recipe'));</sql>
+        <sql>ALTER TABLE insight_workflow ADD CONSTRAINT ck_insight_workflow_stage CHECK (trigger_stage IS NULL OR trigger_stage IN ('segment','paired_segment','session_complete'));</sql>
+        <createIndex tableName="insight_workflow" indexName="idx_insight_workflow_kind_updated_at">
+            <column name="kind"/>
+            <column name="updated_at"/>
+        </createIndex>
+
+        <createTable tableName="insight_operation_preset">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_operation_preset"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="description" type="TEXT"/>
+            <column name="processor" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="built_in" type="BOOLEAN" defaultValueBoolean="false">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_operation_preset ADD CONSTRAINT ck_insight_operation_preset_processor CHECK (processor IN ('remux','merge','thumbnail','audio_extract','archive','metadata','danmaku_to_ass','ass_burnin','copy_move','strm','delete','execute'));</sql>
+        <createIndex tableName="insight_operation_preset" indexName="idx_insight_operation_preset_processor">
+            <column name="processor"/>
+        </createIndex>
+        <createIndex tableName="insight_operation_preset" indexName="idx_insight_operation_preset_updated_at">
+            <column name="updated_at"/>
+        </createIndex>
+
+        <createTable tableName="insight_workflow_task">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_workflow_task"/>
+            </column>
+            <column name="workflow_id" type="UUID"/>
+            <column name="workflow_name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="stage" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="room_id" type="UUID"/>
+            <column name="live_session_id" type="UUID"/>
+            <column name="recording_segment_id" type="UUID"/>
+            <column name="definition" type="JSONB">
+                <constraints nullable="false"/>
+            </column>
+            <column name="metadata" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="inputs" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="outputs" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="progress" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="failure" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+        </createTable>
+        <sql>ALTER TABLE insight_workflow_task ADD CONSTRAINT ck_insight_workflow_task_stage CHECK (stage IN ('segment','paired_segment','session_complete'));</sql>
+        <sql>ALTER TABLE insight_workflow_task ADD CONSTRAINT ck_insight_workflow_task_status CHECK (status IN ('pending','running','succeeded','failed','cancelled'));</sql>
+        <addForeignKeyConstraint baseTableName="insight_workflow_task" baseColumnNames="workflow_id"
+                                 constraintName="fk_insight_workflow_task_workflow_id"
+                                 referencedTableName="insight_workflow" referencedColumnNames="id" onDelete="SET NULL"/>
+        <addForeignKeyConstraint baseTableName="insight_workflow_task" baseColumnNames="room_id"
+                                 constraintName="fk_insight_workflow_task_room_id"
+                                 referencedTableName="insight_room" referencedColumnNames="id" onDelete="SET NULL"/>
+        <addForeignKeyConstraint baseTableName="insight_workflow_task" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_workflow_task_live_session_id"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id" onDelete="SET NULL"/>
+        <addForeignKeyConstraint baseTableName="insight_workflow_task" baseColumnNames="recording_segment_id"
+                                 constraintName="fk_insight_workflow_task_recording_segment_id"
+                                 referencedTableName="insight_recording_segment" referencedColumnNames="id" onDelete="SET NULL"/>
+        <createIndex tableName="insight_workflow_task" indexName="idx_insight_workflow_task_status_created_at">
+            <column name="status"/>
+            <column name="created_at"/>
+        </createIndex>
+        <createIndex tableName="insight_workflow_task" indexName="idx_insight_workflow_task_workflow_id">
+            <column name="workflow_id"/>
+        </createIndex>
+        <createIndex tableName="insight_workflow_task" indexName="idx_insight_workflow_task_room_id">
+            <column name="room_id"/>
+        </createIndex>
+        <createIndex tableName="insight_workflow_task" indexName="idx_insight_workflow_task_live_session_id">
+            <column name="live_session_id"/>
+        </createIndex>
+        <createIndex tableName="insight_workflow_task" indexName="idx_insight_workflow_task_recording_segment_id">
+            <column name="recording_segment_id"/>
+        </createIndex>
+
+        <createTable tableName="insight_workflow_step_run">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_workflow_step_run"/>
+            </column>
+            <column name="task_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="step_id" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="processor" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="status" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="attempt" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="inputs" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="outputs" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="produced" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="removed" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="skipped" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="progress" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="logs" type="TEXT" defaultValueComputed="''">
+                <constraints nullable="false"/>
+            </column>
+            <column name="metadata" type="JSONB"/>
+            <column name="failure" type="TEXT"/>
+            <column name="reason" type="TEXT"/>
+            <column name="started_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="completed_at" type="TIMESTAMP WITH TIME ZONE"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_workflow_step_run ADD CONSTRAINT ck_insight_workflow_step_run_status CHECK (status IN ('pending','running','succeeded','failed','cancelled','skipped'));</sql>
+        <sql>ALTER TABLE insight_workflow_step_run ADD CONSTRAINT ck_insight_workflow_step_run_attempt CHECK (attempt &gt;= 0);</sql>
+        <addUniqueConstraint tableName="insight_workflow_step_run" columnNames="task_id, step_id"
+                             constraintName="uq_insight_workflow_step_run_task_step"/>
+        <addForeignKeyConstraint baseTableName="insight_workflow_step_run" baseColumnNames="task_id"
+                                 constraintName="fk_insight_workflow_step_run_task_id"
+                                 referencedTableName="insight_workflow_task" referencedColumnNames="id" onDelete="CASCADE"/>
+        <createIndex tableName="insight_workflow_step_run" indexName="idx_insight_workflow_step_run_task_created_at">
+            <column name="task_id"/>
+            <column name="created_at"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>
