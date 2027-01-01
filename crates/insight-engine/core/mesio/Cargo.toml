@@ -1,0 +1,76 @@
+[package]
+name = "mesio-engine"
+version = "0.10.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Mesio (media) streaming downloader engine"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hua0512/rust-srec"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+bytes = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util"] }
+tokio-util = { workspace = true }
+tokio-stream = "0.1.19"
+futures = { workspace = true }
+reqwest = { workspace = true, features = [
+    "json",
+    "cookies",
+    "stream",
+    "http2",
+    "system-proxy",
+    "socks",
+    "gzip",
+    "brotli",
+    "deflate",
+] }
+url = { workspace = true }
+jiff = { workspace = true }
+roxmltree = { workspace = true }
+thiserror = { workspace = true }
+rand = { workspace = true }
+parking_lot = { workspace = true }
+rustls = { workspace = true }
+moka = { version = "0.12.16", features = ["future"] }
+aes = { workspace = true }
+base64 = { workspace = true }
+cbc = { workspace = true }
+cipher = { workspace = true }
+# Logging
+tracing = { workspace = true }
+
+# Workspace crates
+flv = { path = "../flv" }
+hls = { path = "../hls" }
+mp4 = { path = "../mp4" }
+proxy-target = { path = "../proxy-target", default-features = false }
+
+[dev-dependencies]
+tokio = { version = "1.53.3", features = [
+    "rt-multi-thread",
+    "macros",
+    "time",
+    "test-util",
+] }
+axum = { workspace = true }
+hls-fix = { path = "../hls-fix" }
+pipeline-common = { path = "../pipeline-common" }
+tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
+
+[features]
+default = []
+
+# Opt-in: enable a native-tls reqwest client for legacy endpoints.
+tls-native-fallback = ["reqwest/native-tls"]
+
+# Opt-in: use vendored OpenSSL for native-tls (useful for static/musl builds).
+static-ssl = ["tls-native-fallback", "reqwest/native-tls-vendored"]

@@ -1,0 +1,66 @@
+[package]
+name = "strev"
+version = "0.7.2"
+edition.workspace = true
+rust-version.workspace = true
+description = "Strev (Streev) - CLI tool for streaming media extraction and retrieval from various platforms"
+authors = ["rust-srec team"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hua0512/rust-srec"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+platforms-parser = { path = "../core/platforms" }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "sync",
+    "time",
+] }
+
+# CLI framework
+clap = { version = "4.6.7", features = ["derive", "env", "string"] }
+clap_complete = "4.6.11"
+
+# UI and output (some made optional)
+colored = { version = "3.1.1", optional = true }
+indicatif = { workspace = true }
+inquire = { version = "0.9.4", optional = true }
+tabled = { version = "0.22", optional = true }
+
+# Simplified configuration
+dirs = "7"
+toml = "1.1.8"
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+# Utilities (some made optional)
+url = { workspace = true }
+regex = { workspace = true, optional = true }
+
+[features]
+default = ["interactive", "colored-output", "table-output", "regex-filters"]
+interactive = ["inquire"]
+colored-output = ["colored"]
+table-output = ["tabled"]
+regex-filters = ["regex"]
+static-ssl = ["platforms-parser/static-ssl"]
+
+# Opt-in: enable native-tls fallback for legacy TLS endpoints.
+tls-native-fallback = ["platforms-parser/tls-native-fallback"]

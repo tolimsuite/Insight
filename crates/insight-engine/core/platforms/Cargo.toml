@@ -1,0 +1,118 @@
+[package]
+name = "platforms-parser"
+version = "0.6.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "A library for extracting streaming data from various online platforms."
+repository = "https://github.com/hua0512/rust-srec"
+license = "MIT OR Apache-2.0"
+keywords = ["streaming", "extractor", "downloader"]
+categories = ["multimedia::streaming", "api-bindings"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+bytes = { workspace = true }
+tokio = { workspace = true, features = [
+    "rt",
+    "io-util",
+    "macros",
+    "fs",
+    "net",
+    "process",
+    # `danmaku::DanmuProvider::connect` hands an `mpsc::Receiver` across the crate
+    # boundary, so `sync` is a direct requirement rather than one inherited from
+    # whichever workspace member happens to enable it.
+    "sync",
+    "time",
+] }
+reqwest = { workspace = true, features = [
+    "json",
+    "stream",
+    "gzip",
+    "deflate",
+] }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+# TLS to an `https` proxy before tunnelling a danmu WebSocket through it.
+tokio-rustls = { workspace = true }
+url = { workspace = true }
+thiserror = { workspace = true }
+libsm = { workspace = true }
+
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json = { workspace = true }
+
+regex = { workspace = true, default-features = false, features = [
+    "std",
+    "unicode-perl",
+] }
+
+# Logging
+tracing = { workspace = true }
+
+async-trait = { workspace = true }
+tars-codec = { path = "../tars-codec" }
+rustc-hash = { workspace = true }
+rand = { workspace = true }
+
+uuid = { workspace = true, features = ["v4", "fast-rng"] }
+hls = { path = "../hls" }
+md-5 = { workspace = true }
+# Bigo's native key exchange (ephemeral RSA-512).
+num-bigint = "0.5.1"
+# Bigo's native media, written as FLV.
+aac = { path = "../aac" }
+h26x = { path = "../h26x" }
+h264 = { path = "../h264" }
+h265 = { path = "../h265" }
+flv = { path = "../flv" }
+aes = { workspace = true }
+cbc = { workspace = true }
+cipher = { workspace = true }
+sha1 = { workspace = true }
+percent-encoding = "2.3.2"
+base64 = { workspace = true }
+tokio-tungstenite = { workspace = true, default-features = false, features = [
+    "connect",
+] }
+jiff = { workspace = true }
+futures = { workspace = true }
+flate2 = { workspace = true }
+parking_lot = { workspace = true }
+byteorder = { workspace = true }
+brotli = { workspace = true }
+openssl = { workspace = true, optional = true, features = ["vendored"] }
+native-tls = { workspace = true, optional = true }
+process-utils = { path = "../process-utils" }
+proxy-target = { path = "../proxy-target" }
+roxmltree = { workspace = true }
+
+# Protocol Buffers
+prost = { workspace = true }
+
+[dev-dependencies]
+prost-build = { workspace = true }
+protox = { workspace = true }
+# Paused time, for the timer tests.
+tokio = { workspace = true, features = ["test-util"] }
+tracing-subscriber = { workspace = true }
+
+[features]
+default = ["rustls-tls"]
+static-ssl = ["openssl", "tls-native-fallback", "native-tls/vendored"]
+# TLS backend for WebSocket connections (tokio-tungstenite)
+# native-tls: Uses platform native TLS (SChannel on Windows, Security.framework on macOS, OpenSSL on Linux)
+# rustls-tls: Uses rustls (pure Rust, works everywhere without system dependencies)
+native-tls = ["dep:native-tls", "tokio-tungstenite/native-tls"]
+rustls-tls = ["tokio-tungstenite/rustls-tls-native-roots"]
+
+# Enable both backends so we can pick per-host at runtime.
+tls-native-fallback = ["native-tls", "rustls-tls"]

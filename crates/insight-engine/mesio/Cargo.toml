@@ -1,0 +1,64 @@
+[package]
+name = "mesio"
+version = "0.9.3"
+edition.workspace = true
+rust-version.workspace = true
+description = "Mesio (media) streaming downloader CLI"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hua0512/rust-srec"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+bytes = { workspace = true }
+byteorder = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "sync"] }
+futures = { workspace = true }
+reqwest = { workspace = true, features = ["json", "stream"] }
+crossterm = "0.29.0"
+
+# CLI dependencies
+clap = { version = "4.6.7", features = ["derive"] }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["ansi"] }
+tracing-appender = { workspace = true }
+tracing-indicatif = { workspace = true }
+
+# Workspace crates
+pipeline-common = { path = "../core/pipeline-common" }
+flv = { path = "../core/flv" }
+flv-fix = { path = "../core/flv-fix", features = ["progress"] }
+hls = { path = "../core/hls" }
+hls-fix = { path = "../core/hls-fix", features = ["progress"] }
+mesio-engine = { path = "../core/mesio" }
+indicatif = { workspace = true }
+thiserror = { workspace = true }
+mimalloc = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.190"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_System_Threading"] }
+
+[dev-dependencies]
+mp4 = { path = "../core/mp4", features = ["test-utils"] }
+tempfile = { workspace = true }
+
+[features]
+default = []
+
+# Opt-in: use vendored OpenSSL for native-tls (static/musl builds).
+static-ssl = ["mesio-engine/static-ssl"]
+
+# Opt-in: enable native-tls fallback for legacy TLS endpoints.
+tls-native-fallback = ["mesio-engine/tls-native-fallback"]

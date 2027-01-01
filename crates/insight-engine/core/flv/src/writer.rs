@@ -1,0 +1,197 @@
+//! # FLV Writer Module
+//!
+//! Implementation of FLV file writing functionality.
+//!
+//! This module provides capabilities to create and write FLV (Flash Video) files,
+//! with support for video, audio, and script tags.
+//!
+//! ## Features
+//!
+//! - Creating FLV files with proper headers
+//! - Writing video tags with various codecs (AVC/H.264, HEVC/H.265, AV1, etc.)
+//! - Writing audio tags with various codecs (AAC, MP3, etc.)
+//! - Writing script tags for metadata
+//! - Support for both legacy and enhanced FLV formats
+//!
+//! ## Usage
+//!
+//! ```no_run
+//! use flv::writer::FlvWriter;
+//! use flv::header::FlvHeader;
+//! use bytes::Bytes;
+//! use std::fs::File;
+//! use std::io::{BufWriter, Result};
+//!
+//! fn main() -> Result<()> {
+//!     // Create a new FLV file with both audio and video
+//!     let file = File::create("output.flv")?;
+//!     let mut writer = FlvWriter::new(file)?;
+//!
+//!     // Write script, video and audio tags
+//!     // ...
+//!
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## License
+//!
+//! MIT License
+
+use crate::header::FlvHeader;
+use crate::tag::{FlvTag, FlvTagType};
+use crate::{encode, encode::TAG_HEADER_SIZE};
+use bytes::Bytes;
+use std::io::{self, Seek, Write};
+
+/// FLV Writer for creating FLV files
+pub struct FlvWriter<W: Write + Seek> {
+    pub writer: W,
+    pub has_audio: bool,
+    pub has_video: bool,
+    pub timestamp: u32,
+    pub previous_tag_size: u32,
+}
+
+impl<W: Write + Seek> FlvWriter<W> {
+    /// Creates a new FLV writer with the specified output writer
+    pub fn new(writer: W) -> io::Result<Self> {
+        Ok(Self {
+            writer,
+            has_audio: false,
+            has_video: false,
+            timestamp: 0,
+            previous_tag_size: 0,
+        })
+    }
+
+    pub fn write_header(&mut self, header: &FlvHeader) -> io::Result<()> {
+        let bytes = encode::encode_header_bytes(header)?;
+        self.writer.write_all(&bytes)?;
+        self.has_audio = header.has_audio;
+        self.has_video = header.has_video;
+        Ok(())
+    }
+
+    /// Writes an FLV tag to the output
+    ///
+    /// # Arguments
+    ///
+    /// * `tag_type` - The type of the tag (audio, video, script)
+    /// * `data` - The tag data
+    /// * `timestamp_ms` - The timestamp in milliseconds
+    ///
+    /// # Returns
+    ///
+    /// A Result indicating success or an IO error
+    pub fn write_tag(
+        &mut self,
+        tag_type: FlvTagType,
+        data: &[u8],
+        timestamp_ms: u32,
+    ) -> io::Result<()> {
+        self.write_tag_with_filter(tag_type, false, data, timestamp_ms)
+    }
+
+    pub fn write_tag_with_filter(
+        &mut self,
+        tag_type: FlvTagType,
+        is_filtered: bool,
+        data: &[u8],
+        timestamp_ms: u32,
+    ) -> io::Result<()> {
+        let data_size = data.len() as u32;
+
+        // Write tag header
+        let header_bytes =
+            encode::encode_tag_header_bytes(tag_type, is_filtered, data_size, timestamp_ms, 0)?;
+        self.writer.write_all(&header_bytes)?;
+
+        // Write tag data
+        self.writer.write_all(data)?;
+
+        // Update previous tag size
+        self.previous_tag_size = data_size + TAG_HEADER_SIZE as u32; // data size + tag header size
+
+        // Write previous tag size
+        let prev_bytes = encode::encode_prev_tag_size_bytes(self.previous_tag_size);
+        self.writer.write_all(&prev_bytes)?;
+
+        // Update timestamp for sequential writing
+        self.timestamp = timestamp_ms;
+
+        Ok(())
+    }
+
+    pub fn write_tag_f(&mut self, tag: &FlvTag) -> io::Result<()> {
+        self.write_tag_with_filter(
+            tag.tag_type(),
+            tag.is_filtered(),
+            tag.data(),
+            tag.timestamp_ms,
+        )?;
+        Ok(())
+    }
+
+    /// Writes video data to the output
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - The video data bytes
+    /// * `timestamp_ms` - The timestamp in milliseconds
+    ///
+    /// # Returns
+    ///
+    /// A Result indicating success or an IO error
+    pub fn write_video(&mut self, data: Bytes, timestamp_ms: u32) -> io::Result<()> {
+        if !self.has_video {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "FLV file not configured for video",
+            ));
+        }
+
+        self.write_tag(FlvTagType::Video, &data, timestamp_ms)
+    }
+
+    /// Writes audio data to the output
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - The audio data bytes
+    /// * `timestamp_ms` - The timestamp in milliseconds
+    ///
+    /// # Returns
+    ///
+    /// A Result indicating success or an IO error
+    pub fn write_audio(&mut self, data: Bytes, timestamp_ms: u32) -> io::Result<()> {
+        if !self.has_audio {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "FLV file not configured for audio",
+            ));
+        }
+
+        self.write_tag(FlvTagType::Audio, &data, timestamp_ms)
+    }
+
+    /// Flushes any buffered data to the underlying writer
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+
+    /// Returns the current timestamp of the writer
+    pub fn timestamp(&self) -> u32 {
+        self.timestamp
+    }
+}
+
+impl<W: Write + Seek> Write for FlvWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.flush()
+    }
+}

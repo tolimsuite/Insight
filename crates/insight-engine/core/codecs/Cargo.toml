@@ -1,0 +1,31 @@
+[package]
+name = "codecs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Reads the decoder configuration record of any supported video codec"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+av1 = { path = "../av1" }
+bytes-util = { path = "../bytes-util" }
+h264 = { path = "../h264" }
+h265 = { path = "../h265" }
+h266 = { path = "../h266" }
+media-types = { path = "../media-types" }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "headers"
+harness = false

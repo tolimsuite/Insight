@@ -1,0 +1,22 @@
+[package]
+name = "h264"
+version = "0.2.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "H.264 parameter sets and the avcC configuration record"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+bytes-util = { path = "../bytes-util" }
+expgolomb = { path = "../expgolomb" }
+h26x = { path = "../h26x" }
+media-types = { path = "../media-types" }

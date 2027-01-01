@@ -1,0 +1,27 @@
+[package]
+name = "danmaku-cli"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors = ["hua0512"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hua0512/rust-srec"
+description = "Command-line danmaku converter compatible with DanmakuFactory"
+
+[[bin]]
+name = "danmaku"
+path = "src/main.rs"
+doc = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+anyhow = { workspace = true }
+danmaku = { workspace = true }

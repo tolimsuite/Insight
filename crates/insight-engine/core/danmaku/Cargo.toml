@@ -1,0 +1,40 @@
+[package]
+name = "danmaku"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors = ["hua0512"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hua0512/rust-srec"
+description = "High-performance, multi-format danmaku (live chat) conversion and ASS subtitle layout library"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+bitflags = { workspace = true }
+itoa = { workspace = true }
+memchr = { workspace = true }
+quick-xml = { workspace = true }
+regex = { workspace = true }
+rustc-hash = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+smallvec = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "convert"
+harness = false

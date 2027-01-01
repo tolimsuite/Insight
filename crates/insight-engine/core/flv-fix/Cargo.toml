@@ -1,0 +1,45 @@
+[package]
+name = "flv-fix"
+version = "0.3.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+
+[dependencies]
+bytes = { workspace = true }
+byteorder = { workspace = true }
+sha2 = { workspace = true }
+
+flv = { path = "../flv" }
+amf0 = { path = "../amf0" }
+pipeline-common = { path = "../pipeline-common" }
+time = { version = "0.3.55", features = ["macros", "formatting", "parsing"] }
+tracing = { workspace = true }
+tracing-indicatif = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[features]
+default = []
+# Decorate the FlvFormatStrategy writer span with a tracing-indicatif progress
+# bar. Opt in (features = ["progress"]) for terminal CLI builds.
+progress = ["dep:tracing-indicatif"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tracing-subscriber = { workspace = true }
+tokio = { workspace = true, features = [
+    "fs",
+    "io-util",
+    "rt",
+    "macros",
+    "rt-multi-thread",
+] }
