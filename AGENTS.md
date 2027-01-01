@@ -325,14 +325,15 @@ These instructions apply to the entire repository.
   Offline host-present summaries use these host-face matches. Real-time host presence is the
   separate face-box-only path below and does not compare identities.
   Offline model files are local configured artifacts pinned by SHA-256; analytics is
-  disabled by default. Do not add a Python sidecar. The approved OpenCV Rust binding is used
-  for the realtime YuNet face-box path only.
-- Real-time host-live detection is mandatory and always enabled (no `realtime.enabled` opt-out) and is face-box-only; startup fails if the bundled OpenCV YuNet detector cannot initialize. It
-  uses the `opencv` Rust binding with the official OpenCV Zoo YuNet `2023mar` model bundled in
-  `insight-communal/assets` (MIT license, pinned SHA-256 test); it needs no user-supplied
+  disabled by default. Do not add a Python sidecar. The realtime YuNet face-box path uses the
+  built-in `ort` ONNX Runtime environment and has no system OpenCV or pkg-config dependency.
+- Real-time host-live detection is mandatory and always enabled (no `realtime.enabled` opt-out) and is face-box-only; startup fails if the bundled YuNet detector cannot initialize. It
+  runs the official OpenCV Zoo YuNet `2023mar` ONNX model bundled in
+  `insight-communal/assets` (MIT license, pinned SHA-256 test) with the built-in `ort` ONNX
+  Runtime through `YuNetFaceDetector`; it needs no system OpenCV, pkg-config, user-supplied
   model path/hash, `analytics.enabled`, person/embedding models, or host-face enrollment. The scheduler leader starts one sampling task per live
   session, decodes live frames with embedded `ffmpeg-next` every `sample_interval_secs`,
-  detects face boxes on blocking threads with `OpenCvFaceDetector`, and confirms
+  detects face boxes on blocking threads with `YuNetFaceDetector`, and confirms
   `host_present` after `present_confirmations` consecutive samples with at least one face box
   or `host_absent` after `absent_confirmations` samples without. Inference errors are not
   counted as absence. Initial absence emits no transition alert; an ended live session
@@ -357,10 +358,55 @@ These instructions apply to the entire repository.
   the existing `LiveStreamProvider`, returns `LIVE_STREAM_UNAVAILABLE` (409 offline, 502
   provider failure) without leaking provider details, and sends `Cache-Control: no-store`.
   Visual plays the URL with `mpegts.js` 1.8.2; signed media URLs must never be logged.
-- The frontend is an initial slice only: visual has the unified live console and recording
-  playback in the details pane; mgt has the dashboard, room management, room detail,
-  operations, and object-storage settings pages. Recording/analysis control views, danmaku
-  display, and most other admin screens are not built yet. There is no CI workflow yet.
+- `crates/insight-engine` is a standalone copied workspace (`mesio`, `danmaku`, `strev` CLIs plus
+  `core/*` supporting crates copied from rust-srec). Insight consumes `platforms-parser`,
+  `danmaku`, `mesio-engine` and related crates through path dependencies declared in the root
+  `[workspace.dependencies]`; copied manifests are adapted to explicit lint/dependency fields
+  because Cargo resolves their workspace inheritance against the Insight root.
+- `Platform` supports Bilibili, Douyin, Douyu, Huya, Twitch, TikTok, SOOP, Bigo, Acfun, PandaTV,
+  Picarto, RedBook, TwitCasting, Weibo and Streamlink fallback (migration 0.13.0). The generic
+  `MultiPlatformLiveProbe` and `MultiPlatformDanmakuSource` adapt `platforms-parser` to the
+  `LiveStatusProbe`/`LiveStreamProvider`/`DanmakuSource` ports; unsupported danmaku platforms fail
+  with a clear error.
+- Four-level configuration (global → platform/template → room) with templates, weekly/cron/
+  category recording schedules, saved proxies, platform accounts/pools, concurrency and rate-limit
+  settings is stored in migration 0.14.0 tables (`insight_config_*`, `insight_proxy`,
+  `insight_platform_account`, `insight_recording_schedule`) and exposed under `/config/*`. Saved
+  proxy passwords and account cookie/token/refresh_token values are sealed with
+  `CredentialCipher` (`enc:v1:` prefix) when the master key is configured, with legacy plaintext
+  read fallback. The scheduler resolves effective config per room to apply poll intervals,
+  `recording_enabled`, and assigned schedules before starting/stopping recording. Platform
+  probes, stream resolution, and danmaku resolve the configured account pool and proxy route,
+  cache route-specific HTTP clients, enforce per-connection token-bucket limits, honor
+  `Retry-After` pauses (clamped 1..=900s), and publish a `platform_rate_limited` notification.
+- Notifications (migration 0.15.0) support Webhook, Email, Feishu and DingTalk channels with
+  priority/language/subscription filtering, event log, delivery records, bounded retry and
+  per-channel circuit breaker; admin routes live under `/notifications/*` and a 5-second dispatch
+  loop runs in `insight-apps`.
+- Enhanced danmaku (migration 0.16.0) stores message kind/sender/gift/superchat/guard metadata,
+  exports Bilibili-compatible XML, merges segmented XML, converts to ASS via the copied `danmaku`
+  crate, computes timeline/active-viewer/high-energy/top-word/gift statistics, and tracks 5-minute
+  reconnect outages. Admin routes are under `/rooms/{id}/danmaku/{export,ass,statistics}`; visual
+  renders live/replay danmaku overlays with persisted settings, blocking, duplicate merging and a
+  replay heat bar.
+- Post-processing workflows (migration 0.17.0) implement DAG validation/execution, operation
+  presets, recipes, three trigger stages (`segment`, `paired_segment`, `session_complete`), task
+  queue/progress and processors for remux/transcode (CPU + GPU encoder mappings), lossless merge,
+  thumbnail, audio extract, ZIP/tar.gz archive, metadata, danmaku→ASS, ASS burn-in, copy/move,
+  STRM, delete and command execution. Processors shell out to configurable `ffmpeg`/`ffprobe`
+  paths; recording itself stays on embedded FFmpeg. Admin routes live under `/workflows` and
+  `/workflow-tasks`.
+- Recording engines (migration 0.18.0) are selectable between Mesio (in-process FLV/HLS/DASH with
+  fix pipelines, DRM key config, raw mode, split/CDN/refresh settings) and the existing embedded
+  FFmpeg recorder. Engine configuration profiles are resolved per room at runtime and passed to
+  the session recorder; direct downloads resolve profile scopes with `direct_download: true`.
+  Direct FLV/HLS/DASH downloads run through a queued worker with protocol probing, output
+  templates, disk write gate and `/engines/*` + `/direct-downloads/*` admin routes. Workflow
+  operation preset and recipe CRUD are exposed at `/workflow-presets` and `/workflow-recipes`.
+- The frontend now includes the visual live console with danmaku overlay/settings and recording
+  replay; mgt has dashboard, rooms, room detail (including danmaku export/ASS/stats), endpoints,
+  employees, operations, storage settings, configuration center, notifications, workflows,
+  downloads and engine settings pages. There is no CI workflow yet.
 - Deployment follows BrainID's single-container model: the root `Dockerfile` builds both Umi
   frontends and the two Rust binaries; `deploy/docker-compose.yml` defines one `insight`
   service. `deploy/supervisord.conf` runs `insight-apps`, `insight-worker`, and nginx inside
@@ -368,9 +414,8 @@ These instructions apply to the entire repository.
   under `/mgt` and `/mgt/`, proxies `/apis/` to `127.0.0.1:18080`, and exposes 8080 (or
   optional 8443 TLS with certificates from `deploy/certs/`). PostgreSQL, Redis, RabbitMQ,
   object storage, and OIDC
-  stay external; load a Liquibase-migrated database before first start. OpenCV uses
-  Debian's shared libraries; keep its DNN archives dynamic while `ort-sys` bundles
-  protobuf-lite, because linking both statically crashes realtime YuNet startup. Register
+  stay external; load a Liquibase-migrated database before first start. Realtime YuNet uses
+  the built-in `ort` ONNX Runtime environment (no system OpenCV or libopencv-dev). Register
   the user callback/post-logout URLs and the admin callback
   `https://<domain>/mgt/auth/callback/admin` plus post-logout `https://<domain>/mgt/` in
   BrainID; set `INSIGHT_SESSION__COOKIE_DOMAIN` only when additional Insight hostnames must

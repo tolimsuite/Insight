@@ -288,14 +288,13 @@ code depends on a new or replacement choice. Versions were checked against crate
   groups the latest run per ready segment by clipped start time, and reports counts plus
   `hostPresentSegments`/`hostPresentSeconds` only for completed runs with host-face matches.
 - Real-time host-live detection is mandatory (always enabled, no `realtime.enabled` opt-out) and face-box-only. Startup fails if the bundled detector cannot initialize. It uses the
-  `opencv` 0.102.0 Rust binding (feature `objdetect`) and the official OpenCV Zoo YuNet
-  2023mar model `face_detection_yunet_2023mar.onnx` (MIT) bundled at
-  `crates/insight-communal/assets/` with a pinned SHA-256 test. It requires no user-supplied
-  model path/hash, face confidence threshold, `analytics.enabled`, YOLOX person model,
-  embedding model, or host-face enrollment. `OpenCvFaceDetector` converts the sampled RGB
-  frame to a BGR Mat, sets the YuNet input size, runs `FaceDetectorYN::detect` on a blocking
-  thread, and returns normalized face boxes with the detector score without embedding or
-  alignment. The scheduler leader starts one task per live
+  built-in `ort` ONNX Runtime environment and the official OpenCV Zoo YuNet 2023mar model
+  `face_detection_yunet_2023mar.onnx` (MIT) bundled at `crates/insight-communal/assets/` with
+  a pinned SHA-256 test. It requires no system OpenCV or pkg-config, no user-supplied model
+  path/hash, face confidence threshold, `analytics.enabled`, YOLOX person model, embedding
+  model, or host-face enrollment. `YuNetFaceDetector` feeds the padded RGB frame into the
+  ONNX Runtime session on a blocking thread, decodes stride 8/16/32 boxes and scores, applies
+  NMS, and returns normalized face boxes without embedding or alignment. The scheduler leader starts one task per live
   session, resolves the stream URL and decodes frames with `ffmpeg-next` every
   `sample_interval_secs`. `host_present` requires `present_confirmations` consecutive samples
   with at least one face box; `host_absent` requires `absent_confirmations` consecutive
@@ -306,8 +305,8 @@ code depends on a new or replacement choice. Versions were checked against crate
   `insight_host_live_alert`; admin reads are `GET /rooms/{id}/host-live` and
   `/rooms/{id}/host-live-alerts`. Generic JSON webhooks POST to `realtime.webhook_url`
   (bounded attempts/timeout, no redirects, URL never logged); without a URL alerts are stored
-  but not delivered. OpenCV is approved for this realtime path only; offline video analysis
-  stays on the approved ONNX models.
+  but not delivered. Both realtime YuNet and offline video analysis use the built-in `ort`
+  ONNX Runtime path.
 
 ## Data and migrations
 
@@ -440,6 +439,14 @@ code depends on a new or replacement choice. Versions were checked against crate
 
 ## Shared libraries
 
+- Copied engine workspace: `crates/insight-engine` vendors rust-srec's `mesio`, `danmaku`, `strev`
+  CLIs and supporting `core/*` crates. Root path dependencies expose `platforms-parser` 0.6.0,
+  `mesio-engine` 0.10.0, `danmaku` (conversion), FLV/HLS/MP4 fix/container crates,
+  `pipeline-common`, `proxy-target`, and `process-utils`; do not publish these crates.
+- Additional approved libraries: `jiff` 1.0.3 + `jiff-cron` 0.3 (recording schedules), `lettre`
+  0.11.23 (SMTP email notifications), `zip` 9.0.5 and `tar` 0.4.46 (workflow archives), `regex`
+  1.13.1, `url` 2.5.8, `bytes` 1.12.1, `parking_lot` 0.12.5, and the copied engine transitive
+  dependencies declared in the root `[workspace.dependencies]`.
 - Credential encryption: chacha20poly1305 0.11.0, wrapped only by
   `insight-shared::crypto::CredentialCipher` (XChaCha20-Poly1305 with a fresh random nonce and
   profile-bound associated data); no other module imports the cipher crate. The master key is
@@ -480,12 +487,10 @@ code depends on a new or replacement choice. Versions were checked against crate
   it builds the Umi visual/mgt apps, then the `insight-apps` and `insight-worker` binaries,
   and runs them with nginx and supervisord as UID/GID 10001.
   FFmpeg is statically embedded via ffmpeg-next, so no FFmpeg executable is installed.
-  OpenCV is linked from Debian's `libopencv-dev` shared libraries; the runtime image
-  installs `libopencv-dev`. Do not statically link OpenCV DNN while `ort-sys` bundles
-  protobuf-lite: the linker resolves OpenCV's protobuf calls to ONNX Runtime's incompatible
-  copy and realtime YuNet initialization crashes.
-  The Rust build stage installs build-essential, clang, libclang-dev, nasm, pkg-config,
-  and perl for the ffmpeg-next bindgen/FFmpeg build.
+  Realtime YuNet uses the built-in `ort` ONNX Runtime environment; no system OpenCV,
+  libopencv-dev, or OpenCV pkg-config probe is required.
+  The Rust build stage installs build-essential, clang, libclang-dev, nasm, and perl for
+  the ffmpeg-next build-dependency and FFmpeg build; no pkg-config executable is required.
 - `deploy/docker-compose.yml` defines exactly one service, `insight`, built from the
   repository root. Do not add compose services for PostgreSQL, Redis, RabbitMQ, or object
   storage; they stay external. Copy `deploy/.env.example` to `deploy/.env`, apply the
