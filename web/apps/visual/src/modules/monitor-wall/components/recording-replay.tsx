@@ -11,7 +11,9 @@ import { RecordingPlayer } from './recording-player';
 import { RecordingTimeline } from './recording-timeline';
 import { ViewerHeatChart } from './viewer-heat-chart';
 import {
+  buildDanmakuHeatModel,
   buildRecordingTimeline,
+  danmakuFromResponse,
   dateKeyOf,
   formatBytes,
   formatClockTime,
@@ -22,10 +24,13 @@ import {
   recordingDurationSeconds,
   runOverlapsDay
 } from '../model';
+import type { DanmakuEntry } from '../model';
 
 const RUN_PAGE_SIZE = 100;
 const SEGMENT_PAGE_SIZE = 100;
 const SEGMENT_FETCH_CONCURRENCY = 4;
+const DANMAKU_PAGE_SIZE = 100;
+const DANMAKU_MAX_PAGES = 25;
 type RecordingReplayView = 'day' | 'slices';
 
 function useSlicePageSize(): number {
@@ -104,6 +109,50 @@ async function fetchDaySegments(
   return collected.sort((left, right) => Date.parse(left.startedAt) - Date.parse(right.startedAt));
 }
 
+async function fetchSessionDanmaku(
+  roomId: string,
+  liveSessionId: string,
+  rangeStartMs: number,
+  rangeEndMs: number
+): Promise<DanmakuEntry[]> {
+  const collected = new Map<string, DanmakuEntry>();
+  for (let page = 1; page <= DANMAKU_MAX_PAGES; page += 1) {
+    const response = await apiClient.danmaku.listRoomDanmakuMessages({
+      id: roomId,
+      liveSessionId,
+      page,
+      size: DANMAKU_PAGE_SIZE
+    });
+    const items = response.data.items;
+    if (items.length === 0) {
+      break;
+    }
+    let reachedOlderMessages = false;
+    for (const message of items) {
+      const receivedAtMs = Date.parse(message.receivedAt);
+      if (!Number.isNaN(receivedAtMs) && receivedAtMs < rangeStartMs) {
+        reachedOlderMessages = true;
+        continue;
+      }
+      if (!Number.isFinite(receivedAtMs) || receivedAtMs > rangeEndMs) {
+        continue;
+      }
+      const entry = danmakuFromResponse(message);
+      if (entry) {
+        collected.set(entry.id, entry);
+      }
+    }
+    if (
+      reachedOlderMessages ||
+      items.length < DANMAKU_PAGE_SIZE ||
+      page * DANMAKU_PAGE_SIZE >= response.data.total
+    ) {
+      break;
+    }
+  }
+  return [...collected.values()].sort((left, right) => left.receivedAtMs - right.receivedAtMs);
+}
+
 interface RecordingReplayProps {
   roomId: string;
   refreshToken?: number;
@@ -133,9 +182,13 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
   const [playheadMs, setPlayheadMs] = useState<number>();
   const [startAtSeconds, setStartAtSeconds] = useState(0);
   const [sharedPreviewMs, setSharedPreviewMs] = useState<number>();
+  const [danmakuMessages, setDanmakuMessages] = useState<DanmakuEntry[]>([]);
+  const [danmakuError, setDanmakuError] = useState<string>();
+  const [danmakuRetryToken, setDanmakuRetryToken] = useState(0);
 
   const runsRequestRef = useRef(0);
   const timelineRequestRef = useRef(0);
+  const danmakuRequestRef = useRef(0);
 
   const loadRuns = useCallback(async (): Promise<void> => {
     const request = ++runsRequestRef.current;
@@ -163,6 +216,7 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
   useEffect(() => {
     runsRequestRef.current += 1;
     timelineRequestRef.current += 1;
+    danmakuRequestRef.current += 1;
     setRuns(undefined);
     setRunsError(undefined);
     setRunsLoading(false);
@@ -178,10 +232,14 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
     setStartAtSeconds(0);
     setSharedPreviewMs(undefined);
     setSlicePage(1);
+    setDanmakuMessages([]);
+    setDanmakuError(undefined);
+    setDanmakuRetryToken(0);
     void loadRuns();
     return () => {
       runsRequestRef.current += 1;
       timelineRequestRef.current += 1;
+      danmakuRequestRef.current += 1;
     };
   }, [loadRuns, localRefreshToken, refreshToken]);
 
@@ -241,6 +299,12 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
     error: timelineError,
     onRetry: () => setTimelineRetryToken((value) => value + 1)
   });
+  useErrorNotification({
+    key: 'visual-recording-danmaku-error',
+    title: '弹幕记录加载失败',
+    error: danmakuError,
+    onRetry: () => setDanmakuRetryToken((value) => value + 1)
+  });
 
   const timelineModel = useMemo(
     () => (segments ? buildRecordingTimeline(segments) : undefined),
@@ -248,6 +312,51 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
   );
   const selectedSegment = segments?.find((segment) => segment.id === selectedSegmentId);
   const selectedIndex = selectedSegment && segments ? segments.indexOf(selectedSegment) : -1;
+  const selectedRun =
+    selectedSegment && runs ? runs.find((run) => run.id === selectedSegment.runId) : undefined;
+  const selectedLiveSessionId = selectedRun?.liveSessionId;
+
+  useEffect(() => {
+    const request = ++danmakuRequestRef.current;
+    setDanmakuError(undefined);
+    setDanmakuMessages([]);
+    if (!selectedLiveSessionId || !timelineModel) {
+      return;
+    }
+    fetchSessionDanmaku(
+      roomId,
+      selectedLiveSessionId,
+      timelineModel.startMs,
+      timelineModel.endMs
+    )
+      .then((items) => {
+        if (request === danmakuRequestRef.current) {
+          setDanmakuMessages(items);
+        }
+      })
+      .catch((reason: unknown) => {
+        if (request === danmakuRequestRef.current) {
+          setDanmakuError(getApiErrorMessage(reason, '无法加载弹幕记录。'));
+        }
+      });
+    return () => {
+      danmakuRequestRef.current += 1;
+    };
+  }, [
+    danmakuRetryToken,
+    roomId,
+    selectedLiveSessionId,
+    timelineModel?.endMs,
+    timelineModel?.startMs
+  ]);
+
+  const danmakuHeat = useMemo(
+    () =>
+      timelineModel
+        ? buildDanmakuHeatModel(danmakuMessages, timelineModel.startMs, timelineModel.endMs)
+        : undefined,
+    [danmakuMessages, timelineModel]
+  );
 
   useEffect(() => {
     if (viewMode === 'slices' && selectedIndex >= 0) {
@@ -403,6 +512,7 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
             selectedSegmentId={selectedSegmentId}
             playheadMs={playheadMs}
             sharedPreviewMs={sharedPreviewMs}
+            danmakuHeat={danmakuHeat}
             onPreviewChange={setSharedPreviewMs}
             onSelect={selectSegment}
           />
@@ -435,6 +545,8 @@ export function RecordingReplay({ roomId, refreshToken = 0, fillHeight = false }
                 label={`${formatClockTime(selectedSegment.startedAt)} 开始的录制回放`}
                 autoPlay={autoPlay}
                 startAtSeconds={startAtSeconds}
+                danmakuMessages={selectedLiveSessionId ? danmakuMessages : undefined}
+                segmentStartedAt={selectedSegment.startedAt}
                 onEnded={handleEnded}
                 onRetry={retryPlayback}
                 onTimeUpdate={handleTimeUpdate}

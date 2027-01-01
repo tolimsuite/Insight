@@ -517,7 +517,8 @@ export default function MonitorWallPage(): ReactElement {
   } else if (streamUrl) {
     stageContent = (
       <LivePlayer
-        key={streamUrl}
+        key={`${detail.room.id}:${streamUrl}`}
+        roomId={detail.room.id}
         url={streamUrl}
         label={`${roomName(detail.room)} 直播画面`}
         faceBoxes={trackedFaceBoxes}

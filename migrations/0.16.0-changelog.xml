@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+        xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.16.0-danmaku-metadata-and-statistics" author="Insight">
+        <addColumn tableName="insight_danmaku_message">
+            <column name="kind" type="VARCHAR(16)" defaultValue="chat">
+                <constraints nullable="false"/>
+            </column>
+            <column name="sender_id" type="TEXT"/>
+            <column name="gift_name" type="TEXT"/>
+            <column name="gift_count" type="BIGINT"/>
+            <column name="price_milli_yuan" type="BIGINT"/>
+            <column name="guard_level" type="BIGINT"/>
+            <column name="raw_extras" type="JSONB"/>
+        </addColumn>
+        <sql>ALTER TABLE insight_danmaku_message ADD CONSTRAINT ck_insight_danmaku_message_kind CHECK (kind IN ('chat', 'gift', 'superchat', 'guard', 'enter'));</sql>
+        <sql>ALTER TABLE insight_danmaku_message ADD CONSTRAINT ck_insight_danmaku_message_gift_count CHECK (gift_count IS NULL OR gift_count &gt;= 1);</sql>
+        <sql>ALTER TABLE insight_danmaku_message ADD CONSTRAINT ck_insight_danmaku_message_price CHECK (price_milli_yuan IS NULL OR price_milli_yuan &gt;= 0);</sql>
+        <sql>ALTER TABLE insight_danmaku_message ADD CONSTRAINT ck_insight_danmaku_message_guard_level CHECK (guard_level IS NULL OR guard_level &gt;= 1);</sql>
+        <createTable tableName="insight_danmaku_stats_snapshot">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_danmaku_stats_snapshot"/>
+            </column>
+            <column name="room_id" type="UUID">
+                <constraints nullable="false"/>
+            </column>
+            <column name="live_session_id" type="UUID"/>
+            <column name="captured_at" type="TIMESTAMP WITH TIME ZONE">
+                <constraints nullable="false"/>
+            </column>
+            <column name="statistics" type="JSONB">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_danmaku_stats_snapshot" baseColumnNames="room_id"
+                                 constraintName="fk_insight_danmaku_stats_snapshot_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_danmaku_stats_snapshot" baseColumnNames="live_session_id"
+                                 constraintName="fk_insight_danmaku_stats_snapshot_live_session"
+                                 referencedTableName="insight_live_session" referencedColumnNames="id"
+                                 onDelete="SET NULL"/>
+        <createIndex tableName="insight_danmaku_stats_snapshot" indexName="idx_insight_danmaku_stats_snapshot_room_captured">
+            <column name="room_id"/>
+            <column name="captured_at"/>
+        </createIndex>
+        <createIndex tableName="insight_danmaku_stats_snapshot" indexName="idx_insight_danmaku_stats_snapshot_session_captured">
+            <column name="live_session_id"/>
+            <column name="captured_at"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>

@@ -4,6 +4,10 @@ import mpegts from 'mpegts.js';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
+import type { DanmakuEntry } from '../model';
+import { DanmakuOverlay } from './danmaku-overlay';
+import { DanmakuSettingsPopover } from './danmaku-settings-popover';
+
 type PlaybackState = 'loading' | 'ready' | 'playing' | 'ended' | 'error';
 
 interface RecordingPlayerProps {
@@ -11,6 +15,8 @@ interface RecordingPlayerProps {
   label: string;
   autoPlay: boolean;
   startAtSeconds?: number;
+  danmakuMessages?: DanmakuEntry[];
+  segmentStartedAt?: string;
   onEnded: () => void;
   onRetry: () => void;
   onTimeUpdate?: (seconds: number) => void;
@@ -21,17 +27,40 @@ export function RecordingPlayer({
   label,
   autoPlay,
   startAtSeconds = 0,
+  danmakuMessages,
+  segmentStartedAt,
   onEnded,
   onRetry,
   onTimeUpdate
 }: RecordingPlayerProps): ReactElement {
   const { token } = theme.useToken();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
   const [playbackState, setPlaybackState] = useState<PlaybackState>('loading');
   const [failure, setFailure] = useState('');
+  const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
+  const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
+  const [hovering, setHovering] = useState(false);
   const onEndedRef = useRef(onEnded);
   const autoPlayRef = useRef(autoPlay);
   const onTimeUpdateRef = useRef(onTimeUpdate);
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) {
+      return;
+    }
+    const measure = (): void => {
+      const { width, height } = frame.getBoundingClientRect();
+      setFrameSize((previous) =>
+        previous.width === width && previous.height === height ? previous : { width, height }
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     onEndedRef.current = onEnded;
@@ -115,8 +144,20 @@ export function RecordingPlayer({
         onTimeUpdateRef.current?.(video.currentTime);
       }
     };
+    const updateVideoSize = (): void => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setVideoSize((previous) =>
+          previous.width === video.videoWidth && previous.height === video.videoHeight
+            ? previous
+            : { width: video.videoWidth, height: video.videoHeight }
+        );
+      }
+    };
+    updateVideoSize();
 
     video.addEventListener('loadeddata', handleReady);
+    video.addEventListener('loadedmetadata', updateVideoSize);
+    video.addEventListener('resize', updateVideoSize);
     video.addEventListener('progress', applyInitialSeek);
     video.addEventListener('playing', handlePlaying);
     video.addEventListener('ended', handleEnded);
@@ -150,6 +191,8 @@ export function RecordingPlayer({
     return () => {
       clearLoadingTimeout();
       video.removeEventListener('loadeddata', handleReady);
+      video.removeEventListener('loadedmetadata', updateVideoSize);
+      video.removeEventListener('resize', updateVideoSize);
       video.removeEventListener('progress', applyInitialSeek);
       video.removeEventListener('playing', handlePlaying);
       video.removeEventListener('ended', handleEnded);
@@ -168,8 +211,29 @@ export function RecordingPlayer({
     };
   }, [url, startAtSeconds]);
 
+  const content = (() => {
+    if (videoSize.width <= 0 || videoSize.height <= 0 || frameSize.width <= 0 || frameSize.height <= 0) {
+      return undefined;
+    }
+    const scale = Math.min(frameSize.width / videoSize.width, frameSize.height / videoSize.height);
+    const width = videoSize.width * scale;
+    const height = videoSize.height * scale;
+    return {
+      left: (frameSize.width - width) / 2,
+      top: (frameSize.height - height) / 2,
+      width,
+      height
+    };
+  })();
+  const segmentStartMs = segmentStartedAt ? Date.parse(segmentStartedAt) : Number.NaN;
+
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+    <div
+      ref={frameRef}
+      onPointerEnter={() => setHovering(true)}
+      onPointerLeave={() => setHovering(false)}
+      style={{ position: 'relative', width: '100%', height: '100%' }}
+    >
       <video
         ref={videoRef}
         controls
@@ -184,6 +248,15 @@ export function RecordingPlayer({
           background: 'var(--insight-stage-bg)'
         }}
       />
+      <DanmakuOverlay
+        mode="recording"
+        timedMessages={danmakuMessages}
+        videoRef={videoRef}
+        segmentStartMs={Number.isFinite(segmentStartMs) ? segmentStartMs : 0}
+        bounds={content}
+        hovering={hovering}
+      />
+      <DanmakuSettingsPopover mode="recording" />
       {playbackState === 'loading' && (
         <div
           style={{

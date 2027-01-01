@@ -1,12 +1,17 @@
-//! Danmaku collection supervision and in-process realtime fan-out.
+//! Danmaku collection supervision, realtime fan-out, XML export, ASS conversion, and statistics.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod ass;
+pub mod export;
+mod paging;
+pub mod statistics;
+
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use insight_domain::danmaku::DanmakuMessage;
+pub use insight_domain::danmaku::DanmakuMessage;
 use insight_domain::ports::DanmakuRepository;
 use insight_domain::room::MonitorRoom;
 use thiserror::Error;
@@ -14,6 +19,23 @@ use tokio::sync::{Mutex, broadcast};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+pub use ass::{
+    DanmakuAssError, DanmakuAssOptions, DanmakuCanvasResolution, DanmakuResolutionMode,
+    DanmakuScrollSpeedMode, convert_messages_to_ass, convert_xml_to_ass, convert_xml_to_ass_bytes,
+    resolve_canvas_resolution,
+};
+pub use export::{
+    DanmakuExportError, DanmakuXmlExporter, DanmakuXmlFileSegment, export_messages_to_xml,
+    import_messages_from_xml, merge_xml_files, merge_xml_files_to_path,
+};
+pub use insight_domain::danmaku::{
+    DANMAKU_OUTAGE_NOTIFY_THRESHOLD, DanmakuConnectionEvent, DanmakuConnectionTracker,
+    DanmakuGiftSummary, DanmakuHighlight, DanmakuKind, DanmakuMinuteBucket, DanmakuStatistics,
+    DanmakuStatisticsOptions, DanmakuStatsSnapshot, DanmakuWordCount, compute_danmaku_statistics,
+    tokenize_danmaku_content,
+};
+pub use statistics::{DanmakuStatisticsError, DanmakuStatisticsService};
 
 /// A raw chat message returned by a platform danmaku stream.
 #[derive(Debug, Clone, PartialEq, Eq)]

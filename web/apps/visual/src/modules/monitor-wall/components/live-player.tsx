@@ -5,7 +5,12 @@ import mpegts from 'mpegts.js';
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
+import { useLiveDanmaku } from '../hooks/use-live-danmaku';
+import { DanmakuOverlay } from './danmaku-overlay';
+import { DanmakuSettingsPopover } from './danmaku-settings-popover';
+
 interface LivePlayerProps {
+  roomId: string;
   url: string;
   label: string;
   faceBoxes?: AnalysisBoundingBoxResponse[];
@@ -18,7 +23,13 @@ function clampUnit(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
 }
 
-export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerProps): ReactElement {
+export function LivePlayer({
+  roomId,
+  url,
+  label,
+  faceBoxes = [],
+  onRetry
+}: LivePlayerProps): ReactElement {
   const { token } = theme.useToken();
   const videoRef = useRef<HTMLVideoElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -26,6 +37,8 @@ export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerPr
   const [failure, setFailure] = useState('');
   const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
   const [videoSize, setVideoSize] = useState({ width: 0, height: 0 });
+  const [hovering, setHovering] = useState(false);
+  const liveDanmaku = useLiveDanmaku(roomId, true);
 
   useEffect(() => {
     const frame = frameRef.current;
@@ -149,7 +162,12 @@ export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerPr
   })();
 
   return (
-    <div ref={frameRef} style={{ position: 'relative', width: '100%', height: '100%' }}>
+    <div
+      ref={frameRef}
+      onPointerEnter={() => setHovering(true)}
+      onPointerLeave={() => setHovering(false)}
+      style={{ position: 'relative', width: '100%', height: '100%' }}
+    >
       <video
         ref={videoRef}
         controls
@@ -205,6 +223,15 @@ export function LivePlayer({ url, label, faceBoxes = [], onRetry }: LivePlayerPr
             </div>
           );
         })}
+      {playbackState === 'playing' && content && (
+        <DanmakuOverlay
+          mode="live"
+          liveMessages={liveDanmaku.messages}
+          bounds={content}
+          hovering={hovering}
+        />
+      )}
+      <DanmakuSettingsPopover mode="live" connectionState={liveDanmaku.connectionState} />
       {playbackState === 'loading' && (
         <div
           style={{

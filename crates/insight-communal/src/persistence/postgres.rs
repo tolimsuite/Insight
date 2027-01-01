@@ -12,7 +12,9 @@ use insight_domain::analytics::{
     AnalysisDetection, AnalysisSegmentState, AnalysisStatus, DetectionKind, HostFaceProfile,
     NormalizedBox, VideoAnalysis,
 };
-use insight_domain::danmaku::DanmakuMessage;
+use insight_domain::danmaku::{
+    DanmakuKind, DanmakuMessage, DanmakuStatistics, DanmakuStatsSnapshot,
+};
 use insight_domain::platform::Platform;
 use insight_domain::ports::{
     AnalysisRepository, DanmakuReadRepository, DanmakuRepository, HostFaceRepository,
@@ -988,13 +990,49 @@ impl PostgresDanmakuRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+
+    /// Persist one computed statistics snapshot for a room or session.
+    pub async fn insert_stats_snapshot(
+        &self,
+        snapshot: &DanmakuStatsSnapshot,
+    ) -> Result<(), RepositoryError> {
+        sqlx::query(
+            "INSERT INTO insight_danmaku_stats_snapshot (id, room_id, live_session_id, captured_at, statistics) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING",
+        )
+        .bind(snapshot.id)
+        .bind(snapshot.room_id)
+        .bind(snapshot.live_session_id)
+        .bind(snapshot.captured_at)
+        .bind(sqlx::types::Json(snapshot.statistics.clone()))
+        .execute(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        Ok(())
+    }
+
+    /// Read the newest statistics snapshot for a room, optionally restricted to one session.
+    pub async fn latest_stats_snapshot(
+        &self,
+        room_id: Uuid,
+        live_session_id: Option<Uuid>,
+    ) -> Result<Option<DanmakuStatsSnapshot>, RepositoryError> {
+        let row = sqlx::query_as::<_, DanmakuStatsSnapshotRow>(
+            "SELECT id, room_id, live_session_id, captured_at, statistics FROM insight_danmaku_stats_snapshot WHERE room_id = $1 AND ($2::uuid IS NULL OR live_session_id = $2) ORDER BY captured_at DESC, id DESC LIMIT 1",
+        )
+        .bind(room_id)
+        .bind(live_session_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
+        row.map(DanmakuStatsSnapshot::try_from).transpose()
+    }
 }
 
 #[async_trait]
 impl DanmakuRepository for PostgresDanmakuRepository {
     async fn insert(&self, message: &DanmakuMessage) -> Result<(), RepositoryError> {
         sqlx::query(
-            "INSERT INTO insight_danmaku_message (id, room_id, live_session_id, platform_message_id, username, content, received_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+            "INSERT INTO insight_danmaku_message (id, room_id, live_session_id, platform_message_id, username, content, received_at, kind, sender_id, gift_name, gift_count, price_milli_yuan, guard_level, raw_extras) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT DO NOTHING",
         )
         .bind(message.id)
         .bind(message.room_id)
@@ -1003,6 +1041,13 @@ impl DanmakuRepository for PostgresDanmakuRepository {
         .bind(&message.username)
         .bind(&message.content)
         .bind(message.received_at)
+        .bind(message.kind.as_str())
+        .bind(&message.sender_id)
+        .bind(&message.gift_name)
+        .bind(message.gift_count.map(i64::from))
+        .bind(message.price_milli_yuan)
+        .bind(message.guard_level.map(i64::from))
+        .bind(message.raw_extras.clone().map(sqlx::types::Json))
         .execute(&self.pool)
         .await
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
@@ -1019,19 +1064,78 @@ struct DanmakuMessageRow {
     username: Option<String>,
     content: String,
     received_at: DateTime<Utc>,
+    kind: String,
+    sender_id: Option<String>,
+    gift_name: Option<String>,
+    gift_count: Option<i64>,
+    price_milli_yuan: Option<i64>,
+    guard_level: Option<i64>,
+    raw_extras: Option<sqlx::types::Json<serde_json::Value>>,
 }
 
-impl From<DanmakuMessageRow> for DanmakuMessage {
-    fn from(row: DanmakuMessageRow) -> Self {
-        Self {
+fn danmaku_message_from_row(row: DanmakuMessageRow) -> Result<DanmakuMessage, RepositoryError> {
+    let kind = DanmakuKind::from_wire(&row.kind).ok_or_else(|| {
+        RepositoryError::InvalidData(format!("unknown danmaku kind '{}'", row.kind))
+    })?;
+    let gift_count = row
+        .gift_count
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                RepositoryError::InvalidData(format!("invalid danmaku gift count {value}"))
+            })
+        })
+        .transpose()?;
+    let guard_level = row
+        .guard_level
+        .map(|value| {
+            u32::try_from(value).map_err(|_| {
+                RepositoryError::InvalidData(format!("invalid danmaku guard level {value}"))
+            })
+        })
+        .transpose()?;
+    if row.price_milli_yuan.is_some_and(|price| price < 0) {
+        return Err(RepositoryError::InvalidData(
+            "danmaku price must not be negative".to_string(),
+        ));
+    }
+    Ok(DanmakuMessage {
+        id: row.id,
+        room_id: row.room_id,
+        live_session_id: row.live_session_id,
+        platform_message_id: row.platform_message_id,
+        username: row.username,
+        content: row.content,
+        received_at: row.received_at,
+        kind,
+        sender_id: row.sender_id,
+        gift_name: row.gift_name,
+        gift_count,
+        price_milli_yuan: row.price_milli_yuan,
+        guard_level,
+        raw_extras: row.raw_extras.map(|value| value.0),
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct DanmakuStatsSnapshotRow {
+    id: Uuid,
+    room_id: Uuid,
+    live_session_id: Option<Uuid>,
+    captured_at: DateTime<Utc>,
+    statistics: sqlx::types::Json<DanmakuStatistics>,
+}
+
+impl TryFrom<DanmakuStatsSnapshotRow> for DanmakuStatsSnapshot {
+    type Error = RepositoryError;
+
+    fn try_from(row: DanmakuStatsSnapshotRow) -> Result<Self, Self::Error> {
+        Ok(Self {
             id: row.id,
             room_id: row.room_id,
             live_session_id: row.live_session_id,
-            platform_message_id: row.platform_message_id,
-            username: row.username,
-            content: row.content,
-            received_at: row.received_at,
-        }
+            captured_at: row.captured_at,
+            statistics: row.statistics.0,
+        })
     }
 }
 
@@ -1048,7 +1152,7 @@ impl DanmakuReadRepository for PostgresDanmakuRepository {
             RepositoryError::InvalidData("pagination offset is out of range".to_string())
         })?;
         let rows = sqlx::query_as::<_, DanmakuMessageRow>(
-            "SELECT id, room_id, live_session_id, platform_message_id, username, content, received_at FROM insight_danmaku_message WHERE room_id = $1 AND ($2::uuid IS NULL OR live_session_id = $2) ORDER BY received_at DESC, id DESC LIMIT $3 OFFSET $4",
+            "SELECT id, room_id, live_session_id, platform_message_id, username, content, received_at, kind, sender_id, gift_name, gift_count, price_milli_yuan, guard_level, raw_extras FROM insight_danmaku_message WHERE room_id = $1 AND ($2::uuid IS NULL OR live_session_id = $2) ORDER BY received_at DESC, id DESC LIMIT $3 OFFSET $4",
         )
         .bind(room_id)
         .bind(live_session_id)
@@ -1057,7 +1161,7 @@ impl DanmakuReadRepository for PostgresDanmakuRepository {
         .fetch_all(&self.pool)
         .await
         .map_err(|error| RepositoryError::Unavailable(Box::new(error)))?;
-        Ok(rows.into_iter().map(DanmakuMessage::from).collect())
+        rows.into_iter().map(danmaku_message_from_row).collect()
     }
 
     async fn count_messages(

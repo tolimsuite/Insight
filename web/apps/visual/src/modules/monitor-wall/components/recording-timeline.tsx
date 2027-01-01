@@ -8,7 +8,8 @@ import {
   nearestPlayableSegment,
   recordingSeekOffsetSeconds
 } from '../model';
-import type { RecordingTimelineModel } from '../model';
+import type { DanmakuHeatModel, RecordingTimelineModel } from '../model';
+import { DanmakuHeatBar } from './danmaku-heat-bar';
 
 interface RecordingTimelineProps {
   timeline: RecordingTimelineModel;
@@ -16,6 +17,7 @@ interface RecordingTimelineProps {
   selectedSegmentId?: string;
   playheadMs?: number;
   sharedPreviewMs?: number;
+  danmakuHeat?: DanmakuHeatModel;
   onPreviewChange?: (timestampMs: number | undefined) => void;
   onSelect: (segment: RecordingSegmentResponse, offsetSeconds?: number) => void;
 }
@@ -36,6 +38,7 @@ export function RecordingTimeline({
   selectedSegmentId,
   playheadMs,
   sharedPreviewMs,
+  danmakuHeat,
   onPreviewChange,
   onSelect
 }: RecordingTimelineProps): ReactElement {
@@ -182,6 +185,7 @@ export function RecordingTimeline({
 
   return (
     <div style={{ padding: '0 8px' }}>
+      <DanmakuHeatBar heat={danmakuHeat} />
       <div
         role="slider"
         tabIndex={0}

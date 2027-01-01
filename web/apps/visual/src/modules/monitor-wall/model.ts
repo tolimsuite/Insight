@@ -1,4 +1,5 @@
 import type {
+  DanmakuMessageResponse,
   RecordingRunResponse,
   RecordingSegmentResponse,
   ViewerHeatBucketResponse
@@ -355,4 +356,385 @@ export function formatBytes(value: number | null | undefined): string {
   }
   const digits = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
   return `${scaled.toFixed(digits)} ${units[unitIndex]}`;
+}
+
+export const DANMAKU_KINDS = ['scroll', 'top', 'bottom', 'color', 'superchat'] as const;
+export type DanmakuKind = (typeof DANMAKU_KINDS)[number];
+
+export const DANMAKU_KIND_LABEL: Record<DanmakuKind, string> = {
+  scroll: '滚动',
+  top: '顶部',
+  bottom: '底部',
+  color: '彩色',
+  superchat: '醒目留言'
+};
+
+export const DANMAKU_DISPLAY_AREAS = [0.25, 0.5, 0.75, 1] as const;
+export type DanmakuDisplayArea = (typeof DANMAKU_DISPLAY_AREAS)[number];
+
+export const DANMAKU_MERGE_WINDOW_MS = 10_000;
+export const DANMAKU_MAX_ACTIVE_ITEMS = 64;
+export const DANMAKU_MAX_TEXT_LENGTH = 120;
+
+export interface DanmakuSettings {
+  visible: boolean;
+  opacity: number;
+  fontSize: number;
+  speed: number;
+  area: DanmakuDisplayArea;
+  blockedKinds: DanmakuKind[];
+  mergeDuplicates: boolean;
+  blockedKeywordsText: string;
+  blockedUsernamesText: string;
+  hoverPause: boolean;
+  showHeatBar: boolean;
+}
+
+export const DEFAULT_DANMAKU_SETTINGS: DanmakuSettings = {
+  visible: true,
+  opacity: 0.9,
+  fontSize: 16,
+  speed: 110,
+  area: 0.75,
+  blockedKinds: [],
+  mergeDuplicates: true,
+  blockedKeywordsText: '',
+  blockedUsernamesText: '',
+  hoverPause: true,
+  showHeatBar: true
+};
+
+function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+function isDanmakuKind(value: unknown): value is DanmakuKind {
+  return typeof value === 'string' && (DANMAKU_KINDS as readonly string[]).includes(value);
+}
+
+export function normalizeDanmakuSettings(value: unknown): DanmakuSettings {
+  const record =
+    value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const areaValue = record.area;
+  const area = DANMAKU_DISPLAY_AREAS.find((candidate) => candidate === areaValue);
+  const blockedKinds = Array.isArray(record.blockedKinds)
+    ? [...new Set(record.blockedKinds.filter(isDanmakuKind))]
+    : DEFAULT_DANMAKU_SETTINGS.blockedKinds;
+  return {
+    visible:
+      typeof record.visible === 'boolean' ? record.visible : DEFAULT_DANMAKU_SETTINGS.visible,
+    opacity: clampNumber(
+      record.opacity,
+      DEFAULT_DANMAKU_SETTINGS.opacity,
+      0.2,
+      1
+    ),
+    fontSize: clampNumber(
+      record.fontSize,
+      DEFAULT_DANMAKU_SETTINGS.fontSize,
+      12,
+      28
+    ),
+    speed: clampNumber(record.speed, DEFAULT_DANMAKU_SETTINGS.speed, 40, 240),
+    area: area ?? DEFAULT_DANMAKU_SETTINGS.area,
+    blockedKinds,
+    mergeDuplicates:
+      typeof record.mergeDuplicates === 'boolean'
+        ? record.mergeDuplicates
+        : DEFAULT_DANMAKU_SETTINGS.mergeDuplicates,
+    blockedKeywordsText:
+      typeof record.blockedKeywordsText === 'string'
+        ? record.blockedKeywordsText
+        : DEFAULT_DANMAKU_SETTINGS.blockedKeywordsText,
+    blockedUsernamesText:
+      typeof record.blockedUsernamesText === 'string'
+        ? record.blockedUsernamesText
+        : DEFAULT_DANMAKU_SETTINGS.blockedUsernamesText,
+    hoverPause:
+      typeof record.hoverPause === 'boolean'
+        ? record.hoverPause
+        : DEFAULT_DANMAKU_SETTINGS.hoverPause,
+    showHeatBar:
+      typeof record.showHeatBar === 'boolean'
+        ? record.showHeatBar
+        : DEFAULT_DANMAKU_SETTINGS.showHeatBar
+  };
+}
+
+export interface DanmakuEntry {
+  id: string;
+  roomId: string;
+  liveSessionId: string | null;
+  username: string | null;
+  content: string;
+  receivedAtMs: number;
+  kind: DanmakuKind;
+  color?: string;
+}
+
+export interface DanmakuScheduleEntry extends DanmakuEntry {
+  repeatCount: number;
+}
+
+export type DanmakuConnectionState = 'connecting' | 'open' | 'reconnecting' | 'closed';
+
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{3,8}$/;
+
+function parseMaybeString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function parseMaybeTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const timestamp = Date.parse(value);
+    return Number.isNaN(timestamp) ? undefined : timestamp;
+  }
+  return undefined;
+}
+
+function resolveDanmakuKind(record: Record<string, unknown>, color: string | undefined): DanmakuKind {
+  const rawKind =
+    typeof record.kind === 'string'
+      ? record.kind
+      : typeof record.type === 'string'
+        ? record.type
+        : undefined;
+  if (rawKind && isDanmakuKind(rawKind)) {
+    return rawKind;
+  }
+  if (record.superchat === true || record.isSuperChat === true) {
+    return 'superchat';
+  }
+  if (color) {
+    return 'color';
+  }
+  return 'scroll';
+}
+
+/** Adapt a generated DTO or an untrusted WebSocket payload into a local danmaku entry. */
+export function parseDanmakuMessage(
+  payload: unknown,
+  fallbackReceivedAtMs = Date.now()
+): DanmakuEntry | undefined {
+  if (!payload || typeof payload !== 'object') {
+    return undefined;
+  }
+  const record = payload as Record<string, unknown>;
+  const content = typeof record.content === 'string' ? record.content.trim() : '';
+  if (!content) {
+    return undefined;
+  }
+  const receivedAtMs = parseMaybeTimestamp(record.receivedAt) ?? fallbackReceivedAtMs;
+  const id =
+    parseMaybeString(record.id) ??
+    `danmaku-${receivedAtMs}-${content.slice(0, 32)}-${Math.random().toString(36).slice(2, 8)}`;
+  const colorCandidate = parseMaybeString(record.color);
+  const color =
+    colorCandidate && HEX_COLOR_PATTERN.test(colorCandidate) ? colorCandidate : undefined;
+  const username = parseMaybeString(record.username) ?? null;
+  return {
+    id,
+    roomId: parseMaybeString(record.roomId) ?? '',
+    liveSessionId: parseMaybeString(record.liveSessionId) ?? null,
+    username,
+    content,
+    receivedAtMs,
+    kind: resolveDanmakuKind(record, color),
+    ...(color ? { color } : {})
+  };
+}
+
+export function danmakuFromResponse(message: DanmakuMessageResponse): DanmakuEntry | undefined {
+  return parseDanmakuMessage(message);
+}
+
+export function splitDanmakuList(value: string): string[] {
+  return value
+    .split(/[\n,，;；]+/)
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.length > 0);
+}
+
+export function isDanmakuBlocked(
+  entry: Pick<DanmakuEntry, 'content' | 'username' | 'kind'>,
+  settings: Pick<DanmakuSettings, 'blockedKinds' | 'blockedKeywordsText' | 'blockedUsernamesText'>
+): boolean {
+  if (settings.blockedKinds.includes(entry.kind)) {
+    return true;
+  }
+  const keywords = splitDanmakuList(settings.blockedKeywordsText);
+  if (keywords.length > 0) {
+    const content = entry.content.toLowerCase();
+    if (keywords.some((keyword) => content.includes(keyword))) {
+      return true;
+    }
+  }
+  const usernames = splitDanmakuList(settings.blockedUsernamesText);
+  if (usernames.length > 0 && entry.username) {
+    const username = entry.username.toLowerCase();
+    if (usernames.includes(username)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Filter blocked entries and merge duplicate content seen within the 10 second window. */
+export function buildDanmakuSchedule(
+  entries: DanmakuEntry[],
+  settings: DanmakuSettings
+): DanmakuScheduleEntry[] {
+  const blockedKinds = new Set(settings.blockedKinds);
+  const keywords = splitDanmakuList(settings.blockedKeywordsText);
+  const usernames = new Set(splitDanmakuList(settings.blockedUsernamesText));
+  const filtered = entries
+    .filter((entry) => {
+      if (blockedKinds.has(entry.kind)) {
+        return false;
+      }
+      const content = entry.content.toLowerCase();
+      if (keywords.some((keyword) => content.includes(keyword))) {
+        return false;
+      }
+      if (entry.username && usernames.has(entry.username.toLowerCase())) {
+        return false;
+      }
+      return true;
+    })
+    .sort((left, right) => left.receivedAtMs - right.receivedAtMs);
+
+  if (!settings.mergeDuplicates) {
+    return filtered.map((entry) => ({ ...entry, repeatCount: 1 }));
+  }
+
+  const schedule: DanmakuScheduleEntry[] = [];
+  const clusters = new Map<string, { index: number; lastMs: number }>();
+  for (const entry of filtered) {
+    const cluster = clusters.get(entry.content);
+    if (cluster && entry.receivedAtMs - cluster.lastMs <= DANMAKU_MERGE_WINDOW_MS) {
+      schedule[cluster.index].repeatCount += 1;
+      cluster.lastMs = entry.receivedAtMs;
+      continue;
+    }
+    const index = schedule.length;
+    schedule.push({ ...entry, repeatCount: 1 });
+    clusters.set(entry.content, { index, lastMs: entry.receivedAtMs });
+  }
+  return schedule;
+}
+
+export function lowerBoundDanmakuSchedule(
+  schedule: DanmakuScheduleEntry[],
+  timeMs: number
+): number {
+  let low = 0;
+  let high = schedule.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (schedule[middle].receivedAtMs < timeMs) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low;
+}
+
+export interface DanmakuHeatBucket {
+  startMs: number;
+  endMs: number;
+  count: number;
+  intensity: number;
+}
+
+export interface DanmakuHeatModel {
+  startMs: number;
+  endMs: number;
+  buckets: DanmakuHeatBucket[];
+  maxCount: number;
+  total: number;
+}
+
+export function buildDanmakuHeatModel(
+  entries: Pick<DanmakuEntry, 'receivedAtMs'>[],
+  startMs: number,
+  endMs: number,
+  bucketCount = 96
+): DanmakuHeatModel | undefined {
+  if (
+    !Number.isFinite(startMs) ||
+    !Number.isFinite(endMs) ||
+    endMs <= startMs ||
+    entries.length === 0
+  ) {
+    return undefined;
+  }
+  const span = endMs - startMs;
+  const count = Math.min(160, Math.max(8, Math.round(bucketCount)));
+  const bucketWidth = span / count;
+  const buckets: DanmakuHeatBucket[] = Array.from({ length: count }, (_, index) => ({
+    startMs: startMs + index * bucketWidth,
+    endMs: startMs + (index + 1) * bucketWidth,
+    count: 0,
+    intensity: 0
+  }));
+  let total = 0;
+  for (const entry of entries) {
+    if (
+      !Number.isFinite(entry.receivedAtMs) ||
+      entry.receivedAtMs < startMs ||
+      entry.receivedAtMs >= endMs
+    ) {
+      continue;
+    }
+    const index = Math.min(
+      count - 1,
+      Math.max(0, Math.floor((entry.receivedAtMs - startMs) / bucketWidth))
+    );
+    buckets[index].count += 1;
+    total += 1;
+  }
+  if (total === 0) {
+    return undefined;
+  }
+  const maxCount = buckets.reduce((highest, bucket) => Math.max(highest, bucket.count), 0);
+  for (const bucket of buckets) {
+    bucket.intensity = maxCount > 0 ? bucket.count / maxCount : 0;
+  }
+  return { startMs, endMs, buckets, maxCount, total };
+}
+
+export function truncateDanmakuContent(content: string, maxLength = DANMAKU_MAX_TEXT_LENGTH): string {
+  const trimmed = content.trim();
+  if (trimmed.length <= maxLength) {
+    return trimmed;
+  }
+  return `${trimmed.slice(0, Math.max(1, maxLength - 1))}…`;
+}
+
+export function estimateDanmakuTextWidth(text: string, fontSize: number, repeatCount = 1): number {
+  let width = 0;
+  for (const char of text) {
+    width += char.charCodeAt(0) > 0xff ? fontSize : fontSize * 0.58;
+  }
+  if (repeatCount > 1) {
+    width += fontSize * (1.2 + 0.6 * String(repeatCount).length);
+  }
+  return Math.max(fontSize * 2, width);
+}
+
+export function danmakuAnimationDurationMs(
+  distancePx: number,
+  textWidthPx: number,
+  speedPxPerSecond: number
+): number {
+  const speed = Math.min(240, Math.max(40, Number.isFinite(speedPxPerSecond) ? speedPxPerSecond : 110));
+  const travel = Math.max(1, distancePx) + Math.max(1, textWidthPx);
+  return Math.max(1_500, Math.round((travel / speed) * 1_000));
 }

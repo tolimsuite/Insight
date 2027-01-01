@@ -1,0 +1,50 @@
+.visual-danmaku {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+  contain: layout paint style;
+}
+
+.visual-danmaku__item {
+  position: absolute;
+  margin: 0;
+  white-space: nowrap;
+  font-family: var(--insight-font-sans);
+  user-select: none;
+  will-change: transform;
+  text-shadow:
+    0 1px 2px color-mix(in srgb, var(--insight-stage-bg) 88%, transparent),
+    0 0 6px color-mix(in srgb, var(--insight-stage-bg) 55%, transparent);
+}
+
+.visual-danmaku__item--scroll {
+  animation-name: visual-danmaku-scroll;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.visual-danmaku__item--fixed {
+  animation: none;
+}
+
+.visual-danmaku__count {
+  margin-left: 4px;
+  font-weight: 700;
+  color: var(--insight-accent);
+}
+
+@keyframes visual-danmaku-scroll {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(calc(-100% - var(--visual-danmaku-distance, 320px)), 0, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .visual-danmaku__item--scroll {
+    animation: none;
+  }
+}
