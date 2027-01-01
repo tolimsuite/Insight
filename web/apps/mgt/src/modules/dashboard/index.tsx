@@ -14,6 +14,7 @@ import type { ReactElement } from 'react';
 
 import { useErrorNotification } from '@/components/use-error-notification';
 import { EndpointSummaryCard } from './components/endpoint-summary-card';
+import { SystemSummaryCard } from './components/system-summary-card';
 
 function roomName(room: RoomOverview['room']): string {
   return room.displayName?.trim() || room.platformRoomId;
@@ -168,6 +169,7 @@ export default function DashboardPage(): ReactElement {
           </Card>
 
           <EndpointSummaryCard />
+          <SystemSummaryCard />
 
           <Typography.Paragraph type="secondary" style={{ marginTop: 16, marginBottom: 0 }}>
             {updatedAt ? `数据更新于 ${updatedAt.toLocaleTimeString('zh-CN', { hour12: false })}` : '数据加载中…'}

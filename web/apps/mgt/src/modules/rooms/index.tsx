@@ -4,14 +4,13 @@ import { formatDateTime, getApiErrorMessage } from '@insight/site-utils';
 import { PageContainer } from '@insight/site-ui';
 import { App, Button, Card, Empty, Input, Table, Tag, Typography } from 'antd';
 import type { TableProps } from 'antd';
-import { Link } from '@umijs/max';
+import { Link, useNavigate } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 
 import { useErrorNotification } from '@/components/use-error-notification';
 import { apiClient } from '@/requests';
-import { RoomFormModal } from './components/room-form-modal';
-import type { RoomFormValues } from './components/room-form-modal';
+import { platformLabel } from './platforms';
 
 function roomName(room: RoomResponse): string {
   return room.displayName?.trim() || room.platformRoomId;
@@ -19,14 +18,13 @@ function roomName(room: RoomResponse): string {
 
 export default function RoomsPage(): ReactElement {
   const { message, modal } = App.useApp();
+  const navigate = useNavigate();
   const [data, setData] = useState<RoomListResponse>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [page, setPage] = useState(1);
   const [size, setSize] = useState(20);
   const [query, setQuery] = useState('');
-  const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<RoomResponse>();
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -61,57 +59,6 @@ export default function RoomsPage(): ReactElement {
       [room.displayName, room.platformRoomId].some((value) => value?.toLowerCase().includes(keyword))
     );
   }, [data, query]);
-
-  const openCreate = (): void => {
-    setEditing(undefined);
-    setModalOpen(true);
-  };
-
-  const openEdit = (room: RoomResponse): void => {
-    setEditing(room);
-    setModalOpen(true);
-  };
-
-  const closeModal = (): void => {
-    setModalOpen(false);
-    setEditing(undefined);
-  };
-
-  const handleSubmit = async (values: RoomFormValues): Promise<void> => {
-    const payload = {
-      displayName: values.displayName?.trim() || null,
-      roomUrl: values.roomUrl?.trim() || null,
-      enabled: values.enabled,
-      pollIntervalSecs: values.pollIntervalSecs
-    };
-    try {
-      if (editing) {
-        await apiClient.rooms.updateRoom({
-          id: editing.id,
-          updateRoomRequest: payload
-        });
-        message.success('直播间已更新');
-      } else {
-        await apiClient.rooms.createRoom({
-          createRoomRequest: {
-            ...payload,
-            platform: values.platform,
-            platformRoomId: values.platformRoomId.trim()
-          }
-        });
-        message.success('直播间已创建');
-      }
-      setModalOpen(false);
-      setEditing(undefined);
-      if (!editing && page !== 1) {
-        setPage(1);
-      } else {
-        await load();
-      }
-    } catch (reason) {
-      message.error(getApiErrorMessage(reason, '保存直播间失败，请稍后重试。'));
-    }
-  };
 
   const handleDelete = (room: RoomResponse): void => {
     modal.confirm({
@@ -153,8 +100,8 @@ export default function RoomsPage(): ReactElement {
     {
       title: '平台',
       dataIndex: 'platform',
-      width: 90,
-      render: (platform: string) => <Tag>{platform === 'douyin' ? '抖音' : platform}</Tag>
+      width: 110,
+      render: (platform: string) => <Tag>{platformLabel(platform)}</Tag>
     },
     {
       title: '监控状态',
@@ -181,7 +128,7 @@ export default function RoomsPage(): ReactElement {
       width: 140,
       render: (_, room) => (
         <span style={{ display: 'inline-flex', gap: 4 }}>
-          <Button type="link" size="small" onClick={() => openEdit(room)}>
+          <Button type="link" size="small" onClick={() => navigate(`/rooms/${room.id}/edit`)}>
             编辑
           </Button>
           <Button type="link" size="small" danger onClick={() => handleDelete(room)}>
@@ -195,9 +142,9 @@ export default function RoomsPage(): ReactElement {
   return (
     <PageContainer
       title="直播间"
-      subTitle="管理需要监控的抖音直播间"
+      subTitle="管理需要监控的直播间"
       extra={
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+        <Button type="primary" icon={<PlusOutlined />} onClick={() => navigate('/rooms/new')}>
           新增直播间
         </Button>
       }
@@ -259,12 +206,6 @@ export default function RoomsPage(): ReactElement {
           }}
         />
       </Card>
-      <RoomFormModal
-        open={modalOpen}
-        room={editing}
-        onCancel={closeModal}
-        onSubmit={handleSubmit}
-      />
     </PageContainer>
   );
 }

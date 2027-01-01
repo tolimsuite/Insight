@@ -24,6 +24,7 @@ import type { ReactElement } from 'react';
 
 import { apiClient } from '@/requests';
 import { useErrorNotification } from '@/components/use-error-notification';
+import { DanmakuPanel } from './components/danmaku-panel';
 
 interface DetailData {
   room: RoomResponse;
@@ -393,6 +394,11 @@ export default function RoomDetailPage(): ReactElement {
                 />
               </Card>
             )
+          },
+          {
+            key: 'danmaku',
+            label: '弹幕与导出',
+            children: <DanmakuPanel roomId={id} sessions={data.sessions} />
           }
         ]}
       />
