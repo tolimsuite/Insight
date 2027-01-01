@@ -17,6 +17,7 @@ insight-shared.workspace = true
 insight-scheduler.workspace = true
 anyhow.workspace = true
 axum.workspace = true
+chrono.workspace = true
 reqwest.workspace = true
 sqlx.workspace = true
 tokio.workspace = true

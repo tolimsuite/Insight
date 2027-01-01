@@ -23,7 +23,7 @@ WORKDIR /src
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      build-essential ca-certificates clang git libclang-dev libopencv-dev nasm pkg-config perl; \
+      build-essential ca-certificates clang git libclang-dev nasm perl; \
     rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -47,7 +47,7 @@ RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl gettext-base libopencv-dev nginx supervisor tzdata; \
+      ca-certificates curl gettext-base nginx supervisor tzdata; \
     rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default /etc/supervisor/conf.d/*; \
     mkdir -p /app/bin /app/config /app/frontends/visual /app/frontends/mgt \
       /app/logs /app/run/nginx /data /etc/nginx/templates /etc/nginx/snippets; \
