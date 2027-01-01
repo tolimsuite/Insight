@@ -4,13 +4,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use insight_application::alerts::HostLiveService;
+use insight_application::configuration::ConfigurationService;
 use insight_application::danmaku::DanmakuService;
 use insight_application::monitoring::{MonitoringOutcome, MonitoringService};
 use insight_application::recording::RecordingService;
 use insight_application::targets::RoomService;
+use insight_domain::configuration::EffectiveConfig;
 use insight_domain::ports::LiveStatusProbe;
+use insight_domain::room::MonitorRoom;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -28,6 +31,8 @@ pub struct MonitoringScheduler {
     danmaku: Option<Arc<DanmakuService>>,
     host_live: Option<Arc<HostLiveService>>,
     host_live_notification_interval: Duration,
+    configuration: Option<Arc<ConfigurationService>>,
+    server_timezone: String,
 }
 
 impl MonitoringScheduler {
@@ -49,6 +54,8 @@ impl MonitoringScheduler {
             danmaku: None,
             host_live: None,
             host_live_notification_interval: Duration::from_secs(5),
+            configuration: None,
+            server_timezone: "UTC".to_string(),
         }
     }
 
@@ -72,6 +79,23 @@ impl MonitoringScheduler {
     ) -> Self {
         self.host_live = Some(host_live);
         self.host_live_notification_interval = scan_interval;
+        self
+    }
+
+    /// Attach configuration for per-room polling intervals, recording switches, and schedules.
+    pub fn with_configuration(
+        mut self,
+        configuration: Arc<ConfigurationService>,
+        server_timezone: impl Into<String>,
+    ) -> Self {
+        self.configuration = Some(configuration);
+        let timezone = server_timezone.into();
+        let trimmed = timezone.trim();
+        self.server_timezone = if trimmed.is_empty() {
+            "UTC".to_string()
+        } else {
+            trimmed.to_string()
+        };
         self
     }
 
@@ -110,15 +134,35 @@ impl MonitoringScheduler {
                         if next_due > now {
                             continue;
                         }
+                        let effective_config = match &self.configuration {
+                            Some(configuration) => {
+                                match configuration.effective_config(room.id, room.platform).await {
+                                    Ok(effective) => Some(effective),
+                                    Err(error) => {
+                                        tracing::warn!(
+                                            room_id = %room.id,
+                                            %error,
+                                            "failed to resolve room configuration; using room poll interval"
+                                        );
+                                        None
+                                    }
+                                }
+                            }
+                            None => None,
+                        };
+                        let poll_interval_secs =
+                            effective_poll_interval(&room, effective_config.as_ref());
                         due.insert(
                             room.id,
-                            now + Duration::from_secs(u64::from(room.poll_interval_secs)),
+                            now + Duration::from_secs(u64::from(poll_interval_secs)),
                         );
                         let monitoring = self.monitoring.clone();
                         let probe = self.probe.clone();
                         let recording = self.recording.clone();
                         let danmaku = self.danmaku.clone();
                         let host_live = self.host_live.clone();
+                        let configuration = self.configuration.clone();
+                        let server_timezone = self.server_timezone.clone();
                         let semaphore = semaphore.clone();
                         let token = cancellation.clone();
                         tasks.spawn(async move {
@@ -140,13 +184,29 @@ impl MonitoringScheduler {
                                     return;
                                 }
                             };
+                            let recording_allowed = if recording.is_some() {
+                                recording_permission(
+                                    configuration.as_ref(),
+                                    effective_config.as_ref(),
+                                    &server_timezone,
+                                    observed_at,
+                                    room.id,
+                                )
+                                .await
+                            } else {
+                                true
+                            };
                             match monitoring
                                 .observe_room(&room, observation, observed_at)
                                 .await
                             {
                                 Ok(MonitoringOutcome::Started { session_id }) => {
                                     if let Some(recording) = &recording {
-                                        recording.ensure_recording(&room, session_id).await;
+                                        if recording_allowed {
+                                            recording.ensure_recording(&room, session_id).await;
+                                        } else {
+                                            recording.stop_recording(session_id).await;
+                                        }
                                     }
                                     if let Some(danmaku) = &danmaku {
                                         danmaku.ensure_collecting(&room, session_id).await;
@@ -162,7 +222,11 @@ impl MonitoringScheduler {
                                 }
                                 Ok(MonitoringOutcome::Continued { session_id }) => {
                                     if let Some(recording) = &recording {
-                                        recording.ensure_recording(&room, session_id).await;
+                                        if recording_allowed {
+                                            recording.ensure_recording(&room, session_id).await;
+                                        } else {
+                                            recording.stop_recording(session_id).await;
+                                        }
                                     }
                                     if let Some(danmaku) = &danmaku {
                                         danmaku.ensure_collecting(&room, session_id).await;
@@ -240,15 +304,67 @@ impl MonitoringScheduler {
     }
 }
 
+fn effective_poll_interval(room: &MonitorRoom, effective: Option<&EffectiveConfig>) -> u32 {
+    effective
+        .map(|config| config.poll_interval_secs)
+        .unwrap_or(room.poll_interval_secs)
+}
+
+fn recording_allowed_by_config(effective: &EffectiveConfig, schedule_allowed: bool) -> bool {
+    effective.recording_enabled && schedule_allowed
+}
+
+async fn recording_permission(
+    configuration: Option<&Arc<ConfigurationService>>,
+    effective: Option<&EffectiveConfig>,
+    server_timezone: &str,
+    now: DateTime<Utc>,
+    room_id: Uuid,
+) -> bool {
+    let Some(configuration) = configuration else {
+        return true;
+    };
+    let Some(effective) = effective else {
+        return true;
+    };
+    if !effective.recording_enabled {
+        return false;
+    }
+    let Some(schedule_id) = effective.schedule_id else {
+        return true;
+    };
+    match configuration
+        .is_schedule_allowed(schedule_id, now, None, server_timezone)
+        .await
+    {
+        Ok(allowed) => recording_allowed_by_config(effective, allowed),
+        Err(error) => {
+            tracing::warn!(
+                room_id = %room_id,
+                schedule_id = %schedule_id,
+                %error,
+                "failed to evaluate recording schedule; allowing recording"
+            );
+            true
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use async_trait::async_trait;
     use chrono::DateTime;
+    use insight_application::configuration::ConfigurationRepository;
     use insight_application::monitoring::MonitoringService;
+    use insight_domain::configuration::{
+        ConfigPatch, ConfigTemplate, GlobalConfig, PlatformAccount, PlatformConfigOverride,
+        RecordingSchedule, RecordingScheduleInput, RoomConfigOverride, SavedProxy,
+    };
     use insight_domain::platform::Platform;
     use insight_domain::ports::{
         LiveStatusProbe, LiveStatusProbeError, MonitoringRepository, RepositoryError,
@@ -390,6 +506,299 @@ mod tests {
         }
         assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
         assert_eq!(monitoring_repository.snapshots.load(Ordering::SeqCst), 2);
+
+        cancellation.cancel();
+        task.await.expect("scheduler task does not panic");
+    }
+
+    struct StubConfigurationRepository {
+        global: Option<GlobalConfig>,
+        schedules: HashMap<Uuid, RecordingSchedule>,
+    }
+
+    #[async_trait]
+    impl ConfigurationRepository for StubConfigurationRepository {
+        async fn get_global_config(&self) -> Result<Option<GlobalConfig>, RepositoryError> {
+            Ok(self.global.clone())
+        }
+
+        async fn save_global_config(&self, _: &GlobalConfig) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn list_templates(&self) -> Result<Vec<ConfigTemplate>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_template(&self, _: Uuid) -> Result<Option<ConfigTemplate>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn insert_template(&self, _: &ConfigTemplate) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn update_template(&self, _: &ConfigTemplate) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn delete_template(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn list_platform_configs(
+            &self,
+        ) -> Result<Vec<PlatformConfigOverride>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_platform_config(
+            &self,
+            _: Platform,
+        ) -> Result<Option<PlatformConfigOverride>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn save_platform_config(
+            &self,
+            _: &PlatformConfigOverride,
+        ) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn delete_platform_config(&self, _: Platform) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn list_room_configs(&self) -> Result<Vec<RoomConfigOverride>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_room_config(
+            &self,
+            _: Uuid,
+        ) -> Result<Option<RoomConfigOverride>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn save_room_config(&self, _: &RoomConfigOverride) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn delete_room_config(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn list_schedules(&self) -> Result<Vec<RecordingSchedule>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_schedule(
+            &self,
+            id: Uuid,
+        ) -> Result<Option<RecordingSchedule>, RepositoryError> {
+            Ok(self.schedules.get(&id).cloned())
+        }
+
+        async fn insert_schedule(&self, _: &RecordingSchedule) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn update_schedule(&self, _: &RecordingSchedule) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn delete_schedule(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn list_proxies(&self) -> Result<Vec<SavedProxy>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_proxy(&self, _: Uuid) -> Result<Option<SavedProxy>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn insert_proxy(&self, _: &SavedProxy) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn update_proxy(&self, _: &SavedProxy) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn delete_proxy(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn list_accounts(&self) -> Result<Vec<PlatformAccount>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn list_accounts_for_platform(
+            &self,
+            _: Platform,
+        ) -> Result<Vec<PlatformAccount>, RepositoryError> {
+            Ok(Vec::new())
+        }
+
+        async fn find_account(&self, _: Uuid) -> Result<Option<PlatformAccount>, RepositoryError> {
+            Ok(None)
+        }
+
+        async fn insert_account(&self, _: &PlatformAccount) -> Result<(), RepositoryError> {
+            Ok(())
+        }
+
+        async fn update_account(&self, _: &PlatformAccount) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+
+        async fn delete_account(&self, _: Uuid) -> Result<bool, RepositoryError> {
+            Ok(false)
+        }
+    }
+
+    #[test]
+    fn effective_poll_interval_overrides_room_and_falls_back() {
+        let now = DateTime::from_timestamp(1_790_000_000, 0).expect("valid timestamp");
+        let room = MonitorRoom::create(NewMonitorRoom::new(Platform::Douyin, "123", 30), now)
+            .expect("room is valid");
+        assert_eq!(effective_poll_interval(&room, None), 30);
+        let mut effective = EffectiveConfig::default();
+        assert_eq!(
+            effective_poll_interval(&room, Some(&effective)),
+            effective.poll_interval_secs
+        );
+        effective.poll_interval_secs = 7;
+        assert_eq!(effective_poll_interval(&room, Some(&effective)), 7);
+    }
+
+    #[test]
+    fn recording_permission_requires_enabled_and_schedule_allowance() {
+        let mut effective = EffectiveConfig::default();
+        assert!(recording_allowed_by_config(&effective, true));
+        assert!(!recording_allowed_by_config(&effective, false));
+        effective.recording_enabled = false;
+        assert!(!recording_allowed_by_config(&effective, true));
+    }
+
+    #[tokio::test]
+    async fn recording_permission_respects_disabled_schedule_and_falls_back_on_errors() {
+        let now = DateTime::from_timestamp(1_790_000_000, 0).expect("valid timestamp");
+        let schedule = RecordingSchedule::create(
+            RecordingScheduleInput {
+                name: "disabled".to_string(),
+                enabled: false,
+                ..RecordingScheduleInput::default()
+            },
+            now,
+        )
+        .expect("schedule is valid");
+        let repository = Arc::new(StubConfigurationRepository {
+            global: None,
+            schedules: HashMap::from([(schedule.id, schedule.clone())]),
+        });
+        let configuration = Arc::new(ConfigurationService::new(repository));
+        let effective = EffectiveConfig {
+            schedule_id: Some(schedule.id),
+            recording_enabled: true,
+            ..EffectiveConfig::default()
+        };
+        let denied = recording_permission(
+            Some(&configuration),
+            Some(&effective),
+            "UTC",
+            now,
+            Uuid::now_v7(),
+        )
+        .await;
+        assert!(!denied);
+
+        let missing_schedule = EffectiveConfig {
+            schedule_id: Some(Uuid::now_v7()),
+            recording_enabled: true,
+            ..EffectiveConfig::default()
+        };
+        let allowed_on_error = recording_permission(
+            Some(&configuration),
+            Some(&missing_schedule),
+            "UTC",
+            now,
+            Uuid::now_v7(),
+        )
+        .await;
+        assert!(allowed_on_error);
+
+        let recording_disabled = EffectiveConfig {
+            schedule_id: Some(schedule.id),
+            recording_enabled: false,
+            ..EffectiveConfig::default()
+        };
+        let disabled = recording_permission(
+            Some(&configuration),
+            Some(&recording_disabled),
+            "UTC",
+            now,
+            Uuid::now_v7(),
+        )
+        .await;
+        assert!(!disabled);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn uses_effective_config_poll_interval_for_next_probe() {
+        let now = DateTime::from_timestamp(1_790_000_000, 0).expect("valid timestamp");
+        let room = MonitorRoom::create(NewMonitorRoom::new(Platform::Douyin, "123", 2), now)
+            .expect("room is valid");
+        let room_service = Arc::new(RoomService::new(Arc::new(FixedRoomRepository {
+            rooms: vec![room],
+        })));
+        let monitoring_repository = Arc::new(CountingMonitoringRepository::default());
+        let monitoring = Arc::new(MonitoringService::new(monitoring_repository));
+        let probe = Arc::new(CountingProbe::default());
+        let global = GlobalConfig::new(
+            ConfigPatch {
+                poll_interval_secs: Some(5),
+                ..ConfigPatch::default()
+            },
+            now,
+        )
+        .expect("global config is valid");
+        let configuration = Arc::new(ConfigurationService::new(Arc::new(
+            StubConfigurationRepository {
+                global: Some(global),
+                schedules: HashMap::new(),
+            },
+        )));
+        let scheduler = MonitoringScheduler::new(
+            room_service,
+            monitoring,
+            probe.clone(),
+            Duration::from_secs(1),
+            4,
+        )
+        .with_configuration(configuration, "UTC");
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn(scheduler.run(cancellation.child_token()));
+
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::sleep(Duration::from_millis(3_000)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+
+        tokio::time::sleep(Duration::from_millis(2_100)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
 
         cancellation.cancel();
         task.await.expect("scheduler task does not panic");

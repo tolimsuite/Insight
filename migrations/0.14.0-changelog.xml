@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+    <changeSet id="0.14.0-configuration-hierarchy" author="Insight">
+        <createTable tableName="insight_config_template">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_config_template"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="platform" type="TEXT"/>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_config_template" columnNames="name"
+                             constraintName="uq_insight_config_template_name"/>
+        <sql>ALTER TABLE insight_config_template ADD CONSTRAINT ck_insight_config_template_name CHECK (length(btrim(name)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_config_template ADD CONSTRAINT ck_insight_config_template_platform CHECK (platform IS NULL OR length(btrim(platform)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_config_template ADD CONSTRAINT ck_insight_config_template_config CHECK (jsonb_typeof(config) = 'object');</sql>
+        <createIndex tableName="insight_config_template" indexName="idx_insight_config_template_platform">
+            <column name="platform"/>
+        </createIndex>
+
+        <createTable tableName="insight_config_global">
+            <column name="id" type="SMALLINT" defaultValueNumeric="1">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_config_global"/>
+            </column>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_config_global ADD CONSTRAINT ck_insight_config_global_singleton CHECK (id = 1);</sql>
+        <sql>ALTER TABLE insight_config_global ADD CONSTRAINT ck_insight_config_global_config CHECK (jsonb_typeof(config) = 'object');</sql>
+        <sql>INSERT INTO insight_config_global (id, config) VALUES (1, '{}'::jsonb) ON CONFLICT (id) DO NOTHING;</sql>
+
+        <createTable tableName="insight_platform_config">
+            <column name="platform" type="TEXT">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_platform_config"/>
+            </column>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_platform_config ADD CONSTRAINT ck_insight_platform_config_platform CHECK (length(btrim(platform)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_platform_config ADD CONSTRAINT ck_insight_platform_config_config CHECK (jsonb_typeof(config) = 'object');</sql>
+
+        <createTable tableName="insight_proxy">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_proxy"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="scheme" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="host" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="port" type="INTEGER">
+                <constraints nullable="false"/>
+            </column>
+            <column name="username" type="TEXT"/>
+            <column name="password" type="TEXT"/>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addUniqueConstraint tableName="insight_proxy" columnNames="name"
+                             constraintName="uq_insight_proxy_name"/>
+        <sql>ALTER TABLE insight_proxy ADD CONSTRAINT ck_insight_proxy_name CHECK (length(btrim(name)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_proxy ADD CONSTRAINT ck_insight_proxy_scheme CHECK (scheme IN ('http', 'https', 'socks5', 'socks5h'));</sql>
+        <sql>ALTER TABLE insight_proxy ADD CONSTRAINT ck_insight_proxy_host CHECK (length(btrim(host)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_proxy ADD CONSTRAINT ck_insight_proxy_port CHECK (port BETWEEN 1 AND 65535);</sql>
+        <sql>ALTER TABLE insight_proxy ADD CONSTRAINT ck_insight_proxy_auth_pair CHECK ((username IS NULL AND password IS NULL) OR (username IS NOT NULL AND password IS NOT NULL AND length(btrim(username)) &gt; 0));</sql>
+        <createIndex tableName="insight_proxy" indexName="idx_insight_proxy_scheme_host">
+            <column name="scheme"/>
+            <column name="host"/>
+        </createIndex>
+
+        <createTable tableName="insight_room_config">
+            <column name="room_id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_room_config"/>
+            </column>
+            <column name="template_id" type="UUID"/>
+            <column name="config" type="JSONB" defaultValueComputed="'{}'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_room_config" baseColumnNames="room_id"
+                                 constraintName="fk_insight_room_config_room"
+                                 referencedTableName="insight_room" referencedColumnNames="id"
+                                 onDelete="CASCADE"/>
+        <addForeignKeyConstraint baseTableName="insight_room_config" baseColumnNames="template_id"
+                                 constraintName="fk_insight_room_config_template"
+                                 referencedTableName="insight_config_template" referencedColumnNames="id"
+                                 onDelete="SET NULL"/>
+        <sql>ALTER TABLE insight_room_config ADD CONSTRAINT ck_insight_room_config_config CHECK (jsonb_typeof(config) = 'object');</sql>
+        <createIndex tableName="insight_room_config" indexName="idx_insight_room_config_template">
+            <column name="template_id"/>
+        </createIndex>
+
+        <createTable tableName="insight_recording_schedule">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_recording_schedule"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="enabled" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="weekly_windows" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="cron_expression" type="TEXT"/>
+            <column name="cron_timezone" type="TEXT"/>
+            <column name="categories" type="JSONB" defaultValueComputed="'[]'::jsonb">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <sql>ALTER TABLE insight_recording_schedule ADD CONSTRAINT ck_insight_recording_schedule_name CHECK (length(btrim(name)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_recording_schedule ADD CONSTRAINT ck_insight_recording_schedule_windows CHECK (jsonb_typeof(weekly_windows) = 'array');</sql>
+        <sql>ALTER TABLE insight_recording_schedule ADD CONSTRAINT ck_insight_recording_schedule_categories CHECK (jsonb_typeof(categories) = 'array');</sql>
+        <sql>ALTER TABLE insight_recording_schedule ADD CONSTRAINT ck_insight_recording_schedule_cron CHECK (cron_expression IS NULL OR length(btrim(cron_expression)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_recording_schedule ADD CONSTRAINT ck_insight_recording_schedule_cron_timezone CHECK (cron_timezone IS NULL OR length(btrim(cron_timezone)) &gt; 0);</sql>
+        <createIndex tableName="insight_recording_schedule" indexName="idx_insight_recording_schedule_enabled">
+            <column name="enabled"/>
+        </createIndex>
+
+        <createTable tableName="insight_platform_account">
+            <column name="id" type="UUID">
+                <constraints nullable="false" primaryKey="true" primaryKeyName="pk_insight_platform_account"/>
+            </column>
+            <column name="platform" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="name" type="TEXT">
+                <constraints nullable="false"/>
+            </column>
+            <column name="enabled" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="cookie" type="TEXT"/>
+            <column name="token" type="TEXT"/>
+            <column name="refresh_token" type="TEXT"/>
+            <column name="priority" type="INTEGER" defaultValueNumeric="0">
+                <constraints nullable="false"/>
+            </column>
+            <column name="proxy_route" type="TEXT" defaultValue="inherit">
+                <constraints nullable="false"/>
+            </column>
+            <column name="proxy_id" type="UUID"/>
+            <column name="use_check" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="use_record" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="use_danmaku" type="BOOLEAN" defaultValueBoolean="true">
+                <constraints nullable="false"/>
+            </column>
+            <column name="created_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+            <column name="updated_at" type="TIMESTAMP WITH TIME ZONE" defaultValueComputed="CURRENT_TIMESTAMP">
+                <constraints nullable="false"/>
+            </column>
+        </createTable>
+        <addForeignKeyConstraint baseTableName="insight_platform_account" baseColumnNames="proxy_id"
+                                 constraintName="fk_insight_platform_account_proxy"
+                                 referencedTableName="insight_proxy" referencedColumnNames="id"
+                                 onDelete="RESTRICT"/>
+        <addUniqueConstraint tableName="insight_platform_account" columnNames="platform, name"
+                             constraintName="uq_insight_platform_account_platform_name"/>
+        <sql>ALTER TABLE insight_platform_account ADD CONSTRAINT ck_insight_platform_account_platform CHECK (length(btrim(platform)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_platform_account ADD CONSTRAINT ck_insight_platform_account_name CHECK (length(btrim(name)) &gt; 0);</sql>
+        <sql>ALTER TABLE insight_platform_account ADD CONSTRAINT ck_insight_platform_account_proxy_route CHECK (proxy_route IN ('inherit', 'direct', 'system', 'saved'));</sql>
+        <sql>ALTER TABLE insight_platform_account ADD CONSTRAINT ck_insight_platform_account_proxy_pair CHECK ((proxy_route = 'saved' AND proxy_id IS NOT NULL) OR (proxy_route &lt;&gt; 'saved' AND proxy_id IS NULL));</sql>
+        <createIndex tableName="insight_platform_account" indexName="idx_insight_platform_account_platform">
+            <column name="platform"/>
+        </createIndex>
+        <createIndex tableName="insight_platform_account" indexName="idx_insight_platform_account_proxy">
+            <column name="proxy_id"/>
+        </createIndex>
+        <createIndex tableName="insight_platform_account" indexName="idx_insight_platform_account_priority">
+            <column name="platform"/>
+            <column name="priority"/>
+        </createIndex>
+    </changeSet>
+</databaseChangeLog>
